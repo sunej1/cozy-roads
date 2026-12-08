@@ -247,6 +247,30 @@ function groundNoise() {
 }
 
 const mineralNoise=groundNoise();
+
+export function makePuddles(clock) {
+  const mirror = reflector({ resolutionScale: 0.33, bounces: false, samples: 0 });
+  const lateral = attribute('roadOffset', 'float');
+  const p = vec2(lateral, positionWorld.z);
+  const field = texture(mineralNoise, p.mul(vec2(0.067, 0.028))).rgb;
+  const distance = lateral.abs();
+  const rut = smoothstep(0.18, 1.2, distance.sub(2.35).abs()).oneMinus();
+  const gutter = smoothstep(0.12, 0.86, distance.sub(ROAD_EDGE + 0.53).abs()).oneMinus();
+  const basin = field.r.mul(0.73).add(field.g.mul(0.23), field.b.mul(0.04), rut.mul(0.20), gutter.mul(0.42));
+  const pools = smoothstep(0.64, 0.72, basin)
+    .mul(smoothstep(ROAD_EDGE + 0.85, ROAD_EDGE + 1.35, distance).oneMinus(),
+      smoothstep(0.92, 0.99, normalWorldGeometry.y),
+      smoothstep(40, 75, positionWorld.distance(cameraPosition)).oneMinus());
+  const ripple = texture(mineralNoise, positionWorld.xz.mul(0.64).add(clock.mul(vec2(0.045, -0.072)))).gb.sub(0.5);
+  const reflected = mirror.sample(screenUV.flipX().add(ripple.mul(0.0024)).clamp(0.002, 0.998));
+  const grazing = dot(cameraPosition.sub(positionWorld).normalize(), normalWorldGeometry).abs().oneMinus();
+  const material = new THREE.MeshBasicNodeMaterial({ transparent: true, depthWrite: false, alphaTest: 0.01 });
+  material.colorNode = reflected.rgb;
+  material.opacityNode = pools.mul(grazing.pow(3).mul(0.51).add(0.40));
+  material.visible = false;
+  return { material, mirror };
+}
+
 export function makeReliefTexture(elevations) {
   // Encode slopes directly. Differentiating a filtered kilometre-high elevation
   // in a fragment shader can turn half-float rounding into visible contour lines.

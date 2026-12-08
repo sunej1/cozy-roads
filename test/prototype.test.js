@@ -5,6 +5,7 @@ import { CHUNK_LENGTH, drive, newCarState, spawnStation, roadBend, restrictedPas
 import { bandBounds, buildTerrain, buildWater, terrainBand, tileSurface, TERRAIN_COLUMNS } from '../src/terrain.js';
 import { createWorld as seededWorld, DEFAULT_SEED, parseSeed, REGION_LENGTH } from '../src/world.js';
 import { carveBedrock } from '../src/highlands.js';
+import { puddleGeometry } from '../src/world-view.js';
 import { mountainPage } from '../src/horizon.js';
 import { VEHICLES, vehicleId } from '../src/vehicles.js';
 import { RecentFrames, ResolutionBudget, summarize } from '../src/timing.js';
@@ -61,6 +62,27 @@ test('the seed fixes the road, all terrain types recur, and lakes close off the 
   assert.ok(world.sampleTerrain(start, 0) > 0);
   assert.ok(world.sampleTerrain(start, start.lakes[0].lateral - 400) > 1);
   assert.ok(world.sampleTerrain(world.section(350), start.lakes[0].lateral) > 1);
+});
+
+test('puddle surfaces meet across chunks and follow the pavement and both gravel shoulders', () => {
+  const world = createWorld(83472);
+  let seam;
+  for (const id of [-1, 0]) {
+    const tile = buildTerrain(world, id);
+    const { position, roadOffset } = puddleGeometry(world, tile, id).attributes;
+    const offsets = new Set(roadOffset.array);
+    assert.ok(Math.min(...offsets) < -ROAD_EDGE && Math.max(...offsets) > ROAD_EDGE);
+    for (let i = 0; i < position.count; i++) {
+      const lateral = roadOffset.getX(i), s = -position.getZ(i);
+      const floor = Math.abs(lateral) <= Math.fround(ROAD_EDGE)
+        ? world.roadHeight(s, lateral) + 0.03 : tileSurface(tile, id, s, position.getX(i));
+      const gap = position.getY(i) - floor;
+      assert.ok(gap > 0 && gap < 0.02);
+    }
+    const stride = offsets.size * 3;
+    if (seam) assert.deepEqual(position.array.slice(0, stride), seam);
+    seam = position.array.slice(-stride);
+  }
 });
 
 test('terrain tiles match across boundaries regardless of build order', () => {

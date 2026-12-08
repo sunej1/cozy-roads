@@ -32,12 +32,14 @@ export class Weather {
     this.ground.needsUpdate = true;
 
     const random = randomFor(48102);
-    this.seeds = Array.from({ length: 1150 }, () => [random() * 60, random() * 24, random() * 60, 0.27 + random() * 0.28]);
+    this.seeds = Array.from({ length: 3200 }, () => [random() * 60, random() * 24, random() * 60, 0.42 + random() * 0.40]);
     const geometry = new THREE.BufferGeometry();
     this.drops = new THREE.BufferAttribute(new Float32Array(this.seeds.length * 6), 3).setUsage(THREE.DynamicDrawUsage);
     geometry.setAttribute('position', this.drops);
-    const material = new THREE.LineBasicNodeMaterial({ color: '#bcced9', transparent: true, opacity: 0.34, depthWrite: false, fog: false });
+    const material = new THREE.LineBasicNodeMaterial({ color: '#c5d5e0', transparent: true, opacity: 0.45, depthWrite: false, fog: false });
+    material.userData.rainStreak = true;
     this.shower = new THREE.LineSegments(geometry, material);
+    this.shower.renderOrder = 1;
     this.shower.frustumCulled = false;
     this.shower.visible = false;
     scene.add(this.shower);

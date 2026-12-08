@@ -1,4 +1,4 @@
-import { attribute, cameraPosition, color, diffuseColor, dot, luminance, normalWorldGeometry, mix as mixColor, positionWorld, shadow, smoothstep, texture, uniform, uv, vec3, vec4 } from 'three/tsl';
+import { attribute, cameraPosition, color, diffuseColor, dot, luminance, normalWorldGeometry, mix as mixColor, positionWorld, shadow, smoothstep, texture, uniform, uv, varying, vec3, vec4 } from 'three/tsl';
 import { mountainLight } from './mountain-light.js';
 import { canopyShade } from './canopy-shade.js';
 import { GrassTracks } from './grass-tracks.js';
@@ -14,7 +14,7 @@ import { Meadow, MEADOW_DETAIL_LAYER } from './meadow.js';
 import * as THREE from 'three/webgpu';
 import { mergeGeometries } from 'three/addons/utils/BufferGeometryUtils.js';
 import { CHUNK_LENGTH, mix, noise, randomFor, restrictedPassing, ROAD_EDGE, smooth } from './route.js';
-import { atmosphere, makeSky, makeReliefTexture, makeTerrainMaterial, makeBoulderMaterial, makeWater, skyEnvironment, SUN } from './landscape.js';
+import { atmosphere, makePuddles, makeSky, makeReliefTexture, makeTerrainMaterial, makeBoulderMaterial, makeWater, skyEnvironment, SUN } from './landscape.js';
 import { applyMeadowWind, aspen, aspenMaterial, coniferMaterial, grassMaterial, bladeMaterial, flowerMaterial, understory, understoryMaterial } from './forest.js';
 import { bandBounds, buildTerrain, buildWater, terrainBand, TERRAIN_STEP as STEP, tileSurface } from './terrain.js';
 
@@ -26,11 +26,13 @@ const asphalt = new THREE.Color('#c6cacf');
 const ivory = new THREE.Color('#e6e6ce');
 const amber = new THREE.Color('#dbc28a');
 const dummy = new THREE.Object3D();
+const roadColumns = [-ROAD_EDGE, -2.95, -2.15, -1.35, 0, 1.35, 2.15, 2.95, ROAD_EDGE];
 
 function strip(world, columns, start, end, step, sample) {
   const position = [];
   const colors = [];
   const uv = [];
+  const offsets = [];
   const index = [];
   let row = 0;
   for (let s = start; s <= end; s += step, row++) {
@@ -39,8 +41,11 @@ function strip(world, columns, start, end, step, sample) {
       const lateral = columns[col];
       const { y, color } = sample(s, lateral, col);
       position.push(x + lateral, y, -s);
-      colors.push(color.r, color.g, color.b);
-      uv.push((x + lateral) / 5.8, s / 5.8);
+      if (color) {
+        colors.push(color.r, color.g, color.b);
+        uv.push((x + lateral) / 5.8, s / 5.8);
+      }
+      offsets.push(lateral);
       if (row > 0 && col > 0) {
         const d = row * columns.length + col;
         const c = d - 1;
@@ -50,14 +55,25 @@ function strip(world, columns, start, end, step, sample) {
     }
   }
   const shape = geometry(position, colors, index);
-  shape.setAttribute('uv', new THREE.Float32BufferAttribute(uv, 2));
+  if (uv.length) shape.setAttribute('uv', new THREE.Float32BufferAttribute(uv, 2));
+  shape.setAttribute('roadOffset', new THREE.Float32BufferAttribute(offsets, 1));
   return shape;
+}
+
+export function puddleGeometry(world, tile, id) {
+  const start = id * CHUNK_LENGTH;
+  // Match both the crowned pavement triangles and the first gravel triangles outside each edge.
+  return strip(world, [-6.4, -5, ...roadColumns, 5, 6.4], start, start + CHUNK_LENGTH, STEP, (s, lateral) => {
+    const y = Math.abs(lateral) <= ROAD_EDGE ? world.roadHeight(s, lateral) + 0.041
+      : tileSurface(tile, id, s, world.centerX(s) + lateral) + 0.014;
+    return { y };
+  });
 }
 
 function geometry(position, colors, index) {
   const shape = new THREE.BufferGeometry();
   shape.setAttribute('position', new THREE.Float32BufferAttribute(position, 3));
-  shape.setAttribute('color', new THREE.Float32BufferAttribute(colors, 3));
+  if (colors.length) shape.setAttribute('color', new THREE.Float32BufferAttribute(colors, 3));
   shape.setIndex(index);
   shape.computeVertexNormals();
   return shape;
@@ -417,10 +433,11 @@ export class WorldView {
     const pavement = texture(assets.pavement);
     // Preserve the aggregate detail while weathering the brown binder toward grey.
     this.roadMaterial.colorNode = mixColor(vec3(luminance(pavement.rgb)), pavement.rgb, 0.21).mul(1.53, attribute('color','vec3'));
-    const frostAtEdge = attribute('wetEdge', 'float').pow(4)
+    const wetEdge = varying(smoothstep(2.1, ROAD_EDGE, attribute('roadOffset', 'float').abs()));
+    const frostAtEdge = wetEdge.pow(4)
       .mul(smoothstep(0.42, 0.68, texture(assets.rough, positionWorld.xz.div(3.5)).r), this.winter, 0.58);
     this.roadMaterial.colorNode = mixColor(this.roadMaterial.colorNode, color('#c2cbd0'), frostAtEdge);
-    const edgeWet = attribute('wetEdge', 'float').mul(0.43);
+    const edgeWet = wetEdge.mul(0.43);
     const puddles = smoothstep(0.28, 0.69, texture(assets.rough, positionWorld.xz.div(17)).g);
     const wet = this.weather.rain.mul(this.winter.oneMinus(), puddles.mul(0.52).add(edgeWet, 0.24).min(1));
     this.roadMaterial.colorNode = this.roadMaterial.colorNode.mul(wet.mul(-0.55).add(1));
@@ -467,6 +484,9 @@ export class WorldView {
     // The half-resolution lake keeps the meadow clumps. Individual blades only resolve in the main view.
     camera.layers.enable(MEADOW_DETAIL_LAYER);
     this.water.reflector.getVirtualCamera(camera).layers.disable(MEADOW_DETAIL_LAYER);
+    this.puddles = makePuddles(this.weather.clock);
+    this.puddles.mirror.reflector.getVirtualCamera(camera).layers.disable(MEADOW_DETAIL_LAYER);
+    scene.add(this.puddles.mirror.target);
     this.lowSun = new THREE.DirectionalLight(this.sun.color, this.sun.intensity);
     this.lowSun.target = this.sun.target;
     this.lowSun.castShadow = true;
@@ -501,30 +521,28 @@ export class WorldView {
 
     const detail = band === 0 ? wayside(world, tile, id, rock, this.rockMaterial) : [];
     for (const mesh of detail) chunk.add(mesh);
+    let pools;
     if (band === 0) {
-      const cols = [-ROAD_EDGE, -2.95, -2.15, -1.35, 0, 1.35, 2.15, 2.95, ROAD_EDGE];
-      const road = new THREE.Mesh(strip(world, cols, start, end, STEP, (s, lateral) => {
+      const road = new THREE.Mesh(strip(world, roadColumns, start, end, STEP, (s, lateral) => {
         const mottling = noise(lateral * 0.95 + 1, s / 4);
         const roadDust = 0.16 * smooth(2.9, ROAD_EDGE, Math.abs(lateral));
         const traffic = 0.12 * (1 - smooth(0.15, 1.1, Math.abs(Math.abs(Math.abs(lateral) - 2.15) - 0.8)));
         mineral.copy(asphalt).multiplyScalar(0.88 + mottling * 0.24 + roadDust - traffic);
         return { y: world.roadHeight(s, lateral) + 0.03, color: mineral };
       }), this.roadMaterial);
-      const wetEdge = Float32Array.from({ length: road.geometry.getAttribute('position').count },
-        (_, i) => smooth(2.1, ROAD_EDGE, Math.abs(cols[i % cols.length])));
-      road.geometry.setAttribute('wetEdge', new THREE.BufferAttribute(wetEdge, 1));
+      pools = new THREE.Mesh(puddleGeometry(world, tile, id), this.puddles.material);
       const lines = new THREE.Mesh(markings(world, start, end), this.markingMaterial);
       road.receiveShadow = lines.receiveShadow = true;
       const rails = railing(world, tile, id, start, end);
       rails.forEach(rail => { rail.castShadow = rail.receiveShadow = true; });
-      chunk.add(road, lines, delineators(world, start, end), ...rails);
+      chunk.add(road, pools, lines, delineators(world, start, end), ...rails);
     }
 
     const { trees, aspens, rocks, nearStones, scanned, shrubs } = scatter(world, tile, id, band, start, band === 0 ? this.rockModels : [], this.conifer, this.rockMaterial);
     trees.castShadow = aspens.castShadow = rocks.castShadow = true;
     trees.receiveShadow = aspens.receiveShadow = rocks.receiveShadow = shrubs.receiveShadow = true;
     chunk.add(trees, aspens, rocks, nearStones, ...scanned, shrubs);
-    this.chunks.set(id + ':' + band, { id, band, tile, chunk, groundMesh, detail, trees, aspens, rocks, nearStones, scanned, shrubs, treeCount: trees.count });
+    this.chunks.set(id + ':' + band, { id, band, tile, chunk, groundMesh, pools, detail, trees, aspens, rocks, nearStones, scanned, shrubs, treeCount: trees.count });
     this.scene.add(chunk);
     this.terrainRevision++;
   }
@@ -649,8 +667,9 @@ export class WorldView {
     if (!this.winter.value) this.meadow.update(car, low, eager);
     else if (eager) this.snow.update(car.x, -car.s);
     const currentBand = terrainBand(lateral);
-    for (const { id, band, detail, trees, aspens, rocks, nearStones, scanned, shrubs, treeCount } of this.chunks.values()) {
+    for (const { id, band, pools, detail, trees, aspens, rocks, nearStones, scanned, shrubs, treeCount } of this.chunks.values()) {
       const rowDistance = Math.abs(id - current);
+      if (pools) pools.visible = rowDistance <= 1 && Math.abs(lateral) < 90;
       const near = rowDistance <= 1 && band === currentBand;
       for (const mesh of detail) {
         mesh.visible = rowDistance <= (low ? 1 : 2) && Math.abs(lateral) < 680;
@@ -700,6 +719,7 @@ export class WorldView {
     if (this.season !== season) this.seasonalGround.clear();
     this.season = season;
     this.winter.value = plants.winter;
+    this.puddles.material.visible = Boolean(this.weather.rain.value && !plants.winter);
     this.meadowColor.value.set(plants.meadow);
     aspenMaterial.color.set(plants.foliage);
     grassMaterial.color.set(plants.grass);
@@ -730,6 +750,14 @@ export class WorldView {
 
   animate(time, camera, car, model) {
     this.weather.update(time, camera, model, (s, x) => this.surfaceHeight(s, x));
+    if (this.puddles.material.visible) {
+      // One mirror follows the local grade; distant pools fade before the road bends away from that plane.
+      const s = -camera.position.z;
+      const grade = (this.world.roadHeight(s + 2) - this.world.roadHeight(s - 2)) / 4;
+      const plane = this.puddles.mirror.target;
+      plane.position.set(this.world.centerX(s), this.world.roadHeight(s, ROAD_EDGE) + 0.03, -s);
+      plane.rotation.x = -Math.PI / 2 + Math.atan(grade);
+    }
     this.sky.position.copy(camera.position);
     this.water.clock.value = time;
     this.clouds.clock.value = time;

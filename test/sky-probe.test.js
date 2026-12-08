@@ -55,6 +55,7 @@ test('rain hides the sun before capturing the sky and preserves the chosen time'
     view.setClimate('summer', time);
     assert.equal(view.timeOfDay, time);
     assert.equal(view.weather.shower.visible, true);
+    assert.equal(view.puddles.material.visible, true);
     assert.equal(discs.at(-1), 0);
     view.setLook(false);
     assert.equal(discs.at(-1), 0);
@@ -62,7 +63,11 @@ test('rain hides the sun before capturing the sky and preserves the chosen time'
     view.weather.set(false, false);
     view.setClimate('summer', time);
     assert.equal(view.weather.shower.visible, false);
+    assert.equal(view.puddles.material.visible, false);
     assert.equal(discs.at(-1), 1);
   }
   assert.equal(discs.length, 3 * Object.keys(daylight).length);
+  view.weather.set(false, true);
+  view.setClimate('winter', 'day');
+  assert.equal(view.puddles.material.visible, false);
 });
