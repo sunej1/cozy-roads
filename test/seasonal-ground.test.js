@@ -76,6 +76,17 @@ function aspenGrove() {
   return new Map([['0:0', { id: 0, band: 0, broadleaves: [aspens] }]]);
 }
 
+test('loose leaf rims and tip rise off the midrib within the instancing budget', () => {
+  const ground = new SeasonalGround(new THREE.Scene(), world, () => 1);
+  const { position, normal } = ground.geometry.attributes;
+  assert.ok(ground.geometry.index.count / 3 <= 13);
+  for (const [left, rib, right] of [[1, 2, 3], [4, 5, 6], [7, 8, 9]]) {
+    assert.ok(position.getY(left) > position.getY(rib) && position.getY(right) > position.getY(rib));
+    assert.ok(normal.getX(left) > 0 && normal.getX(right) < 0);
+  }
+  assert.ok(position.getY(10) - position.getY(0) > 0.015);
+});
+
 test('litter follows the streamed aspen crowns, including their tint and size', () => {
   const scene = new THREE.Scene(), ground = new SeasonalGround(scene, world, () => 1);
   const chunks = aspenGrove();

@@ -1,5 +1,5 @@
 import * as THREE from 'three/webgpu';
-import { attribute, cameraViewMatrix, cameraWorldMatrix, color, dot, float, Fn, Loop, mix, mx_noise_float, normalLocal, positionGeometry, positionLocal, referenceAttribute, smoothstep, uniform, uv, vec2, vec3, vec4 } from 'three/tsl';
+import { attribute, cameraViewMatrix, cameraWorldMatrix, color, diffuseColor, dot, float, Fn, Loop, mix, mx_noise_float, normalLocal, positionGeometry, positionLocal, referenceAttribute, smoothstep, uniform, uv, vec2, vec3, vec4 } from 'three/tsl';
 import { CHUNK_LENGTH, clamp, randomFor, ROAD_EDGE } from './route.js';
 import { woodsDensity } from './aspen-woods.js';
 import { woodsWind } from './forest.js';
@@ -12,17 +12,23 @@ const up = new THREE.Vector3(0, 1, 0);
 const normal = new THREE.Vector3();
 
 function leafGeometry() {
-  // Trace one blade in the same 768 × 512 aspen spray atlas used by the crown.
-  const outline = [[186, 98], [190, 96], [195, 96], [199, 98], [203, 102], [207, 108],
-    [205, 112], [200, 114], [197, 122], [193, 114], [188, 111], [184, 105]];
-  const points = [...outline, [195, 105], [182, 94], [187, 98]];
-  const positions = [], uvs = [], indices = [];
-  for (const [i, [x, y]] of points.entries()) {
-    positions.push((x - 195) * 0.0048, i === outline.length ? 0.008 : 0, (y - 105) * 0.0048);
-    uvs.push((x + 0.5) / 768, 1 - (y + 0.5) / 512);
+  // Three rows in texture space follow the midrib. Their third coordinate lifts the rims in meters.
+  const points = [
+    [6, 6, 0.002],
+    [4, 13, 0.010], [9, 9, 0.002], [11, 4, 0.006],
+    [8, 19, 0.022], [14, 14, 0],     [20, 7, 0.012],
+    [13, 22, 0.011], [18, 19, 0.004], [27, 16, 0.018],
+    [17, 30, 0.024], [2, 2, 0], [7, 6, 0.002],
+  ];
+  const positions = [], uvs = [];
+  const metersPerUnit = 0.0048 / Math.hypot(11, 24);
+  for (const [x, y, curl] of points) {
+    const dx = x - 2, dy = y - 2;
+    positions.push((24 * dx - 11 * dy) * metersPerUnit, curl, (11 * dx + 24 * dy) * metersPerUnit - 0.075);
+    uvs.push((x + 0.5) / 32, 1 - (y + 0.5) / 32);
   }
-  for (let i = 0; i < outline.length; i++) indices.push(i, outline.length, (i + 1) % outline.length);
-  indices.push(0, 13, 14);
+  const indices = [0, 1, 2, 0, 2, 3, 1, 4, 5, 1, 5, 2, 2, 5, 6, 2, 6, 3,
+    4, 7, 8, 4, 8, 5, 5, 8, 9, 5, 9, 6, 7, 10, 8, 8, 10, 9, 11, 0, 12];
   const geometry = new THREE.BufferGeometry();
   geometry.setAttribute('position', new THREE.Float32BufferAttribute(positions, 3));
   geometry.setAttribute('uv', new THREE.Float32BufferAttribute(uvs, 2));
@@ -32,13 +38,15 @@ function leafGeometry() {
 }
 
 export class SeasonalGround {
-  constructor(scene, world, height, aspenMap = null) {
+  constructor(scene, world, height, leafMap = null) {
     this.scene = scene;
     this.world = world;
     this.height = height;
     this.cells = new Map();
     this.geometry = leafGeometry();
-    this.material = new THREE.MeshStandardNodeMaterial({ map: aspenMap, roughness: 0.91, side: THREE.DoubleSide });
+    this.material = new THREE.MeshSSSNodeMaterial({ map: leafMap, alphaTest: 0.35, roughness: 0.91, side: THREE.DoubleSide });
+    // A small warm component passes through backlit blades, using the same lights and shadows as the face.
+    this.material.thicknessColorNode = diffuseColor.rgb.mul(vec3(0.14, 0.10, 0.055));
     this.leafTime = uniform(0);
     this.leafGust = uniform(0);
     this.material.positionNode = Fn(() => {
@@ -50,8 +58,8 @@ export class SeasonalGround {
       const beat = dot(root, vec2(2.3, 1.7)).add(this.leafTime.mul(6)).sin().mul(0.5).add(0.5);
       const bend = smoothstep(0.15, 0.95, front).mul(0.32).add(this.leafGust.mul(0.72)).mul(beat).toVar();
       // A passing breeze lifts the free end while the stem rests on the ground.
-      normalLocal.subAssign(blade.normalize().mul(bend, dot(lift.normalize(), normalLocal)));
-      return positionLocal.add(lift.mul(positionGeometry.z.add(0.053), bend));
+      normalLocal.subAssign(blade.div(dot(blade, blade)).mul(bend, dot(lift, normalLocal)));
+      return positionLocal.add(lift.mul(positionGeometry.z.add(0.075), bend));
     })();
     this.wheels = [];
     this.random = randomFor(world.seed ^ 0x5630a9);
@@ -267,7 +275,9 @@ export class SeasonalGround {
     pose.quaternion.setFromUnitVectors(up, normal.set(leaf.slopeX, 1, leaf.slopeZ).normalize());
     pose.rotateY(leaf.yaw);
     pose.rotateX(leaf.tilt);
-    pose.scale.setScalar(leaf.scale);
+    // Reuse the seed-derived scale so the fold stays consistent as each leaf tumbles and lands.
+    const fold = Math.sin(leaf.scale * 29);
+    pose.scale.set(leaf.scale * (0.93 - 0.11 * fold), leaf.scale * (1 + 0.42 * fold), leaf.scale);
     pose.updateMatrix();
     mesh.setMatrixAt(index, pose.matrix);
     // Include the curled tip and keep the bound valid after tires scatter leaves.

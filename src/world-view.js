@@ -428,7 +428,7 @@ export class WorldView {
     this.skyTint = uniform(new THREE.Color(0xffffff));
     this.airTint = uniform(new THREE.Color(0xffffff));
     this.night = uniform(0);
-    this.seasonalGround = new SeasonalGround(scene, world, (s,x) => this.surfaceHeight(s,x), assets.spray);
+    this.seasonalGround = new SeasonalGround(scene, world, (s,x) => this.surfaceHeight(s,x), assets.leaf);
     this.snow = new SnowSurface(scene, world, (s,x) => this.surfaceHeight(s,x));
     aspenMaterial.maskNode = this.winter.lessThan(0.5).or(uv().x.greaterThan(0.73));
     // The fall palette is applied by instancing. Cancel it on pale bark and green-season leaves.

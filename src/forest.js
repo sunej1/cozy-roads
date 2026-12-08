@@ -103,6 +103,23 @@ export function applyMeadowWind(tracks, canopy) {
   }
 }
 
+// Use the existing grid to bow the twig and turn its two wings through different angles.
+function shapeLeafSpray(crown, phase) {
+  const vertices = crown.getAttribute('position'), uv = crown.getAttribute('uv');
+  const normals = crown.getAttribute('normal');
+  const twist = Math.sin(phase) * 0.44;
+  const fold = 0.27 + 0.12 * Math.cos(phase);
+  for (let i = 0; i < vertices.count; i++) {
+    const x = vertices.getX(i), y = vertices.getY(i), t = uv.getY(i);
+    const z = Math.sin(t * Math.PI) * 0.39 + Math.abs(x) * fold + x * (2 * t - 1) * twist;
+    vertices.setXYZ(i, x, y - Math.abs(x) * (0.13 + t * 0.08), z);
+    // Round the cluster lighting while retaining the tilt of each wing.
+    const nx = x * 0.40 - (2 * t - 1) * twist, ny = 0.78 + y * 0.16 - x * twist * 0.4;
+    const len = Math.hypot(nx, ny, 0.56);
+    normals.setXYZ(i, nx / len, ny / len, 0.56 / len);
+  }
+}
+
 export function deciduousTree(species, distant = false) {
   const random = randomFor(612);
   const parts = [], crownCenters = [];
@@ -165,15 +182,7 @@ export function deciduousTree(species, distant = false) {
         (maple ? 2.40 : 1.75) + length * 0.40, distant ? 1 : 2, distant ? 1 : 2);
       const uv = crown.getAttribute('uv');
       for (let j = 0; j < uv.count; j++) uv.setX(j, uv.getX(j) * 0.69);
-      const vertices = crown.getAttribute('position');
-      for (let j = 0; j < vertices.count; j++) vertices.setZ(j, Math.sin(uv.getY(j) * Math.PI) * 0.39);
-      // Shade each leafy spray as a canopy even when seen through its reverse side.
-      const normals = crown.getAttribute('normal');
-      for (let v = 0; v < normals.count; v++) {
-        const nx = vertices.getX(v) * 0.48, ny = 0.78 + vertices.getY(v) * 0.16;
-        const len = Math.hypot(nx, ny, 0.56);
-        normals.setXYZ(v, nx / len, ny / len, 0.56 / len);
-      }
+      shapeLeafSpray(crown, angle + plane * 2.4);
       crown.rotateX((plane - 1) * 0.59).rotateY(angle + plane * Math.PI / planes).translate(branch.x, branch.y - 0.23, branch.z);
       parts.push(crown);
     }
