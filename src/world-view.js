@@ -422,7 +422,6 @@ export class WorldView {
     this.distantConifer = assets.distantConifer;
     grassMaterial.map = assets.clumps;
     aspenMaterial.map = assets.spray;
-    flowerMaterial.map = assets.blossoms;
     this.treeline = new Treeline(scene, world, (s,x) => this.surfaceHeight(s,x), this.distantConifer);
     this.tracks = new GrassTracks(world);
     this.canopy = canopyShade();
@@ -788,7 +787,7 @@ export class WorldView {
     this.meadow.showFlowers = season === 'spring' || season === 'summer';
     for (const {mesh, flowers, blades} of this.meadow.cells.values()) {
       mesh.visible = !plants.winter;
-      if (flowers) flowers.visible = this.meadow.showFlowers;
+      for (const group of flowers) group.visible = this.meadow.showFlowers;
       if (plants.winter) for (const group of blades ?? []) group.visible = false;
     }
   }

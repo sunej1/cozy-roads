@@ -1,21 +1,25 @@
 import * as THREE from 'three/webgpu';
-import { grassMaterial, grassTuft, meadowFlowers, flowerMaterial, bladeMaterial, bladeRange, meadowCenter, meadowRange } from './forest.js';
+import { grassMaterial, grassTuft, flowerMaterial, bladeMaterial, bladeRange, meadowCenter, meadowRange } from './forest.js';
 import { noise, randomFor, ROAD_EDGE, smooth } from './route.js';
+import { wildflower } from './wildflowers.js';
 import { woodsFloor } from './aspen-woods.js';
 
 const CELL = 16;
 export const MEADOW_DETAIL_LAYER = 1;
 const patch = grassTuft();
-const rosette = meadowFlowers();
+const species = [wildflower('lupine'), wildflower('arnica')];
 const tuft = new THREE.Object3D();
 const tint = new THREE.Color();
-const petals = ['#ffaf22', '#fc3e76', '#9479ff', '#fdecab'].map(color => new THREE.Color(color));
+const plant = new THREE.Object3D();
 
 // A cell owns its samples in world space, so turning around reproduces each blade.
 export class Meadow {
   constructor(scene, world, height, leafLevels = [], cameraPosition) {
     this.scene = scene;
     this.world = world;
+    const random = randomFor(world.seed);
+    this.patchX = random() * 1024;
+    this.patchS = random() * 1024;
     this.height = height;
     this.leafLevels = leafLevels;
     this.cameraPosition = cameraPosition;
@@ -28,7 +32,7 @@ export class Meadow {
     const mesh = new THREE.InstancedMesh(patch, grassMaterial, grid * grid);
     const random = randomFor(this.world.seed ^ Math.imul(cx, 73856093) ^ Math.imul(cs, 19349663));
     let count = 0, hasWoods = false;
-    const blooms = [];
+    const blooms = [[], []];
     const woodsCenter = this.world.aspenWoodsCenter?.((cs + 0.5) * CELL);
     for (let i = 0; i < grid * grid; i++) {
       // Shuffle each cell’s stratified samples deterministically.
@@ -61,20 +65,27 @@ export class Meadow {
       // The tallest local blade is 0.64 m. Neighbouring tufts share a growth height.
       const height = (1 + 0.94 * smooth(0.28, 0.72, cover)) * (0.97 + 0.06 * jitter) * cut;
       const width = Math.min((0.90 + 0.20 * jitter) * (low ? 2.10 : 1.56), verge * 0.70);
-      tuft.scale.set(width, height, width);
+      let grassHeight = height;
+      if (verge > 1.7 && y < 175 && woods < 0.15) {
+        // Broad colonies cross cell boundaries. Fine noise breaks their margins into fingers and gaps.
+        const field = 0.78 * noise(x / 23 + this.patchX, s / 27 + this.patchS)
+          + 0.22 * noise(x / 4.8 - this.patchS, s / 5.7 + this.patchX);
+        const density = smooth(0.295, 0.37, Math.abs(field - 0.5));
+        grassHeight *= 1 - 0.67 * density;
+        if (jitter < density) {
+          plant.position.copy(tuft.position);
+          plant.rotation.set(1.4 * (shade - 1), heading, 0.09 * (jitter - 0.5), 'YXZ');
+          plant.scale.setScalar(0.92 + (shade - 0.95) * 2.8);
+          plant.updateMatrix();
+          blooms[field < 0.5 ? 0 : 1].push(plant.matrix.clone());
+        }
+      }
+      tuft.scale.set(width, grassHeight, width);
       tuft.updateMatrix();
       // Fit the root plane to the hillside while stems grow vertically.
       const m = tuft.matrix.elements;
       m[1] = (dx * m[0] - ds * m[2]) / 0.8;
       m[9] = (dx * m[8] - ds * m[10]) / 0.8;
-      if (verge > 1.7 && y < 175 && i % 2 === 1) {
-        const patchValue = noise(x / 9 + 51, s / 11 - 23);
-        if (patchValue < 0.42 || patchValue > 0.58) {
-          const warm = noise(x / 19 - 17, s / 22 + 31) > 0.5;
-          const color = patchValue < 0.42 ? (warm ? petals[0] : petals[2]) : (warm ? petals[1] : petals[3]);
-          blooms.push({matrix: tuft.matrix.clone(), color});
-        }
-      }
       mesh.setMatrixAt(count, tuft.matrix);
       mesh.setColorAt(count++, tint.setScalar(shade));
     }
@@ -82,17 +93,16 @@ export class Meadow {
     mesh.computeBoundingSphere();
     mesh.receiveShadow = true;
     this.scene.add(mesh);
-    let flowers;
-    if (blooms.length) {
-      flowers = new THREE.InstancedMesh(rosette, flowerMaterial, blooms.length);
-      for (const [i, bloom] of blooms.entries()) {
-        flowers.setMatrixAt(i, bloom.matrix);
-        flowers.setColorAt(i, bloom.color);
-      }
-      flowers.computeBoundingSphere();
-      flowers.receiveShadow = true;
-      flowers.visible = this.showFlowers;
-      this.scene.add(flowers);
+    const flowers = [];
+    for (const [kind, matrices] of blooms.entries()) {
+      if (!matrices.length) continue;
+      const group = new THREE.InstancedMesh(species[kind], flowerMaterial, matrices.length);
+      matrices.forEach((matrix, i) => group.setMatrixAt(i, matrix));
+      group.computeBoundingSphere();
+      group.receiveShadow = true;
+      group.visible = this.showFlowers;
+      this.scene.add(group);
+      flowers.push(group);
     }
     return { mesh, flowers, cx, cs, low, hasWoods };
   }
@@ -151,7 +161,7 @@ export class Meadow {
       const ds = Math.max(s * CELL - car.s, car.s - (s + 1) * CELL, 0);
       const d2 = dx * dx + ds * ds;
       mesh.visible = d2 < reach * reach;
-      if (cell.flowers) cell.flowers.visible = this.showFlowers && mesh.visible;
+      for (const group of cell.flowers) group.visible = this.showFlowers && mesh.visible;
       if (!cell.blades && this.leafLevels.length && d2 < (bladeRange.value.y + 8) ** 2) {
         cell.blades = this.leafGroups(cell);
       }
@@ -170,9 +180,9 @@ export class Meadow {
   remove(cell) {
     this.scene.remove(cell.mesh);
     cell.mesh.dispose();
-    if (cell.flowers) {
-      this.scene.remove(cell.flowers);
-      cell.flowers.dispose();
+    for (const group of cell.flowers) {
+      this.scene.remove(group);
+      group.dispose();
     }
     for (const group of cell.blades ?? []) {
       this.scene.remove(group);

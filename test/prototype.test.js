@@ -426,7 +426,7 @@ test('meadow and fir detail levels progressively simplify the same vegetation', 
 });
 
 test('meadow grass varies from two to four feet and clears sloping pavement and turnouts', async () => {
-  const { Color, Matrix4, Scene, Vector3 } = await import('three/webgpu');
+  const { Matrix4, Scene, Vector3 } = await import('three/webgpu');
   const { GLTFLoader } = await import('three/addons/loaders/GLTFLoader.js');
   const { Meadow } = await import('../src/meadow.js');
   const bytes = readFileSync(new URL('../assets/meadow-leaves.glb', import.meta.url));
@@ -440,18 +440,13 @@ test('meadow grass varies from two to four feet and clears sloping pavement and 
   const clearance = (x, s, side) => (x - centerX(s)) * side - ROAD_EDGE - Math.max(0, turnoutWidth(s) * side);
 
   for (const low of [false, true]) {
-    const heights = [], bladeHeights = [], cellHeights = [], flowerColors = new Set();
+    const heights = [], bladeHeights = [], cellHeights = [];
     blades.computeBoundingBox();
     let verges = 0;
     for (let cx = -6; cx <= 6; cx++) {
       const cell = meadow.plant(cx, 0, low);
-      const { mesh, flowers } = cell;
+      const { mesh } = cell;
       const first = heights.length;
-      for (let i = 0; i < (flowers?.count ?? 0); i++) {
-        const petal = new Color();
-        flowers.getColorAt(i, petal);
-        flowerColors.add(petal.getHex());
-      }
       mesh.geometry.computeBoundingBox();
       for (let i = 0; i < mesh.count; i++) {
         mesh.getMatrixAt(i, matrix);
@@ -479,7 +474,6 @@ test('meadow grass varies from two to four feet and clears sloping pavement and 
       if (local.length) cellHeights.push(local[Math.floor(local.length / 2)]);
       meadow.remove(cell);
     }
-    assert.ok(flowerColors.size >= 3);
     assert.ok(Math.max(...cellHeights) - Math.min(...cellHeights) > 0.42, 'distinct short and tall areas');
     assert.ok(verges > 0);
     for (const layer of [heights, bladeHeights]) {
@@ -488,6 +482,43 @@ test('meadow grass varies from two to four feet and clears sloping pavement and 
       assert.ok(Math.abs(percentile(0.1) - 0.61) < 0.06);
       assert.ok(Math.abs(percentile(0.9) - 1.22) < 0.08);
     }
+  }
+});
+
+test('wildflower colonies recur across signed cell boundaries amid open meadow at both qualities', async () => {
+  const { Scene } = await import('three/webgpu');
+  const { Meadow } = await import('../src/meadow.js');
+  const world = { seed: 17, centerX: () => -1000, turnoutWidth: () => 0, section: () => ({ x: -1000 }) };
+  const meadow = new Meadow(new Scene(), world, () => 40);
+  for (const low of [false, true]) {
+    let empty = 0, peak = 0, crosses = false;
+    const species = new Set();
+    for (let s = -5; s <= 5; s++) {
+      let previous = new Set();
+      for (let x = -5; x <= 5; x++) {
+        const cell = meadow.plant(x, s, low), right = new Set();
+        if (!cell.flowers.length) empty++;
+        for (const group of cell.flowers) {
+          const name = group.geometry.name;
+          species.add(name);
+          peak = Math.max(peak, group.count);
+          const matrices = group.instanceMatrix.array;
+          for (let i = 0; i < group.count; i++) {
+            const px = matrices[i * 16 + 12], ps = -matrices[i * 16 + 14];
+            const band = Math.floor(ps / 4);
+            if (px > (x + 1) * 16 - 2) right.add(name + band);
+            if (px < x * 16 + 2 && previous.has(name + band)) crosses = true;
+          }
+          const replay = meadow.plant(x, s, low);
+          assert.deepEqual(replay.flowers.find(f => f.geometry.name === name).instanceMatrix.array, matrices);
+          meadow.remove(replay);
+        }
+        previous = right;
+        meadow.remove(cell);
+      }
+    }
+    assert.deepEqual([...species].sort(), ['Arnica latifolia', 'Lupinus latifolius']);
+    assert.ok(empty > 60 && peak >= (low ? 20 : 65) && crosses);
   }
 });
 
@@ -519,7 +550,7 @@ test('both wheel tracks survive reversing, streaming and time until the drive re
     const { width, data } = tracks.map.image;
     const i = Math.floor((x - tracks.origin.value.x) / 0.25);
     const j = Math.floor((z - tracks.origin.value.y) / 0.25);
-    return data[j * width + i];
+    return data[(j * width + i) * 2];
   };
   update(0, 0, false);
   assert.equal(tracks.active.value, 0);
@@ -556,6 +587,44 @@ test('both wheel tracks survive reversing, streaming and time until the drive re
   update(8, 0);
   assert.equal(value(7.2, 1.2), 0);
   assert.equal(value(8.8, 1.2), 255);
+});
+
+test('chassis pressure follows the grounded footprint, fades behind it and never touches saved ruts', async () => {
+  const { Object3D } = await import('three/webgpu');
+  const { GrassTracks } = await import('../src/grass-tracks.js');
+  const tracks = new GrassTracks({ centerX: () => -100, turnoutWidth: () => 0 });
+  const root = new Object3D();
+  tracks.center(0, 0);
+  const footprint = { halfWidth: 0.74, halfLength: 2.2, centerZ: -0.3 };
+  const sample = (x, z) => {
+    const { width, data } = tracks.map.image;
+    const i = Math.floor((x - tracks.origin.value.x) / 0.25);
+    const j = Math.floor((z - tracks.origin.value.y) / 0.25);
+    return data[(j * width + i) * 2 + 1];
+  };
+  root.position.set(-0.1, 0, -0.1);
+  root.rotation.y = Math.PI / 2;
+  const step = (grounded = true) => tracks.pressBody(root, footprint, grounded, 0.1);
+  step(false);
+  assert.equal(sample(0, 0), 0);
+  step();
+  const pressed = sample(0, 0);
+  assert.ok(pressed > 230 && sample(-2, 0) === pressed && sample(0, 1.2) === 0);
+  const version = tracks.map.version;
+  step();
+  assert.equal(tracks.map.version, version);
+  root.position.x = 6;
+  step();
+  const departing = sample(0, 0);
+  for (let i = 0; i < 3; i++) step();
+  assert.ok(sample(0, 0) > 0 && sample(0, 0) < departing && departing <= pressed);
+  for (let i = 0; i < 4; i++) step();
+  assert.equal(sample(0, 0), 0);
+  assert.equal(sample(6, 0), pressed);
+  assert.equal(tracks.tiles.size, 0);
+  tracks.reset();
+  assert.equal(sample(6, 0), 0);
+  assert.ok(tracks.data.every(v => !v));
 });
 
 test('canopy shade follows planted trees across chunk and field boundaries', async () => {

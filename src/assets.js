@@ -4,7 +4,6 @@ import { GLTFLoader } from 'three/addons/loaders/GLTFLoader.js';
 import meadowClumps from '../assets/meadow-clumps.webp';
 import meadowLeaves from '../assets/meadow-leaves.glb?url';
 import meadowFloor from '../assets/meadow-floor.webp';
-import floweringMeadow from '../assets/meadow-flowers.webp';
 import aspenSpray from '../assets/aspen-spray.webp';
 import looseLeaf from '../assets/loose-leaf.webp';
 import aspenDuff from '../assets/aspen-duff.webp';
@@ -46,7 +45,6 @@ export async function loadLandscapeAssets() {
     fir,
     blades,
     bedrock,
-    blossoms,
     spray,
     leaf,
     duff,
@@ -63,7 +61,6 @@ export async function loadLandscapeAssets() {
     new GLTFLoader().loadAsync(firModel),
     new GLTFLoader().loadAsync(meadowLeaves),
     load(rockAndGravel),
-    load(floweringMeadow, true),
     load(aspenSpray, true),
     load(looseLeaf, true),
     load(aspenDuff, true),
@@ -95,7 +92,6 @@ export async function loadLandscapeAssets() {
     turf,
     canopy,
     bedrock,
-    blossoms,
     spray,
     leaf,
     duff,

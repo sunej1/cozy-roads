@@ -1,34 +1,44 @@
 import * as THREE from 'three/webgpu';
 import { float, Fn, If, texture, uniform } from 'three/tsl';
-import { ROAD_EDGE } from './route.js';
+import { ROAD_EDGE, smooth } from './route.js';
 
 const TILE = 32, SPACING = 0.25, TILE_SPAN = TILE * SPACING;
 const TILES = 12, SIZE = TILES * TILE, SPAN = SIZE * SPACING;
+const RECOVERY = 0.65;
 
 // CPU tiles belong to the drive. The shader only needs the window around the viewer.
 export class GrassTracks {
   constructor(world) {
     this.world = world;
+    this.bodyPixels = new Map();
+    this.clock = 0;
+    this.visibleTreads = false;
     this.tiles = new Map();
-    this.data = new Uint8Array(SIZE * SIZE);
-    this.map = new THREE.DataTexture(this.data, SIZE, SIZE, THREE.RedFormat);
+    this.data = new Uint8Array(SIZE * SIZE * 2);
+    this.map = new THREE.DataTexture(this.data, SIZE, SIZE, THREE.RGFormat);
     this.map.minFilter = this.map.magFilter = THREE.LinearFilter;
     this.map.needsUpdate = true;
     this.origin = uniform(new THREE.Vector2());
     this.active = uniform(0);
     this.wheels = [];
     this.contact = new THREE.Vector3();
-    this.pressure = Fn(([point]) => {
+    const sample = vegetation => Fn(([point]) => {
       const uv = point.sub(this.origin).div(SPAN);
       const result = float(0).toVar();
       If(this.active.greaterThan(0).and(uv.greaterThan(0).all()).and(uv.lessThan(1).all()), () => {
-        result.assign(texture(this.map, uv).level(0).r);
+        const load = texture(this.map, uv).level(0);
+        result.assign(vegetation ? load.r.max(load.g) : load.r);
       });
       return result;
     });
+    this.pressure = sample(false);
+    this.plantPressure = sample(true);
   }
 
   reset(tiles = new Map()) {
+    this.previousBody = null;
+    this.bodyPixels.clear();
+    this.visibleTreads = false;
     this.tiles = tiles;
     this.left = undefined;
     this.data.fill(0);
@@ -44,7 +54,7 @@ export class GrassTracks {
     this.left = left;
     this.top = top;
     this.origin.value.set(left * TILE_SPAN, top * TILE_SPAN);
-    if (!this.tiles.size) return;
+    if (!this.tiles.size && !this.bodyPixels.size) return;
     this.data.fill(0);
     let visible = false;
     for (let j = 0; j < TILES; j++) {
@@ -53,9 +63,17 @@ export class GrassTracks {
         if (!tile) continue;
         visible = true;
         for (let row = 0; row < TILE; row++) {
-          this.data.set(tile.subarray(row * TILE, (row + 1) * TILE), (j * TILE + row) * SIZE + i * TILE);
+          const start = ((j * TILE + row) * SIZE + i * TILE) * 2;
+          for (let col = 0; col < TILE; col++) this.data[start + col * 2] = tile[row * TILE + col];
         }
       }
+    }
+    this.visibleTreads = visible;
+    for (const pixel of this.bodyPixels.values()) {
+      const index = this.windowIndex(pixel.i, pixel.j);
+      if (index < 0 || !pixel.value) continue;
+      this.data[index + 1] = pixel.value;
+      visible = true;
     }
     this.active.value = Number(visible);
     if (visible) this.map.needsUpdate = true;
@@ -93,6 +111,7 @@ export class GrassTracks {
       (this.wheels[i] ??= new THREE.Vector3()).copy(point);
     }
     if (changed) {
+      this.visibleTreads = true;
       this.active.value = 1;
       this.map.needsUpdate = true;
     }
@@ -117,13 +136,84 @@ export class GrassTracks {
         const pressure = Math.round(255 * Math.min(1, coverage * 1.75));
         if (tile[index] >= pressure) continue;
         tile[index] = pressure;
-        const col = i - this.left * TILE, row = j - this.top * TILE;
-        if (col >= 0 && col < SIZE && row >= 0 && row < SIZE) {
-          this.data[row * SIZE + col] = pressure;
+        const visible = this.windowIndex(i, j);
+        if (visible >= 0) {
+          this.data[visible] = pressure;
           changed = true;
         }
       }
     }
     return changed;
+  }
+
+  windowIndex(i, j) {
+    const col = i - this.left * TILE, row = j - this.top * TILE;
+    return col >= 0 && col < SIZE && row >= 0 && row < SIZE ? (row * SIZE + col) * 2 : -1;
+  }
+
+  // The green channel is short lived and never enters the saved tire tiles.
+  pressBody(root, footprint, grounded, dt) {
+    this.clock += dt;
+    if (grounded) {
+      root.updateWorldMatrix(true, false);
+      const m = root.matrixWorld.elements;
+      const { halfWidth, halfLength, centerZ } = footprint;
+      const x = m[12] + m[8] * centerZ, z = m[14] + m[10] * centerZ;
+      const old = this.previousBody;
+      const distance = old ? Math.hypot(x - old.x, z - old.z) : 0;
+      const steps = distance < 8 ? Math.max(1, Math.ceil(distance / (halfLength * 0.5))) : 1;
+      for (let step = 1; step <= steps; step++) {
+        const t = step / steps;
+        const cx = old ? old.x + (x - old.x) * t : x;
+        const cz = old ? old.z + (z - old.z) * t : z;
+        this.stampBody(cx, cz, m, halfWidth, halfLength, this.clock - dt * (1 - t));
+      }
+      this.previousBody = { x, z };
+    } else this.previousBody = null;
+    if (!this.bodyPixels.size) return;
+
+    let visible = this.visibleTreads, changed = false;
+    for (const [key, pixel] of this.bodyPixels) {
+      pixel.value = Math.round(246 * smooth(0, RECOVERY, pixel.until - this.clock));
+      const index = this.windowIndex(pixel.i, pixel.j);
+      if (index >= 0) {
+        visible ||= pixel.value > 0;
+        if (this.data[index + 1] !== pixel.value) {
+          this.data[index + 1] = pixel.value;
+          changed = true;
+        }
+      }
+      if (!pixel.value) this.bodyPixels.delete(key);
+    }
+    this.active.value = Number(visible);
+    if (changed) this.map.needsUpdate = true;
+  }
+
+  stampBody(x, z, m, halfWidth, halfLength, when) {
+    // Invert the chassis's projected right/forward axes so roll, pitch and heading follow the model.
+    const det = m[0] * m[10] - m[2] * m[8];
+    if (Math.abs(det) < 0.01) return;
+    const rx = Math.abs(m[0]) * halfWidth + Math.abs(m[8]) * halfLength;
+    const rz = Math.abs(m[2]) * halfWidth + Math.abs(m[10]) * halfLength;
+    for (let j = Math.floor((z - rz) / SPACING); j <= (z + rz) / SPACING; j++) {
+      const station = -(j + 0.5) * SPACING;
+      const road = this.world.centerX(station), turnout = this.world.turnoutWidth(station);
+      const left = road - ROAD_EDGE + Math.min(0, turnout) - 0.48;
+      const right = road + ROAD_EDGE + Math.max(0, turnout) + 0.48;
+      if (x - rx >= left && x + rx <= right) continue;
+      for (let i = Math.floor((x - rx) / SPACING); i <= (x + rx) / SPACING; i++) {
+        const px = (i + 0.5) * SPACING;
+        if (px >= left && px <= right) continue;
+        const dx = px - x, dz = -station - z;
+        const side = (m[10] * dx - m[8] * dz) / det, along = (m[0] * dz - m[2] * dx) / det;
+        const edge = Math.min(halfWidth - Math.abs(side), halfLength - Math.abs(along));
+        if (edge <= 0) continue;
+        const key = i + ',' + j;
+        const until = when + RECOVERY * Math.min(1, edge / SPACING);
+        const pixel = this.bodyPixels.get(key);
+        if (pixel) pixel.until = Math.max(until, pixel.until);
+        else this.bodyPixels.set(key, { i, j, until, value: 0 });
+      }
+    }
   }
 }

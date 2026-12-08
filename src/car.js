@@ -51,6 +51,11 @@ function makeVehicle(root) {
     root,
     lampMount: new THREE.Vector3(width * 0.36, bounds.min.y + height * 0.48, bounds.min.z + 0.17),
     tires,
+    grassFootprint: {
+      halfWidth: Math.min(...tires.map(({ pivot }) => Math.abs(pivot.position.x))),
+      halfLength: length / 2,
+      centerZ: (bounds.min.z + bounds.max.z) / 2,
+    },
     contactShadow: shadow,
     shadowStrength,
     brake: (active) => {

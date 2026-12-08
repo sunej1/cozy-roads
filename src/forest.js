@@ -1,5 +1,5 @@
 import * as THREE from 'three/webgpu';
-import { attribute, cameraPosition, dot, float, Fn, If, instanceColor, interleavedGradientNoise, materialColor, modelWorldMatrix, normalLocal, normalViewGeometry, positionGeometry, positionLocal, positionWorld, referenceAttribute, screenCoordinate, smoothstep, time, uniform, uv, varyingProperty, vec2, vec3, vec4 } from 'three/tsl';
+import { cameraPosition, dot, float, Fn, If, interleavedGradientNoise, materialColor, modelWorldMatrix, normalLocal, normalViewGeometry, positionGeometry, positionLocal, positionWorld, referenceAttribute, screenCoordinate, smoothstep, time, uniform, varyingProperty, vec2, vec3, vec4 } from 'three/tsl';
 import { mergeGeometries } from 'three/addons/utils/BufferGeometryUtils.js';
 import { randomFor } from './route.js';
 
@@ -22,12 +22,9 @@ export const aspenMaterial = new THREE.MeshStandardNodeMaterial({
   roughness: 0.93, alphaTest: 0.36, side: THREE.DoubleSide, vertexColors: true,
 });
 export const flowerMaterial = new THREE.MeshStandardNodeMaterial({
-  roughness: 0.93, alphaTest: 0.34, side: THREE.DoubleSide, vertexColors: true,
+  roughness: 0.93, side: THREE.DoubleSide, vertexColors: true,
 });
 flowerMaterial.normalNode = aspenMaterial.normalNode = normalViewGeometry;
-// Only the petals (left atlas tile) inherit the patch tint. Keep leaves and stems green.
-flowerMaterial.colorNode = vec4(materialColor.rgb.mul(uv().x.lessThan(0.5).select(vec3(1), instanceColor.reciprocal())), materialColor.a);
-
 export const driverEye = uniform(new THREE.Vector3());
 // xy is the gust source in world XZ. zw is its downwind vector, scaled by current strength.
 export const woodsWind = uniform(new THREE.Vector4(0, 0, 0, 0));
@@ -117,10 +114,10 @@ export function applyMeadowWind(tracks, canopy) {
   for (const [material, range] of [[grassMaterial, meadowRange], [bladeMaterial, bladeRange], [flowerMaterial, meadowRange]]) {
     material.positionNode = Fn(() => {
       const scale = smoothstep(range.x, range.y, root.xz.sub(meadowCenter).length()).oneMinus().mul(light).toVar();
-      // All four petal edges must follow their stem through a wheel track together.
+      // A flower head and its stem bend around the same root.
       const sample = material === flowerMaterial
-        ? plantMatrix.mul(vec4(attribute('stemRoot', 'vec3'), 1)).xz : positionLocal.xz;
-      const pressure = tracks.pressure(sample).toVar();
+        ? root.xz : positionLocal.xz;
+      const pressure = tracks.plantPressure(sample).toVar();
       const tip = positionGeometry.y.max(0).mul(pressure).toVar();
       const pressed = positionLocal.sub(root).sub(plantUp.mul(tip.mul(0.97)))
         .add(vec3(tip.mul(0.22), 0, tip.mul(0.24)));
@@ -276,38 +273,6 @@ export function grassTuft() {
   geometry.setAttribute('uv', new THREE.Float32BufferAttribute(uvs, 2));
   geometry.setIndex(indices);
   return geometry;
-}
-
-export function meadowFlowers() {
-  const positions = [], normals = [], uvs = [], colors = [], indices = [], roots = [];
-  function leaf(x, y, z, radius, corner, warm) {
-    const first = positions.length / 3;
-    const tint = warm ? [1.15, 1.65, 2.40] : [0.82, 1.11, 0.73];
-    for (const [u, v] of [[0, 0], [1, 0], [1, 1], [0, 1], [0.5, 0.5]]) {
-      positions.push(x + (u - 0.5) * radius, y + (u - v) * radius * (warm ? 0.48 : 0.18) + (u === 0.5 ? -0.009 : 0),
-        z + (0.5 - v) * radius);
-      normals.push((u - 0.5) * 0.3, 0.97, (0.5 - v) * 0.3);
-      colors.push(...tint);
-      uvs.push(corner + u * 0.496, v);
-    }
-    for (let i = 0; i < 4; i++) indices.push(first + i, first + (i + 1) % 4, first + 4);
-  }
-  for (const [x, z, h] of [[0, 0, 0.85], [0.22, -0.16, 0.94], [-0.23, 0.19, 0.79]]) {
-    const first = positions.length / 3;
-    for (const [dx, y] of [[-0.002, 0], [0.002, 0], [-0.002, h], [0.002, h]]) {
-      positions.push(x + dx + 0.08 * y, y, z - y * 0.13);
-      normals.push(0, 0.9, 0.36); colors.push(0.47, 0.68, 0.31); uvs.push(0.75, 0.50);
-    }
-    indices.push(first, first + 1, first + 2, first + 2, first + 1, first + 3);
-    leaf(x + h * 0.08, h, z - h * 0.13, 0.19, 0, true);
-    leaf(x - 0.012, h * 0.44, z + 0.015, 0.155, 0.5, false);
-    for (let i = first; i < positions.length / 3; i++) roots.push(x, 0, z);
-  }
-  const g = new THREE.BufferGeometry();
-  for (const [key, data, components] of [['position', positions, 3], ['normal', normals, 3],
-    ['color', colors, 3], ['uv', uvs, 2], ['stemRoot', roots, 3]]) g.setAttribute(key, new THREE.Float32BufferAttribute(data, components));
-  g.setIndex(indices);
-  return g;
 }
 
 export function understory() {

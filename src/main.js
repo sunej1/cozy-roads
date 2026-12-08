@@ -197,7 +197,11 @@ function chooseVehicle(value, persist = true) {
   selectedVehicle = id;
   ui.vehicle.value = id;
   ui['vehicle-description'].textContent = VEHICLES[id].description;
-  if (model) scene.remove(model.root, model.contactShadow);
+  if (model) {
+    scene.remove(model.root, model.contactShadow);
+    landscape.tracks.wheels.length = 0;
+    landscape.tracks.previousBody = null;
+  }
   model = models.get(id);
   scene.add(model.root, model.contactShadow);
   if (persist) {
@@ -614,6 +618,7 @@ function frame(now) {
       landscape.snow.update(focus.x, -focus.s);
     }
     landscape.tracks.update(model.root, model.tires, grounded && !landscape.winter.value, focus);
+    landscape.tracks.pressBody(model.root, model.grassFootprint, car.clearance < 0.025 && !landscape.winter.value, dt);
     landscape.animate(now / 1000, camera, focus, model);
     if (useCinematic) {
       if (isMoving() && resolutionBudget.observe(delta)) applyRenderScale();
