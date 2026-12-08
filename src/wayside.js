@@ -1,4 +1,5 @@
 import * as THREE from 'three/webgpu';
+import { attribute } from 'three/tsl';
 import { mergeGeometries } from 'three/addons/utils/BufferGeometryUtils.js';
 import { CHUNK_LENGTH, noise, randomFor, roadBend, ROAD_EDGE } from './route.js';
 import { tileSurface } from './terrain.js';
@@ -20,15 +21,55 @@ function board(x, y, z, w, h, d, color) {
   return stain(new THREE.BoxGeometry(w, h, d).translate(x, y, z), color);
 }
 
+const benchMaterial = new THREE.MeshStandardNodeMaterial({ vertexColors: true, roughness: timber.roughness });
+benchMaterial.aoNode = attribute('benchAO', 'float');
+
+function benchBoard(x, y, z, w, h, d, color) {
+  const steps = length => Math.ceil(length / 0.17);
+  return stain(new THREE.BoxGeometry(w, h, d, steps(w), steps(h), steps(d)).translate(x, y, z), color);
+}
+
+// Bake cosine-weighted visibility once in bench space, shared by every overlook.
+function bakeBench(boards) {
+  const boxes = boards.map(board => {
+    board.computeBoundingBox();
+    return board.boundingBox;
+  });
+  const samples = 48;
+  const directions = Array.from({ length: samples }, (_, i) => {
+    const r = Math.sqrt((i + 0.5) / samples), angle = i * Math.PI * (3 - Math.sqrt(5));
+    return new THREE.Vector3(r * Math.cos(angle), Math.sqrt(1 - r * r), r * Math.sin(angle));
+  });
+  const ray = new THREE.Ray(), normal = new THREE.Vector3(), rotation = new THREE.Quaternion();
+  for (const [index, board] of boards.entries()) {
+    const nearby = boxes.filter((_, j) => j !== index);
+    const { position, normal: normals } = board.attributes;
+    const ao = new Float32Array(position.count);
+    for (let i = 0; i < ao.length; i++) {
+      normal.fromBufferAttribute(normals, i);
+      rotation.setFromUnitVectors(up, normal);
+      ray.origin.fromBufferAttribute(position, i).addScaledVector(normal, 0.0001);
+      let blocked = 0;
+      for (const direction of directions) {
+        ray.direction.copy(direction).applyQuaternion(rotation);
+        if (nearby.some(box => ray.intersectsBox(box))) blocked++;
+      }
+      ao[i] = 1 - 0.82 * blocked / directions.length;
+    }
+    board.setAttribute('benchAO', new THREE.BufferAttribute(ao, 1));
+  }
+  return mergeGeometries(boards);
+}
+
 // The seat faces local +X. Leave a clear apron on the road side.
-const bench = mergeGeometries([
+const bench = bakeBench([
   ...[-0.80, 0.80].flatMap(z => [
-    board(-0.24, 0.40, z, 0.095, 1.03, 0.11, '#594a38'),
-    board(0.20, 0.17, z, 0.10, 0.56, 0.11, '#625541'),
-    board(0, 0.41, z, 0.61, 0.10, 0.12, '#69553e'),
+    benchBoard(-0.24, 0.40, z, 0.095, 1.03, 0.11, '#594a38'),
+    benchBoard(0.20, 0.17, z, 0.10, 0.56, 0.11, '#625541'),
+    benchBoard(0, 0.41, z, 0.61, 0.10, 0.12, '#69553e'),
   ]),
-  ...[-0.17, 0, 0.17].map((x, i) => board(x, 0.49, 0, 0.154, 0.072, 2.12, ['#aa8b61','#99805d','#a38764'][i])),
-  ...[0.73, 0.89].map(y => board(-0.24, y, 0, 0.065, 0.125, 2.12, '#957b58')),
+  ...[-0.17, 0, 0.17].map((x, i) => benchBoard(x, 0.49, 0, 0.154, 0.072, 2.12, ['#aa8b61','#99805d','#a38764'][i])),
+  ...[0.73, 0.89].map(y => benchBoard(-0.24, y, 0, 0.065, 0.125, 2.12, '#957b58')),
 ]);
 const sleeper = board(0, 0.08, 0, 0.19, 0.18, 2.05, '#8b795d');
 
@@ -167,7 +208,7 @@ export function wayside(world, tile, id, rock, rockMaterial) {
     logs.push(pose.matrix.clone());
   }
   batch('Bend markers', marker, timber, signs);
-  batch('Overlook bench', bench, timber, seats);
+  batch('Overlook bench', bench, benchMaterial, seats);
   batch('Parking stops', sleeper, timber, stops);
   batch('Bank rushes', rushes, rushMaterial, blades);
   batch('Shore stones', rock, rockMaterial, cobbles);

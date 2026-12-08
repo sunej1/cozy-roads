@@ -751,6 +751,16 @@ test('overlooks provide a dry gravel apron and one set of furniture across tile 
         assert.deepEqual(fixtures.map(mesh => mesh.instanceMatrix.array), rebuilt.map(mesh => mesh.instanceMatrix.array));
         for (const mesh of fixtures) {
           counts[mesh.name] = (counts[mesh.name] ?? 0) + mesh.count;
+          if (mesh.name === 'Overlook bench') {
+            const { benchAO, position, normal } = mesh.geometry.attributes;
+            assert.equal(mesh.material.aoNode.getAttributeName(), 'benchAO');
+            assert.equal(benchAO.count, position.count);
+            assert.ok(benchAO.array.every(v => v > 0 && v <= 1));
+            assert.ok(benchAO.array.some(v => v < 0.7));
+            for (let v = 0; v < position.count; v++) {
+              if (position.getY(v) > 0.95 && normal.getY(v) === 1) assert.equal(benchAO.getX(v), 1);
+            }
+          }
           for (let i = 0; i < mesh.count; i++) {
             const [x, y, z] = mesh.instanceMatrix.array.slice(16 * i + 12, 16 * i + 15);
             assert.ok(Number.isFinite(x + y + z));
