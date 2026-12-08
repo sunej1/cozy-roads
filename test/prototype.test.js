@@ -559,8 +559,14 @@ test('wildflower colonies recur across signed cell boundaries amid open meadow a
           species.add(name);
           peak = Math.max(peak, group.count);
           const matrices = group.instanceMatrix.array;
+          assert.equal(group.count % 5, 0, 'five rooted plants per original flower');
           for (let i = 0; i < group.count; i++) {
             const px = matrices[i * 16 + 12], ps = -matrices[i * 16 + 14];
+            assert.ok(px >= x * 16 && px <= (x + 1) * 16 && ps >= s * 16 && ps <= (s + 1) * 16);
+            if (i % 5) {
+              const root = (i - i % 5) * 16;
+              assert.ok(Math.hypot(px - matrices[root + 12], ps + matrices[root + 14]) > 0.22);
+            }
             const band = Math.floor(ps / 4);
             if (px > (x + 1) * 16 - 2) right.add(name + band);
             if (px < x * 16 + 2 && previous.has(name + band)) crosses = true;

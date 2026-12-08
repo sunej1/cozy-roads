@@ -1,7 +1,7 @@
 import * as THREE from 'three/webgpu';
 
 // Field characters follow the Burke Herbarium accounts for lupine, arnica, and pearly everlasting.
-export function wildflower(kind) {
+export function wildflower(kind, distant = false) {
   const positions = [], colors = [], indices = [];
   const green = '#4b793d', leaf = '#69944f';
   const tint = new THREE.Color();
@@ -24,6 +24,13 @@ export function wildflower(kind) {
 
   function blade(x, y, z, angle, length, rise, width, baseColor, endColor) {
     const c = Math.cos(angle), s = Math.sin(angle), first = positions.length / 3;
+    if (distant) {
+      vertex(x - s * width, y, z + c * width, baseColor);
+      vertex(x + s * width, y, z - c * width, baseColor);
+      vertex(x + length * c, y + rise, z + length * s, endColor);
+      indices.push(first, first + 2, first + 1);
+      return;
+    }
     vertex(x, y, z, baseColor);
     for (const [reach, spread] of [[0.45, 1], [0.81, 0.65]]) {
       for (const side of [-1, 1]) {
@@ -39,6 +46,13 @@ export function wildflower(kind) {
   // The pale throat sits inside an upright banner. Two darker wings cup the protruding keel.
   function pea(y, angle, size) {
     const first = positions.length / 3, c = Math.cos(angle), s = Math.sin(angle);
+    if (distant) {
+      vertex(0, y, 0, '#584799');
+      vertex(size * (c - 0.55 * s), y + size, size * (s + 0.55 * c), '#aea7db');
+      vertex(size * (c + 0.55 * s), y + size, size * (s - 0.55 * c), '#8981c3');
+      indices.push(first, first + 1, first + 2);
+      return;
+    }
     for (const [reach, rise, side, color] of [
       [0, 0, 0, '#544886'], [0.46, 0.45, 0, '#e2dbdc'],
       [0.58, 0.69, -0.49, '#8981c3'], [0.80, 1.12, -0.29, '#aea7db'],
@@ -52,7 +66,7 @@ export function wildflower(kind) {
 
   if (kind === 'lupine') {
     stalk(0, 0, 0, 0, 0.82, 0, 0.009);
-    for (let row = 0; row < 4; row++) {
+    for (let row = 0; row < 4; row += distant ? 2 : 1) {
       const a = row * 2.4, y = 0.12 + row * 0.074;
       const x = 0.095 * Math.cos(a), z = 0.095 * Math.sin(a);
       stalk(0, y, 0, x, y + 0.06, z, 0.004);
@@ -72,17 +86,18 @@ export function wildflower(kind) {
     for (let j = 0; j < 8; j++) {
       blade(0, 0.09 + j * 0.049, 0, j * 2.4, 0.10 - j * 0.004, 0.033, 0.012, '#7e9179', '#b7c3a9');
     }
-    for (let head = 0; head < 11; head++) {
+    for (let head = 0; head < 11; head += distant ? 2 : 1) {
       const a = head * 2.4, spread = 0.023 * Math.sqrt(head);
       const x = spread * Math.cos(a), z = spread * Math.sin(a), y = 0.66 - spread * 0.32;
       stalk(0, 0.53, 0, x, y, z, 0.0028);
       const first = positions.length / 3;
       vertex(x, y + 0.011, z, '#edc77e');
       vertex(x, y - 0.010, z, '#ada48a');
-      for (let j = 0; j < 7; j++) {
-        const angle = j * Math.PI * 2 / 7;
+      const sides = distant ? 4 : 7;
+      for (let j = 0; j < sides; j++) {
+        const angle = j * Math.PI * 2 / sides;
         vertex(x + 0.015 * Math.cos(angle), y + 0.007, z + 0.015 * Math.sin(angle), '#fff9e8');
-        const k = first + 2 + j, next = first + 2 + (j + 1) % 7;
+        const k = first + 2 + j, next = first + 2 + (j + 1) % sides;
         indices.push(first, next, k, first + 1, k, next);
       }
     }
