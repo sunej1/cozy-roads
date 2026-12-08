@@ -2,10 +2,13 @@ import * as THREE from 'three/webgpu';
 import { Fn, Loop, attribute, cameraFar, cameraNear, cameraPosition, diffuseColor, dot, float, mx_noise_float, normalLocal, perspectiveDepthToViewZ, positionGeometry, positionLocal, positionView, positionWorld, referenceAttribute, smoothstep, uniform, uv, vec2, vec3 } from 'three/tsl';
 import { CHUNK_LENGTH, clamp, randomFor, ROAD_EDGE } from './route.js';
 import { woodsDensity } from './aspen-woods.js';
-import { woodsWind } from './forest.js';
+import { prevailingWind, woodsWind } from './forest.js';
 
 const PUFFS = 384;
 const LITTER_RANGE = 38;
+const CROWN_RELEASE = 48;
+const { x: windX, y: windZ } = prevailingWind;
+const windAngle = Math.atan2(windZ, windX);
 const pose = new THREE.Object3D();
 const tint = new THREE.Color();
 const up = new THREE.Vector3(0, 1, 0);
@@ -54,9 +57,10 @@ export class SeasonalGround {
       const root = matrix.element(3).xz;
       const blade = matrix.element(2).xyz;
       const lift = matrix.element(1).xyz;
-      const front = dot(root, vec2(0.092, -0.059)).sub(this.leafTime.mul(0.88)).cos();
+      const front = dot(root, vec2(windX, windZ)).mul(0.11).sub(this.leafTime.mul(0.88)).cos();
       const beat = dot(root, vec2(2.3, 1.7)).add(this.leafTime.mul(6)).sin().mul(0.5).add(0.5);
-      const bend = smoothstep(0.15, 0.95, front).mul(0.32).add(this.leafGust.mul(0.72)).mul(beat).toVar();
+      const nearby = smoothstep(6, 24, root.sub(woodsWind.xy).length()).oneMinus();
+      const bend = smoothstep(0.15, 0.95, front).mul(0.32).add(this.leafGust.mul(nearby, 0.72)).mul(beat).toVar();
       // A passing breeze lifts the free end while the stem rests on the ground.
       normalLocal.subAssign(blade.div(dot(blade, blade)).mul(bend, dot(lift, normalLocal)));
       return positionLocal.add(lift.mul(positionGeometry.z.add(0.075), bend));
@@ -113,7 +117,7 @@ export class SeasonalGround {
     const count = Math.round(420 * breadth * breadth);
     const mesh = new THREE.InstancedMesh(this.geometry, this.material, count);
     const leaves = [];
-    const drift = Math.atan2(-0.54, 0.84) + (random() - 0.5) * 0.8;
+    const drift = windAngle + (random() - 0.5) * 0.8;
     const windX = Math.cos(drift), windZ = Math.sin(drift);
     const curl = (random() - 0.5) * 0.7;
     mesh.boundingSphere = new THREE.Sphere(new THREE.Vector3(x, this.floor(x, z), z), 0);
@@ -183,23 +187,35 @@ export class SeasonalGround {
   plantWoodsLitter(x, z, lateral, breadth, base, height, crownTint, seed) {
     const random = randomFor(seed), roadside = Math.abs(lateral) < 12;
     // The textured floor supplies the deep bed. Simulate loose blades and leave room for canopy releases.
-    const count = roadside ? 230 : 48;
-    const mesh = new THREE.InstancedMesh(this.geometry, this.material, count + 16);
-    mesh.boundingSphere = new THREE.Sphere(new THREE.Vector3(x, base, z), 26);
+    const roadCount = roadside ? 172 : 0;
+    const pileCount = roadside ? 60 : 48;
+    const count = roadCount + pileCount * 5;
+    const mesh = new THREE.InstancedMesh(this.geometry, this.material, count + 2 * CROWN_RELEASE);
+    mesh.boundingSphere = new THREE.Sphere(new THREE.Vector3(x, base, z), 0);
     const leaves = [];
-    for (let i = 0; i < count; i++) {
-      const pz = z + (random() - random()) * 13;
-      const px = roadside && i % 4 !== 0
-        ? this.world.centerX(-pz) + Math.sign(lateral) * (ROAD_EDGE - (random() ** 1.65) * ROAD_EDGE * 1.26)
-        : x + (random() - random()) * 6 * breadth;
-      const y = this.floor(px, pz);
-      if (y < this.world.waterLevel(-pz, px) + 0.03) continue;
-      const leaf = { x: px, y, z: pz, yaw: random() * 6.28, scale: 0.96 + random() * 0.65,
-        phase: random() * 6.28, vx: 0, vy: 0, vz: 0, spin: 0 };
-      this.settle(leaf, y);
-      this.place(mesh, leaves.length, leaf);
-      mesh.setColorAt(leaves.length, tint.copy(crownTint).multiplyScalar(0.59 + random() * 0.37));
-      leaves.push(leaf);
+    for (let i = 0; i < roadCount + pileCount; i++) {
+      const road = i < roadCount;
+      const z0 = z + (random() - random()) * 13;
+      const edge = this.world.centerX(-z0);
+      const offset = road ? ROAD_EDGE * (1 - random() ** 1.65 * 1.26)
+        : ROAD_EDGE + 0.45 + Math.abs(Math.abs(lateral) - ROAD_EDGE + (random() - random()) * 7 * breadth);
+      const x0 = edge + Math.sign(lateral) * offset;
+      const y0 = this.floor(x0, z0);
+      if (y0 < this.world.waterLevel(-z0, x0) + 0.06) continue;
+      const slopeX = (y0 - this.floor(x0 + 0.12, z0)) / 0.12;
+      const slopeZ = (y0 - this.floor(x0, z0 + 0.12)) / 0.12;
+      // Leaves in a small drift share a tangent plane and rest partly on top of one another.
+      for (let layer = 0; layer < (road ? 1 : 5); layer++) {
+        const dx = layer ? (random() - 0.5) * 0.30 : 0;
+        const dz = layer ? (random() - 0.5) * 0.30 : 0;
+        const leaf = { x: x0 + dx, y: y0 - dx * slopeX - dz * slopeZ + layer * 0.009,
+          z: z0 + dz, slopeX, slopeZ, yaw: random() * 6.28, scale: 1.05 + random() * 0.79,
+          tilt: layer * 0.085 * (random() - 0.4), phase: random() * 6.28,
+          vx: 0, vy: 0, vz: 0, spin: 0, airborne: false };
+        this.place(mesh, leaves.length, leaf);
+        mesh.setColorAt(leaves.length, tint.copy(crownTint).multiplyScalar(0.59 + random() * 0.37));
+        leaves.push(leaf);
+      }
     }
     mesh.count = leaves.length;
     mesh.receiveShadow = true;
@@ -216,7 +232,8 @@ export class SeasonalGround {
       if (this.gustWait <= 0) {
         const forwardX = Math.sin(car.heading), forwardZ = -Math.cos(car.heading);
         const ahead = 13 + Math.min(12, Math.abs(car.speed) * 0.52) + random() * 5;
-        const targetX = car.x + forwardX * ahead, targetZ = -car.s + forwardZ * ahead;
+        const targetX = car.x + forwardX * ahead - windX * 7;
+        const targetZ = -car.s + forwardZ * ahead - windZ * 7;
         let crown, nearest = 17;
         for (const cell of this.cells.values()) {
           if (!cell.crowns) continue;
@@ -226,32 +243,37 @@ export class SeasonalGround {
         }
         this.gustWait = crown ? 4.5 + random() * 4.5 : 0.65;
         if (crown) {
-          const angle = Math.atan2(targetZ - crown.z, targetX - crown.x) + (random() - 0.5) * 0.45;
-          const dx = Math.cos(angle), dz = Math.sin(angle);
+          const dx = windX, dz = windZ;
           this.gust = { x: crown.x, z: crown.z, dx, dz, age: 0, duration: 1.7 + random() * 0.8 };
-          for (let i = 0; i < 16; i++) {
-            const slot = crown.settledCount + i;
+          const start = crown.settledCount + (crown.releaseHalf || 0) * CROWN_RELEASE;
+          crown.releaseHalf = crown.releaseHalf ? 0 : 1;
+          for (let i = 0; i < CROWN_RELEASE; i++) {
+            const slot = start + i;
             const leaf = { ...crown.leaves[i % crown.settledCount] };
             const spray = crown.crowns[Math.floor(random() * crown.crowns.length)];
             leaf.x = spray.x + (random() - 0.5) * crown.breadth;
             leaf.z = spray.z + (random() - 0.5) * crown.breadth;
             leaf.y = spray.y + (random() - 0.5) * crown.height;
             leaf.airborne = true; leaf.vy = -0.4 - random(); leaf.spin = 5 + random() * 6;
-            leaf.vx = dx * (4 + random() * 2); leaf.vz = dz * (4 + random() * 2);
+            leaf.windSpeed = 2.6 + random() * 1.6;
+            leaf.vx = dx * leaf.windSpeed; leaf.vz = dz * leaf.windSpeed;
             crown.leaves[slot] = leaf;
             crown.mesh.setColorAt(slot, crown.crownTint);
           }
           crown.flying = true;
           crown.mesh.instanceColor.needsUpdate = true;
           crown.mesh.count = crown.leaves.length;
-          // Sweep a few real, settled leaves from the road below the releasing tree.
+          // Sweep both surfaces in the downwind corridor below the crown.
           for (const cell of this.cells.values()) {
-            if (cell.settledCount === undefined || Math.hypot(cell.x - crown.x, cell.z - crown.z) > 17) continue;
-            for (let i = Math.floor(random() * 9); i < cell.settledCount; i += 11) {
+            if (cell.settledCount === undefined || Math.hypot(cell.x - crown.x, cell.z - crown.z) > 36) continue;
+            for (let i = Math.floor(random() * 13); i < cell.leaves.length; i += 13) {
               const leaf = cell.leaves[i];
-              if (leaf.airborne) continue;
-              leaf.vx = dx * 4; leaf.vz = dz * 4; leaf.vy = 0.9 + random() * 1.8;
-              leaf.spin = 5 + random() * 6;
+              const rx = leaf.x - crown.x, rz = leaf.z - crown.z;
+              const along = rx * dx + rz * dz;
+              if (leaf.airborne || along < -6 || along > 22 || Math.abs(rx * dz - rz * dx) > 8) continue;
+              leaf.windSpeed = 4.3 + random() * 2.5;
+              leaf.vx = dx * leaf.windSpeed; leaf.vz = dz * leaf.windSpeed;
+              leaf.vy = 1.3 + random() * 2.2; leaf.spin = 9 + random() * 7;
               cell.flying = leaf.airborne = true;
             }
           }
@@ -311,12 +333,14 @@ export class SeasonalGround {
         Math.hypot(cell.x - start.x, cell.z - start.z) <= cell.mesh.boundingSphere.radius + length + reach)) continue;
       cell.flying = false;
       let changed = false;
-      for (const [i, leaf] of cell.leaves.entries()) {
+      for (let i = 0; i < cell.leaves.length; i++) {
+        const leaf = cell.leaves[i];
         if (!leaf.airborne) {
           let best = 0, push, outward;
           for (const sweep of sweeps) {
             const { start, tx, tz, length, width, reach } = sweep;
             const rx = leaf.x - start.x, rz = leaf.z - start.z;
+            if (Math.abs(rz) > length + reach || Math.abs(rx) > length + reach) continue;
             const along = clamp(rx * tx + rz * tz, 0, length);
             const distance = Math.hypot(rx - along * tx, rz - along * tz);
             if (distance >= reach || Math.abs(start.y - leaf.y) > 0.9) continue;
@@ -326,12 +350,12 @@ export class SeasonalGround {
             outward = Math.sign(rx * tz - rz * tx) || sweep.side;
           }
           if (!push) continue;
-          const force = best * push.gain;
-          const side = outward * force * (0.18 + 0.1 * Math.sin(leaf.phase));
-          leaf.vx = push.tx * force * 0.21 + push.tz * side;
-          leaf.vz = push.tz * force * 0.21 - push.tx * side;
+          const force = best * Math.max(2.5, push.gain);
+          const side = outward * force * (0.27 + 0.1 * Math.sin(leaf.phase));
+          leaf.vx = push.tx * force * 0.29 + push.tz * side;
+          leaf.vz = push.tz * force * 0.29 - push.tx * side;
           leaf.vy = Math.min(3.6, force * (0.13 + 0.07 * Math.cos(leaf.phase)));
-          leaf.spin = outward * force * (0.7 + 0.25 * Math.sin(leaf.phase));
+          leaf.spin = outward * force * (1.1 + 0.25 * Math.sin(leaf.phase));
           leaf.airborne = true;
         }
         // A thin tumbling blade presents more area to the air broadside than edge-on.
@@ -339,15 +363,18 @@ export class SeasonalGround {
         for (let j = 0; j < steps && leaf.airborne; j++) {
           const drag = (0.9 + 2.1 * Math.abs(Math.cos(leaf.tilt))) / leaf.scale;
           const damp = Math.exp(-drag * h);
-          leaf.vx = damp * (leaf.vx + Math.sin(leaf.phase) * 0.9 * h);
-          leaf.vz = damp * (leaf.vz + Math.cos(leaf.phase) * 0.65 * h);
+          // Drag relaxes toward the moving air for the entire descent, including after the gust crest.
+          const wind = (leaf.windSpeed || 0) * (1 - damp);
+          leaf.vx = damp * (leaf.vx + Math.sin(leaf.phase) * 0.9 * h) + windX * wind;
+          leaf.vz = damp * (leaf.vz + Math.cos(leaf.phase) * 0.65 * h) + windZ * wind;
           leaf.vy -= (9.81 + drag * leaf.vy * Math.abs(leaf.vy)) * h;
           leaf.x += leaf.vx * h; leaf.z += leaf.vz * h; leaf.y += leaf.vy * h;
           leaf.phase += 8 * h; leaf.yaw += h * leaf.spin;
           leaf.tilt += h * (leaf.spin * 0.48 + 4.2 * Math.sin(leaf.phase));
           const floor = this.floor(leaf.x, leaf.z);
           if (leaf.y <= floor && leaf.vy <= 0) {
-            const slide = Math.exp(-7 * h);
+            leaf.windSpeed = 0;
+            const slide = Math.exp(-4.5 * h);
             leaf.y = floor; leaf.vy = 0;
             leaf.vx *= slide; leaf.vz *= slide; leaf.spin *= slide;
             leaf.tilt *= slide;

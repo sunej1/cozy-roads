@@ -359,7 +359,7 @@ export function makeBoulderMaterial(bedrock) {
   return material;
 }
 
-export function makeTerrainMaterial(reliefMap, turf, bedrock, tracks, cozy, canopyCover, winter, meadowColor, low = false) {
+export function makeTerrainMaterial(reliefMap, turf, bedrock, tracks, cozy, canopyCover, winter, meadowColor, low = false, litterRelief = 0) {
   const material = new THREE.MeshStandardNodeMaterial();
   const p = positionWorld,
     nWorld = normalWorldGeometry.normalize();
@@ -452,7 +452,7 @@ export function makeTerrainMaterial(reliefMap, turf, bedrock, tracks, cozy, cano
   const cliffRelief = blocks.g.mul(19).add(ledges.g.mul(4.8)).mul(exposed, talus.mul(-0.82).add(1));
   const detail = low ? float(0) : crag.mul(exposed).add(grain.b.mul(near, 0.038),
     sod.g.mul(near, exposed.oneMinus(), 0.032), gravel.mul(shoulder, 0.03));
-  const relief = cliffRelief.add(detail).mul(snow.mul(-0.95).add(1), cozy.mul(-0.32).add(1)).toVar();
+  const relief = cliffRelief.add(detail, litterRelief).mul(snow.mul(-0.95).add(1), cozy.mul(-0.32).add(1)).toVar();
   const dx = positionView.dFdx();
   const dy = positionView.dFdy();
   // On nearby cliffs, let the ledge planes catch light along their actual edges.

@@ -54,7 +54,8 @@ for (const material of [coniferMaterial, aspenMaterial]) {
 const plantMatrix = referenceAttribute('instanceMatrix', 'mat4');
 const plantRoot = plantMatrix.element(3);
 const plantUp = plantMatrix.element(1).xyz;
-const windDirection = vec2(0.84, -0.54);
+export const prevailingWind = new THREE.Vector2(0.84, -0.54).normalize();
+const windDirection = vec2(prevailingWind.x, prevailingWind.y);
 const windLean = vec3(windDirection.x, -0.12, windDirection.y);
 
 function woodsGust(lag) {
@@ -147,70 +148,79 @@ function shapeLeafSpray(crown, phase) {
 }
 
 export function deciduousTree(species, distant = false) {
-  const random = randomFor(612);
-  const parts = [], crownCenters = [];
   const oak = species === 'oak', maple = species === 'maple';
-  const up = new THREE.Vector3(0, 1, 0);
-  function limb(beg, end, wide, tip) {
-    const direction = end.clone().sub(beg);
-    let sides = distant ? 4 : 6;
-    if ((oak || maple) && wide < 0.10) sides = distant ? 3 : 4;
-    if (oak && wide > 0.30 && !distant) sides = 12;
-    const trunk = new THREE.CylinderGeometry(tip, wide, direction.length(), sides, 1, true);
-    trunk.applyQuaternion(new THREE.Quaternion().setFromUnitVectors(up, direction.normalize()));
-    trunk.translate(...beg.clone().lerp(end, 0.5).toArray());
-    const uv = trunk.getAttribute('uv');
-    for (let i = 0; i < uv.count; i++) uv.setX(i, (oak ? 1.77 : 0.77) + uv.getX(i) * 0.20);
-    parts.push(trunk);
+  const random = randomFor(oak ? 142 : maple ? 351 : 612);
+  const parts = [], crownCenters = [];
+  const up = new THREE.Vector3(0, 1, 0), rotation = new THREE.Quaternion(), radial = new THREE.Vector3();
+  function point(x, y, z) { return new THREE.Vector3(x, y, z); }
+  function grow(start, angle, reach, rise) {
+    return start.clone().add(point(reach * Math.cos(angle), rise, reach * Math.sin(angle)));
   }
-  const base = new THREE.Vector3(0, -0.14, 0);
-  const fork = new THREE.Vector3(oak ? -0.26 : 0.17, oak ? 2.35 : maple ? 1.35 : 6.35, -0.08);
-  const heel = oak ? new THREE.Vector3(-0.09, 0.62, 0.05) : base;
-  if (oak) limb(base, heel, 0.47, 0.30);
-  limb(heel, fork, oak ? 0.30 : maple ? 0.23 : 0.149, oak ? 0.17 : maple ? 0.12 : 0.024);
-  const twigs = [];
-  if (oak || maple) {
-    // A low, crooked oak scaffold carries a dome. Maple stems sweep upward from a lower fork.
-    const count = oak ? 4 : 3;
-    for (let k = 0; k < count; k++) {
-      const angle = 2 * Math.PI * k / count + 0.4, reach = (oak ? 1.52 : 0.86) * (0.68 + 0.54 * random());
-      const joint = fork.clone().lerp(heel, 0.13 * k);
-      const elbow = new THREE.Vector3(Math.cos(angle) * reach, (oak ? 3.15 : 3.85) + 0.68 * Math.sin(angle), Math.sin(angle) * reach);
-      const tip = new THREE.Vector3(elbow.x * 1.28 + 0.19, (oak ? 4.62 : 5.78) + 0.73 * Math.cos(angle), elbow.z * 1.20);
-      limb(joint, elbow, oak ? 0.15 : 0.12, oak ? 0.09 : 0.07);
-      limb(elbow, tip, oak ? 0.09 : 0.07, 0.026);
-      for (let tier = 0; tier < 3; tier++) {
-        const origin = tip.clone().lerp(elbow, tier * 0.46);
-        const azimuth = angle + (tier - 1) * 0.92;
-        const length = oak ? 1.00 + tier * 0.51 : 0.48 + tier * 0.73;
-        const branch = origin.clone().add(new THREE.Vector3(Math.cos(azimuth) * length,
-          1.50 - tier * 0.42, Math.sin(azimuth) * length));
-        limb(origin, branch, oak ? 0.074 : 0.055, 0.011);
-        twigs.push({ branch, angle: azimuth, length });
+  // A single ring at each bend keeps the taper continuous through crooked boughs.
+  function limb(stations, radii) {
+    const sides = distant || radii[0] < 0.045 ? 3 : radii[0] > 0.17 ? 8 : 5;
+    const tube = new THREE.CylinderGeometry(1, 1, 1, sides, stations.length - 1, true);
+    const { position, normal, uv } = tube.attributes;
+    for (let ring = 0; ring < stations.length; ring++) {
+      const center = stations[ring];
+      const tangent = stations[Math.min(ring + 1, stations.length - 1)].clone()
+        .sub(stations[Math.max(0, ring - 1)]).normalize();
+      rotation.setFromUnitVectors(up, tangent);
+      for (let side = 0; side <= sides; side++) {
+        const i = (stations.length - ring - 1) * (sides + 1) + side;
+        radial.set(position.getX(i), 0, position.getZ(i)).applyQuaternion(rotation);
+        normal.setXYZ(i, radial.x, radial.y, radial.z);
+        radial.multiplyScalar(radii[ring]).add(center);
+        position.setXYZ(i, radial.x, radial.y, radial.z);
+        uv.setXY(i, (oak ? 1.77 : 0.77) + 0.20 * side / sides, center.y * 0.48);
       }
     }
-  } else {
-    for (let i = 0; i < 10; i++) {
-      const t = i / 9;
-      const angle = i * 2.399 + random() * 0.4;
-      const length = (0.41 + Math.sin(t * Math.PI) * 1.53) * (0.89 + random() * 0.25);
-      const y = 2.35 + t * 3.65;
-      const branch = new THREE.Vector3(Math.cos(angle) * length, y + 0.8, Math.sin(angle) * length);
-      limb(new THREE.Vector3(0.14 * t, y - 0.77, -0.08 * t), branch, 0.071 - t * 0.028, 0.011);
-      twigs.push({ branch, angle, length });
+    parts.push(tube);
+  }
+  // Two sprays share a twig, splaying out from its tip; the atlas stem is at its lower edge.
+  function spray(tip, angle, span, rise) {
+    const width = span * (oak ? 1.36 : maple ? 1.13 : 0.84);
+    const length = rise * (0.9 + 0.16 * random());
+    const lean = (oak ? 0.93 : maple ? 0.66 : 0.39) + 0.25 * random();
+    crownCenters.push(grow(tip, angle, length * Math.sin(lean) * 0.54, length * Math.cos(lean) * 0.54));
+    for (let wing = -1; wing <= 1; wing += 2) {
+      const crown = new THREE.PlaneGeometry(width, length, distant || wing < 0 ? 1 : 2, distant ? 1 : 2);
+      shapeLeafSpray(crown, angle + wing);
+      const uv = crown.attributes.uv;
+      for (let j = 0; j < uv.count; j++) uv.setX(j, uv.getX(j) * 0.69);
+      crown.translate(0, length * 0.49, 0).rotateZ(wing * 0.22)
+        .rotateX(lean + wing * 0.24).rotateY(Math.PI / 2 - angle + wing * 0.61)
+        .translate(tip.x, tip.y, tip.z);
+      parts.push(crown);
     }
   }
-  for (const { branch, angle, length } of twigs) {
-    crownCenters.push(branch.clone());
-    const planes = distant || oak || maple ? 2 : 3;
-    for (let plane = 0; plane < planes; plane++) {
-      const crown = new THREE.PlaneGeometry((oak ? 2.12 : 1.60) + length * 0.79,
-        (maple ? 2.40 : 1.75) + length * 0.40, distant ? 1 : 2, distant ? 1 : 2);
-      const uv = crown.getAttribute('uv');
-      for (let j = 0; j < uv.count; j++) uv.setX(j, uv.getX(j) * 0.69);
-      shapeLeafSpray(crown, angle + plane * 2.4);
-      crown.rotateX((plane - 1) * 0.59).rotateY(angle + plane * Math.PI / planes).translate(branch.x, branch.y - 0.23, branch.z);
-      parts.push(crown);
+  const base = point(0, -0.16, 0);
+  const heel = point(oak ? -0.16 : 0.03, 0.72, 0.07);
+  const crotch = point(oak ? -0.29 : 0.15, oak ? 2.1 : maple ? 1.65 : 2.85, -0.11);
+  const leader = point(oak ? 0.30 : -0.16, oak ? 3.9 : maple ? 4.13 : 5.35, 0.15);
+  const peak = point(oak ? 0.76 : 0.11, oak ? 4.95 : maple ? 5.89 : 6.91, 0.04);
+  const stemRadius = oak ? 0.36 : maple ? 0.24 : 0.16;
+  limb([base, heel, crotch, leader, peak], [stemRadius * 1.44, stemRadius, stemRadius * 0.78, stemRadius * 0.42, 0.018]);
+  spray(peak, 0.85, oak ? 2.3 : 1.65, oak ? 1.55 : 1.78);
+  const boughs = oak ? 6 : maple ? 7 : 9;
+  for (let i = 0; i < boughs; i++) {
+    const t = i / (boughs - 1);
+    const angle = (maple ? Math.floor(i / 2) * 1.60 + (i % 2) * Math.PI : i * 2.399) + random() * 0.35;
+    const reach = (oak ? 2.65 : maple ? 1.97 : 1.34) * (1 - 0.65 * t) * (0.85 + random() * 0.33);
+    const rise = (oak ? 1.28 : maple ? 2.9 : 1.75) * (1 - 0.31 * t);
+    const joint = crotch.clone().lerp(leader, t);
+    const elbow = grow(joint, angle + (oak ? 0.40 : 0.13), reach * 0.59, rise * (oak ? 0.24 : 0.45));
+    const tip = grow(elbow, angle - 0.17, reach * 0.41, rise * 0.64);
+    const width = stemRadius * (0.56 - t * 0.29);
+    if (distant) limb([joint, tip], [width, width * 0.24]);
+    else limb([joint, elbow, tip], [width, width * 0.65, width * 0.24]);
+    for (const side of [-1, 1]) {
+      const azimuth = angle + side * (0.50 + 0.60 * random());
+      const fork = side < 0 ? elbow.clone().lerp(tip, 0.35) : tip;
+      const twig = grow(fork, azimuth, reach * (oak ? 0.46 : 0.34), 0.45 + 0.49 * random());
+      if (!distant) limb([fork, twig], [width * 0.33, 0.006]);
+      spray(twig, azimuth, (oak ? 2.1 : maple ? 2.30 : 1.80) * (1 - t * 0.22),
+        (oak ? 1.77 : maple ? 2.12 : 1.94) * (1 - t * 0.17));
     }
   }
   const geometry = mergeGeometries(parts);
@@ -219,7 +229,7 @@ export function deciduousTree(species, distant = false) {
     if (uv.getX(i) < 0.73 || species === 'aspen') colors.push(1, 1, 1);
     else if (oak) {
       // Longitudinal dark furrows wrap the oak's thick stem and scaffold limbs.
-      const ridge = 0.33 + 0.10 * Math.cos((uv.getX(i) - 0.77) * 30 * Math.PI);
+      const ridge = 0.35 + 0.033 * Math.cos((uv.getX(i) - 0.77) * 30 * Math.PI);
       colors.push(ridge, ridge * 0.79, ridge * 0.65);
     } else colors.push(0.53, 0.41, 0.33);
   }

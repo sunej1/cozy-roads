@@ -1,7 +1,7 @@
 import * as THREE from 'three/webgpu';
 import { grassMaterial, grassTuft, meadowFlowers, flowerMaterial, bladeMaterial, bladeRange, meadowCenter, meadowRange } from './forest.js';
 import { noise, randomFor, ROAD_EDGE, smooth } from './route.js';
-import { woodsDensity } from './aspen-woods.js';
+import { woodsFloor } from './aspen-woods.js';
 
 const CELL = 16;
 export const MEADOW_DETAIL_LAYER = 1;
@@ -27,7 +27,7 @@ export class Meadow {
     const grid = low ? 10 : 17;
     const mesh = new THREE.InstancedMesh(patch, grassMaterial, grid * grid);
     const random = randomFor(this.world.seed ^ Math.imul(cx, 73856093) ^ Math.imul(cs, 19349663));
-    let count = 0;
+    let count = 0, hasWoods = false;
     const blooms = [];
     const woodsCenter = this.world.aspenWoodsCenter?.((cs + 0.5) * CELL);
     for (let i = 0; i < grid * grid; i++) {
@@ -47,11 +47,16 @@ export class Meadow {
       const grade = Math.hypot(dx, ds) / 0.8;
       const cover = noise(x / 17, s / 21);
       const bare = 1 - 1 / Math.hypot(1, grade) + 0.23 * smooth(145, 510, y) + (0.5 - cover) * 0.34;
-      const woods = woodsDensity(s, woodsCenter) * (1 - smooth(28, 48, Math.abs(offset)));
-      if (random() < 0.035 + 0.16 * (1 - cover) + 0.99 * smooth(0.10, 0.43, bare) + woods * 0.75) continue;
+      const woods = woodsFloor(s, woodsCenter, offset);
+      hasWoods ||= woods > 0;
+      const bareChance = 0.035 + 0.16 * (1 - cover) + 0.99 * smooth(0.10, 0.43, bare);
+      const roll = random();
+      if (roll < bareChance + woods * 0.75) continue;
+      // Consume the same placement draws in every season, including cells straddling the woods.
+      const heading = random() * Math.PI * 2, jitter = random(), shade = 0.95 + random() * 0.10;
+      if (this.autumn && roll < bareChance + woods) continue;
       tuft.position.set(x, y - 0.018, -s);
-      tuft.rotation.y = random() * Math.PI * 2;
-      const jitter = random();
+      tuft.rotation.y = heading;
       const cut = 0.32 + 0.68 * smooth(0.6, 3.8, verge);
       // The tallest local blade is 0.64 m. Neighbouring tufts share a growth height.
       const height = (1 + 0.94 * smooth(0.28, 0.72, cover)) * (0.97 + 0.06 * jitter) * cut;
@@ -71,7 +76,7 @@ export class Meadow {
         }
       }
       mesh.setMatrixAt(count, tuft.matrix);
-      mesh.setColorAt(count++, tint.setScalar(0.95 + random() * 0.10));
+      mesh.setColorAt(count++, tint.setScalar(shade));
     }
     mesh.count = count;
     mesh.computeBoundingSphere();
@@ -89,7 +94,18 @@ export class Meadow {
       flowers.visible = this.showFlowers;
       this.scene.add(flowers);
     }
-    return { mesh, flowers, cx, cs, low };
+    return { mesh, flowers, cx, cs, low, hasWoods };
+  }
+
+  setAutumn(autumn) {
+    if (this.autumn === autumn) return;
+    this.autumn = autumn;
+    for (const [key, cell] of this.cells) {
+      if (!cell.hasWoods) continue;
+      this.remove(cell);
+      this.cells.delete(key);
+    }
+    this.cx = undefined;
   }
 
   update(car, low, eager = false) {

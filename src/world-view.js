@@ -1,7 +1,7 @@
 import { attribute, cameraPosition, color, diffuseColor, dot, instanceColor, luminance, materialColor, normalWorldGeometry, mix as mixColor, positionWorld, shadow, smoothstep, texture, uniform, uv, varying, vec3, vec4 } from 'three/tsl';
 import { mountainLight } from './mountain-light.js';
 import { canopyShade } from './canopy-shade.js';
-import { plantAspenWoods, WOODS_TREES, WOODS_CORE, WOODS_EDGE, woodsDensity } from './aspen-woods.js';
+import { plantAspenWoods, WOODS_TREES, WOODS_CORE, WOODS_EDGE, woodsFloor, woodsDensity } from './aspen-woods.js';
 import { GrassTracks } from './grass-tracks.js';
 import { cloudLayer } from './clouds.js';
 import { Weather } from './weather.js';
@@ -295,7 +295,7 @@ function scatter(world, tile, chunkId, band, start, scans, conifer, rockMaterial
   nearStones.castShadow = nearStones.receiveShadow = true;
 
   const grassTint = new THREE.Color();
-  let shrubCount = 0;
+  let shrubCount = 0, buriedCount = 0;
   const leaves = new THREE.Color('#6b9e52');
   const pale = new THREE.Color('#efdd96');
   for (let i = 0; i < shrubs.count; i++) {
@@ -310,10 +310,19 @@ function scatter(world, tile, chunkId, band, start, scans, conifer, rockMaterial
     const size = 0.39 + random() ** 1.4 * 1.13;
     dummy.scale.set(size, size * (0.54 + random() * 0.57), size);
     dummy.updateMatrix();
-    shrubs.setMatrixAt(shrubCount, dummy.matrix);
-    shrubs.setColorAt(shrubCount++, grassTint.copy(leaves).lerp(pale, smooth(0.51, 0.87, cover)));
+    // Store fronds buried by autumn duff last so a season change only changes the draw count.
+    const buried = inWoods && (i + 0.5) / shrubs.count < woodsFloor(s, center, offset);
+    const slot = buried ? shrubs.count - ++buriedCount : shrubCount++;
+    shrubs.setMatrixAt(slot, dummy.matrix);
+    shrubs.setColorAt(slot, grassTint.copy(leaves).lerp(pale, smooth(0.51, 0.87, cover)));
   }
-  shrubs.count = shrubCount;
+  if (buriedCount) {
+    shrubs.instanceMatrix.array.copyWithin(shrubCount * 16, (shrubs.count - buriedCount) * 16);
+    shrubs.instanceColor.array.copyWithin(shrubCount * 3, (shrubs.count - buriedCount) * 3);
+  }
+  shrubs.count = shrubs.userData.allCount = shrubCount + buriedCount;
+  shrubs.userData.autumnCount = shrubCount;
+  if (buriedCount) shrubs.computeBoundingSphere();
   return { trees, broadleaves, rocks, nearStones, scanned, shrubs };
 }
 
@@ -437,23 +446,26 @@ export class WorldView {
       mixColor(instanceColor.max(0.01).reciprocal(), vec3(1), fallTint), vec3(1));
     const bark = uv().x.greaterThan(0.73);
     // Oak uses the next repeat of the bark strip for winding, longitudinal fissures.
-    const grain = uv().x.mul(530).add(uv().y.mul(13).add(uv().x.mul(83)).sin().mul(1.45));
-    const fissure = smoothstep(0.42, 0.94, grain.cos()).mul(-0.47).add(1);
+    const grain = uv().x.mul(410).add(uv().y.mul(4.6).add(uv().x.mul(57)).sin().mul(1.8),
+      uv().y.mul(11).add(uv().x.mul(87)).sin().mul(0.48));
+    const fissure = smoothstep(0.42, 0.94, grain.cos()).mul(-0.25).add(1);
     const barkTint = texture(assets.spray).rgb.mul(uv().x.greaterThan(1).select(fissure, 1));
     aspenMaterial.colorNode = vec4(bark.select(barkTint, materialColor.rgb).mul(woodsTint), materialColor.a);
     const needles = texture(assets.canopy);
     const frost = smoothstep(0.12, 0.62, normalWorldGeometry.y.add(needles.g.mul(0.65))).mul(this.winter,0.79);
     coniferMaterial.colorNode = vec4(mixColor(needles.rgb, color('#d6e1e8'), frost),needles.a);
     const reliefMap = makeReliefTexture(assets.elevations);
-    this.terrainMaterial = makeTerrainMaterial(reliefMap, assets.turf, assets.bedrock, this.tracks, this.cozy, this.canopy.cover, this.winter, this.meadowColor, false);
-    this.lowTerrainMaterial = makeTerrainMaterial(reliefMap, assets.turf, assets.bedrock, this.tracks, this.cozy, this.canopy.cover, this.winter, this.meadowColor, true);
     const offsets = attribute('groundOffsets', 'vec4');
-    const duff = texture(assets.duff, positionWorld.xz.div(3.25));
+    const duff = texture(assets.duff, positionWorld.xz.div(2.35));
     const woods = smoothstep(WOODS_CORE, WOODS_EDGE, positionWorld.z.add(this.woodsCenter).abs()).oneMinus();
-    const floorCover = woods.mul(this.autumn, duff.a, smoothstep(28, 50, offsets.x.abs()).oneMinus(),
+    const floorCover = woods.mul(this.autumn, smoothstep(28, 48, offsets.x.abs()).oneMinus(),
       smoothstep(-2, 0.5, offsets.y).oneMinus(), smoothstep(0.53, 0.82, normalWorldGeometry.y));
+    const litterRelief = duff.a.mul(duff.g.mul(0.018).add(0.012), floorCover);
+    this.terrainMaterial = makeTerrainMaterial(reliefMap, assets.turf, assets.bedrock, this.tracks, this.cozy, this.canopy.cover, this.winter, this.meadowColor, false, litterRelief);
+    this.lowTerrainMaterial = makeTerrainMaterial(reliefMap, assets.turf, assets.bedrock, this.tracks, this.cozy, this.canopy.cover, this.winter, this.meadowColor, true, litterRelief);
     for (const material of [this.terrainMaterial, this.lowTerrainMaterial]) {
-      material.colorNode = mixColor(material.colorNode, duff.rgb, floorCover);
+      const humus = color('#5e4030').mul(material.colorNode.g.mul(0.8).add(0.72));
+      material.colorNode = mixColor(material.colorNode, mixColor(humus, duff.rgb, duff.a), floorCover);
     }
     for (const material of [this.terrainMaterial, this.lowTerrainMaterial, bladeMaterial, grassMaterial, flowerMaterial, understoryMaterial]) {
       material.aoNode = material.aoNode ? material.aoNode.mul(this.canopy.ambient) : this.canopy.ambient;
@@ -728,6 +740,7 @@ export class WorldView {
       nearStones.visible = useScans;
       for (const batch of scanned) batch.visible = useScans && batch.count > 0;
       trees.count = low ? Math.floor(treeCount * 0.69) : treeCount;
+      shrubs.count = this.autumn.value ? shrubs.userData.autumnCount : shrubs.userData.allCount;
       shrubs.visible = !low && shrubs.count > 0 && near;
     }
   }
@@ -769,6 +782,7 @@ export class WorldView {
     grassMaterial.color.set(plants.grass);
     bladeMaterial.color.copy(grassMaterial.color);
     coniferMaterial.color.set(plants.winter ? '#c8d5db' : '#ffffff');
+    this.meadow.setAutumn(season === 'autumn');
     this.meadow.showFlowers = season === 'spring' || season === 'summer';
     for (const {mesh, flowers, blades} of this.meadow.cells.values()) {
       mesh.visible = !plants.winter;

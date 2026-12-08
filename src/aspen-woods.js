@@ -7,6 +7,10 @@ export function woodsDensity(s, center) {
   return center == null ? 0 : 1 - smooth(WOODS_CORE, WOODS_EDGE, Math.abs(s - center));
 }
 
+export function woodsFloor(s, center, offset) {
+  return woodsDensity(s, center) * (1 - smooth(28, 48, Math.abs(offset)));
+}
+
 const trunk = new THREE.Object3D(), tint = new THREE.Color();
 const vergeRows = [[ROAD_EDGE + 3.2, 3.4], [13, 10], [24, 14]];
 export const WOODS_TREES = 108;
