@@ -37,9 +37,15 @@ test('snow contacts stamp block tread across tile seams and eject loose powder',
   assert.equal(tile.mesh.material.bumpMap.image.data, snow.pack.treads.get('0,0'));
   root.position.x = 50;
   snow.contact(root, [wheel], true, () => assert.fail('teleport must not eject snow'));
-  ground.updatePowder(new THREE.PerspectiveCamera(), 0.05);
+  ground.updatePowder(0.05);
   assert.ok(ground.puffs.count > 0);
-  ground.updatePowder(new THREE.PerspectiveCamera(), 2);
+  // Powder is composited from optical depth. Its proxy must stay out of the scene and its MRTs.
+  assert.equal(scene.getObjectById(ground.puffs.id), undefined);
+  assert.equal(ground.puffs.material.side, THREE.BackSide);
+  const matrix = new THREE.Matrix4();
+  ground.puffs.getMatrixAt(0, matrix);
+  assert.equal(ground.puffField.getZ(0), matrix.elements[0] / 2);
+  ground.updatePowder(2);
   assert.equal(ground.puffs.count, 0);
 });
 
@@ -49,7 +55,6 @@ test('four tires raise progressively more powder without filling the pool at dri
     pivot.position.set(x, 0, z);
     return { pivot };
   }));
-  const camera = new THREE.PerspectiveCamera();
   let previous = 0;
   for (const speed of [5, 12, 20, 32, 54]) {
     const scene = new THREE.Scene(), root = new THREE.Object3D();
@@ -59,7 +64,7 @@ test('four tires raise progressively more powder without filling the pool at dri
     for (let frame = 0; frame <= 180; frame++) {
       root.position.set(9, 1.4, -speed * frame / 60);
       snow.contact(root, tires, true, (p, tx, tz, amount, side) => ground.powder(p, tx, tz, amount, side, speed));
-      ground.updatePowder(camera, 1 / 60);
+      ground.updatePowder(1 / 60);
       peak = Math.max(peak, ground.puffs.count);
     }
     assert.ok(peak > previous && peak < ground.puffs.instanceMatrix.count, `peak of ${peak} puffs at ${speed} m/s`);
@@ -116,7 +121,7 @@ test('litter follows the streamed aspen crowns, including their tint and size', 
   assert.deepEqual(ground.cells.get('0:0/0/0').leaves[0], leaves[0]);
   ground.clear();
   assert.equal(ground.cells.size, 0);
-  assert.equal(scene.children.length, 1);
+  assert.equal(scene.children.length, 0);
 });
 
 test('wind-borne strays follow pavement and banks and skip water', () => {

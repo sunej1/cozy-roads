@@ -1,5 +1,5 @@
 import * as THREE from 'three/webgpu';
-import { attribute, cameraViewMatrix, cameraWorldMatrix, color, diffuseColor, dot, float, Fn, Loop, mix, mx_noise_float, normalLocal, positionGeometry, positionLocal, referenceAttribute, smoothstep, uniform, uv, vec2, vec3, vec4 } from 'three/tsl';
+import { Fn, Loop, attribute, cameraFar, cameraNear, cameraPosition, diffuseColor, dot, float, mx_noise_float, normalLocal, perspectiveDepthToViewZ, positionGeometry, positionLocal, positionView, positionWorld, referenceAttribute, smoothstep, uniform, uv, vec2, vec3 } from 'three/tsl';
 import { CHUNK_LENGTH, clamp, randomFor, ROAD_EDGE } from './route.js';
 import { woodsDensity } from './aspen-woods.js';
 import { woodsWind } from './forest.js';
@@ -65,35 +65,40 @@ export class SeasonalGround {
     this.random = randomFor(world.seed ^ 0x5630a9);
     this.particles = [];
     this.powderCarry = 0;
-    const geometry = new THREE.PlaneGeometry(1, 1);
-    this.puffField = new THREE.InstancedBufferAttribute(new Float32Array(PUFFS * 2), 2);
+    // Back faces cover every ray through the density field, including a camera inside a billow.
+    const geometry = new THREE.IcosahedronGeometry(0.55, 1);
+    this.puffField = new THREE.InstancedBufferAttribute(new Float32Array(PUFFS * 3), 3);
     geometry.setAttribute('puffField', this.puffField);
-    // Discard invisible fragments before the cinematic pass writes normals and motion for the quad.
-    const material = new THREE.MeshStandardNodeMaterial({ roughness: 1, transparent: true, depthWrite: false, alphaTest: 1 / 255 });
-    material.normalNode = cameraViewMatrix.mul(vec4(0, 1, 0, 0)).xyz;
-    const field = attribute('puffField', 'vec2');
-    // Integrate through each billow's chord. World-aligned noise holds its shape when the camera orbits.
-    const column = Fn(() => {
-      const p = uv().mul(2).sub(1).toVar();
-      const halfChord = p.dot(p).oneMinus().max(0).sqrt().toVar();
-      const thickness = float(0).toVar();
+    const material = new THREE.MeshBasicNodeMaterial({ side: THREE.BackSide, transparent: true,
+      blending: THREE.AdditiveBlending, depthWrite: false, depthTest: false, fog: false });
+    const field = attribute('puffField', 'vec3');
+    material.colorNode = Fn((_, builder) => {
+      const ray = positionWorld.sub(cameraPosition).normalize().toVar();
+      const local = positionGeometry.mul(2);
+      const along = dot(local, ray);
+      const closest = local.sub(ray.mul(along)).toVar();
+      const halfChord = closest.dot(closest).oneMinus().max(0).sqrt();
+      // Work in puff radii. Clip both ends of the ray against the camera and the first scene surface.
+      const zPerRadius = positionView.z.negate().div(positionView.length()).mul(field.z).toVar();
+      const centerZ = positionView.z.negate().sub(along.mul(zPerRadius));
+      const surfaceZ = perspectiveDepthToViewZ(builder.context.powderDepth(), cameraNear, cameraFar).negate();
+      const start = halfChord.negate().max(cameraNear.sub(centerZ).div(zPerRadius)).toVar();
+      const end = halfChord.min(surfaceZ.sub(centerZ).div(zPerRadius));
+      const step = end.sub(start).max(0).div(6).toVar();
+      step.lessThanEqual(0).discard();
+      const density = float(0).toVar();
       Loop(6, ({ i }) => {
-        const z = float(i).add(0.5).div(3).sub(1).mul(halfChord);
-        const local = vec3(p, z).toVar();
-        const sample = cameraWorldMatrix.mul(vec4(local, 0)).xyz.mul(2.2).add(field.y);
-        const eddy = mx_noise_float(sample).mul(0.48).add(mx_noise_float(sample.mul(2.7)).mul(0.14));
-        thickness.addAssign(smoothstep(0.04, 0.62, local.length().oneMinus().add(eddy)));
+        const p = closest.add(ray.mul(start.add(float(i).add(0.5).mul(step)))).toVar();
+        const noiseAt = p.mul(2.2).add(field.y);
+        const eddy = mx_noise_float(noiseAt).mul(0.48).add(mx_noise_float(noiseAt.mul(2.7)).mul(0.14));
+        const envelope = p.dot(p).oneMinus().max(0);
+        density.addAssign(smoothstep(0.04, 0.62, p.length().oneMinus().add(eddy)).mul(envelope));
       });
-      return thickness.mul(halfChord, 1 / 6);
+      return density.mul(step, field.x, 1.2);
     })();
-    material.opacityNode = column.mul(field.x, -2.04).exp().oneMinus();
-    material.colorNode = mix(color('#e7f1fb'), color('#b2c9df'), column.mul(0.75));
     this.puffs = new THREE.InstancedMesh(geometry, material, PUFFS);
     this.puffs.count = 0;
     this.puffs.frustumCulled = false;
-    this.puffs.receiveShadow = true;
-    this.puffs.renderOrder = 1;
-    scene.add(this.puffs);
   }
 
   floor(x, z) {
@@ -374,7 +379,7 @@ export class SeasonalGround {
     }
   }
 
-  updatePowder(camera, dt) {
+  updatePowder(dt) {
     let n = 0;
     for (const puff of this.particles) {
       puff.age += dt;
@@ -387,11 +392,11 @@ export class SeasonalGround {
       puff.vx *= drag; puff.vz *= drag;
       puff.vy = puff.vy * drag - 1.2 * dt;
       pose.position.set(puff.x, puff.y, puff.z);
-      pose.quaternion.copy(camera.quaternion);
+      pose.quaternion.identity();
       pose.scale.setScalar(puff.size + puff.age * puff.growth);
       pose.updateMatrix();
       this.puffs.setMatrixAt(n, pose.matrix);
-      this.puffField.setXY(n++, 0.7 * (1 - t) ** 1.6, puff.seed + puff.age * 0.25);
+      this.puffField.setXYZ(n++, 0.7 * (1 - t) ** 1.6, puff.seed + puff.age * 0.25, pose.scale.x * 0.5);
     }
     this.particles.length = this.puffs.count = n;
     this.puffField.needsUpdate = this.puffs.instanceMatrix.needsUpdate = n > 0;

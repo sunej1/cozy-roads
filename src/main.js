@@ -8,7 +8,7 @@ import { driverEye } from './forest.js';
 import { woodsDensity } from './aspen-woods.js';
 import { WorldView } from './world-view.js';
 import { createWorld, parseSeed } from './world.js';
-import { makeCinematic } from './cinematic.js';
+import { makeCinematic, makeStandardPowder } from './cinematic.js';
 import { ROAD_EDGE, LANE_CENTER, BENCHMARK_SECONDS, clamp, drive, groundPose, joinRoad, mix, newCarState, spawnStation, surfaceAt, TOUR_SPEED } from './route.js';
 import { VEHICLES, vehicleId } from './vehicles.js';
 import { RecentFrames, ResolutionBudget, summarize } from './timing.js';
@@ -68,6 +68,7 @@ let needsRender = true;
 let renderer;
 let rendererName;
 let cinematic = null;
+let standardPowder;
 let useCinematic = false;
 let scene;
 let landscape;
@@ -340,7 +341,7 @@ function applyQuality() {
   low = ui.quality.value === 'low';
   useCinematic = ui.quality.value === 'cinematic';
   if (useCinematic) {
-    cinematic ??= makeCinematic(renderer, scene, camera, landscape.sun, landscape.weather.transmission);
+    cinematic ??= makeCinematic(renderer, scene, camera, landscape);
     resolutionBudget.reset();
     applyRenderScale();
   }
@@ -538,6 +539,13 @@ function advance(seconds) {
   landscape.update(car, low);
 }
 
+function renderStandard() {
+  if (landscape.seasonalGround.puffs.count) {
+    standardPowder ??= makeStandardPowder(renderer, scene, camera, landscape);
+    standardPowder.render();
+  } else renderer.render(scene, camera);
+}
+
 function frame(now) {
   const delta = previousTime === null ? 0 : now - previousTime;
   previousTime = now;
@@ -593,16 +601,14 @@ function frame(now) {
     if (landscape.winter.value) {
       landscape.snow.contact(model.root, model.tires, grounded, (point, tx, tz, amount, side) =>
         groundEffects.powder(point, tx, tz, amount, side, Math.abs(car.speed)));
-      groundEffects.updatePowder(camera, dt);
+      groundEffects.updatePowder(dt);
       landscape.snow.update(focus.x, -focus.s);
     } else landscape.tracks.update(now / 1000, model.root, model.tires, !freecam && onGrass);
     landscape.animate(now / 1000, camera, focus, model);
     if (useCinematic) {
       if (isMoving() && resolutionBudget.observe(delta)) applyRenderScale();
       cinematic.render();
-    } else {
-      renderer.render(scene, camera);
-    }
+    } else renderStandard();
     needsRender = false;
   }
 

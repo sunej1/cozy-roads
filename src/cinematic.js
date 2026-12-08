@@ -1,5 +1,5 @@
 import { RenderPipeline } from 'three/webgpu';
-import { color, float, mix, mrt, normalView, output, pass, uniform, velocity, vec4 } from 'three/tsl';
+import { color, context, float, mix, mrt, normalView, output, pass, screenUV, texture, uniform, velocity, vec4 } from 'three/tsl';
 import { bloom } from 'three/addons/tsl/display/BloomNode.js';
 import { godrays } from 'three/addons/tsl/display/GodraysNode.js';
 import { ssr } from 'three/addons/tsl/display/SSRNode.js';
@@ -7,14 +7,30 @@ import { sss } from 'three/addons/tsl/display/SSSNode.js';
 import { ssgi } from 'three/addons/tsl/display/SSGINode.js';
 import { taau } from 'three/addons/tsl/display/TAAUNode.js';
 
-export function makeCinematic(renderer, scene, camera, sun, fogTransmission) {
+// Accumulate optical depth in a separate color target. Overlapping billows add in any order,
+// and the opaque scene supplies all depth, normals and motion used for temporal reconstruction.
+function powderPipeline(renderer, camera, beauty, sceneColor, landscape) {
+  const density = pass(landscape.seasonalGround.puffs, camera, { samples: 0, depthBuffer: false });
+  density.contextNode = context({ powderDepth: () => texture(beauty.getTexture('depth'), screenUV).r });
+  const transmission = density.getTextureNode().r.negate().exp();
+  const snowLight = color('#dceafa').mul(landscape.airTint);
+  return new RenderPipeline(renderer, vec4(mix(sceneColor.rgb, snowLight, transmission.oneMinus()), sceneColor.a));
+}
+
+export function makeStandardPowder(renderer, scene, camera, landscape) {
+  const beauty = pass(scene, camera);
+  return powderPipeline(renderer, camera, beauty, beauty.getTextureNode(), landscape);
+}
+
+export function makeCinematic(renderer, scene, camera, landscape) {
+  const { sun, weather } = landscape;
   const beauty = pass(scene, camera, { samples: 0 });
   // Pack the reflection mask beside the normal so matte terrain skips the ray march.
   const gloss = uniform(0).onObjectUpdate(({ material }) => material.userData.waterReflection
     ?? ((material.metalness || 0) * Math.max(0, 1 - (material.roughness ?? 1))));
   const rainStreak = uniform(0).onObjectUpdate(({ material }) => Number(material.userData.rainStreak === true));
   // Temporal reconstruction reads motion.xy. The spare channels carry per-fragment weather.
-  beauty.setMRT(mrt({ output, motion: vec4(velocity, fogTransmission, rainStreak), normal: vec4(normalView, gloss) }));
+  beauty.setMRT(mrt({ output, motion: vec4(velocity, weather.transmission, rainStreak), normal: vec4(normalView, gloss) }));
   const base = beauty.getTextureNode();
   const depth = beauty.getTextureNode('depth');
   const motion = beauty.getTextureNode('motion');
@@ -57,9 +73,16 @@ export function makeCinematic(renderer, scene, camera, sun, fogTransmission) {
   const lit = resolve.rgb.mul(contact, sunContact.r).add(indirect, air, reflection.rgb.mul(normals.a));
   const fogged = mix(resolve.rgb, lit, motion.z);
   // Moving drops need current-frame color; the scene depth behind them belongs to the background.
-  const pipeline = new RenderPipeline(renderer, vec4(mix(fogged, base.rgb, motion.w).add(highlight), resolve.a));
+  const result = vec4(mix(fogged, base.rgb, motion.w).add(highlight), resolve.a);
+  const pipeline = new RenderPipeline(renderer, result);
+  let powder;
   return {
-    render: () => pipeline.render(),
+    render() {
+      if (landscape.seasonalGround.puffs.count) {
+        powder ??= powderPipeline(renderer, camera, beauty, result, landscape);
+        powder.render();
+      } else pipeline.render();
+    },
     setScale: scale => beauty.setResolutionScale(scale),
   };
 }
