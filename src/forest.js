@@ -57,17 +57,35 @@ const plantUp = plantMatrix.element(1).xyz;
 const windDirection = vec2(0.84, -0.54);
 const windLean = vec3(windDirection.x, -0.12, windDirection.y);
 
-function windBend(height, amplitude, lag = 0, frequency = 1) {
+function woodsGust(lag) {
   const point = modelWorldMatrix.mul(plantRoot).xz.toVar();
   const across = dot(point, vec2(0.54, 0.84)).toVar();
   const clock = time.sub(lag);
-  // Crest lines travel at roughly 8 m/s and bow across the meadow.
-  const phase = dot(point, windDirection).mul(0.11 * frequency).sub(clock.mul(0.88 * frequency))
+  // Crest lines travel through the woods at roughly 8 m/s.
+  const phase = dot(point, windDirection).mul(0.11).sub(clock.mul(0.88))
     .add(across.mul(0.08).sin().mul(0.58));
   const front = smoothstep(0.26, 0.94, phase.cos());
   const strength = across.mul(0.11).add(clock.mul(0.29)).sin().mul(0.18).add(0.78);
+  return front.mul(strength).add(0.04);
+}
+
+function meadowGust() {
+  // Sample the undeformed vertex so neighbouring blades share a front even across cell and LOD boundaries.
+  const point = modelWorldMatrix.mul(vec4(positionLocal, 1)).xz.toVar();
+  const along = dot(point, windDirection).toVar();
+  const across = dot(point, vec2(0.54, 0.84)).toVar();
+  const pocket = across.mul(0.19).add(along.mul(0.06), time.mul(0.61)).sin().toVar();
+  const surge = along.mul(0.073).sub(time.mul(0.83)).sin();
+  const phase = along.mul(0.29).sub(time.mul(2.03)).add(surge.mul(1.24), pocket.mul(0.92));
+  const front = smoothstep(-0.12, 0.94, phase.cos());
+  // Short ripples flex individual blades and different parts of the wider grass cards.
+  const ripple = along.mul(4.8).add(across.mul(3.1), pocket).sub(time.mul(4.3)).sin();
+  return front.mul(pocket.mul(0.16).add(0.69)).add(ripple.mul(0.095), 0.06);
+}
+
+function windBend(height, amplitude, force) {
   const size = plantUp.length().toVar();
-  const gust = windLean.mul(front.mul(strength).add(0.04), amplitude, size).toVar();
+  const gust = windLean.mul(force, amplitude, size).toVar();
   const tip = positionGeometry.y.div(height).clamp(0, 1).toVar();
 
   // Transform the instanced normal by the inverse transpose of the bend.
@@ -76,15 +94,15 @@ function windBend(height, amplitude, lag = 0, frequency = 1) {
   normalLocal.subAssign(gradient.mul(dot(gust, normalLocal).div(dot(gradient, gust).add(1))));
   return gust.mul(smoothstep(0, 1, tip));
 }
-coniferMaterial.positionNode = Fn(() => positionLocal.add(windBend(8.2, 0.42, 0.85)))();
+coniferMaterial.positionNode = Fn(() => positionLocal.add(windBend(8.2, 0.42, woodsGust(0.85))))();
 aspenMaterial.positionNode = Fn(() => {
   const reach = smoothstep(3, 18, plantRoot.xz.sub(woodsWind.xy).length()).oneMinus();
   const crown = smoothstep(2.4, 6.4, positionGeometry.y);
   const flutter = time.mul(8).add(positionGeometry.y.mul(1.8)).sin().mul(0.18).add(0.82);
   const shake = woodsWind.zw.mul(reach, crown, flutter);
-  return positionLocal.add(windBend(6.6, 0.51, 0.6), vec3(shake.x, 0, shake.y));
+  return positionLocal.add(windBend(6.6, 0.51, woodsGust(0.6)), vec3(shake.x, 0, shake.y));
 })();
-understoryMaterial.positionNode = Fn(() => positionLocal.add(windBend(0.78, 0.12, 0.22)))();
+understoryMaterial.positionNode = Fn(() => positionLocal.add(windBend(0.78, 0.12, woodsGust(0.22))))();
 
 export const meadowCenter = uniform(new THREE.Vector2());
 export const meadowRange = uniform(new THREE.Vector2(24, 56));
@@ -101,7 +119,7 @@ export function applyMeadowWind(tracks, canopy) {
       const tip = positionGeometry.y.max(0).mul(pressure).toVar();
       const pressed = positionLocal.sub(root).sub(plantUp.mul(tip.mul(0.86)))
         .add(vec3(tip.mul(0.22), 0, tip.mul(0.24)));
-      const sway = windBend(0.61, scale.mul(pressure.mul(-0.78).add(1), 0.26), 0, 2.8).toVar();
+      const sway = windBend(0.61, scale.mul(pressure.mul(-0.78).add(1), 0.26), meadowGust()).toVar();
       if (material !== flowerMaterial) meadowGlint.assign(sway.x.mul(0.94).add(1));
       return root.add(pressed.mul(scale), sway);
     })();
