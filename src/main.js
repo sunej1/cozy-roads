@@ -146,7 +146,7 @@ function startDrive(useAuto, restart = false) {
   freecam = null;
   if (restart) {
     car = newCarState(world, spawnStation(location.search));
-    landscape.tracks.clear();
+    landscape.tracks.reset();
     landscape.snow.clear();
     landscape.seasonalGround.clear();
     wheelTurn = 0;
@@ -443,7 +443,8 @@ function updateHud() {
 function startBenchmark() {
   if (benchmark || !renderer) return;
   benchmark = {
-    saved: { car, freecam, mode, automatic, wheelTurn, snowpack: landscape.snow.pack, level: resolutionBudget.level },
+    saved: { car, freecam, mode, automatic, wheelTurn, snowpack: landscape.snow.pack,
+      grassTracks: landscape.tracks.tiles, level: resolutionBudget.level },
     quality: ui.quality.value,
     width: drawingBuffer.x,
     height: drawingBuffer.y,
@@ -458,7 +459,7 @@ function startBenchmark() {
     resolutionBudget.reset();
     applyRenderScale();
   }
-  landscape.tracks.clear();
+  landscape.tracks.reset();
   landscape.snow.clear();
   landscape.seasonalGround.clear();
   freecam = null;
@@ -505,6 +506,7 @@ function finishBenchmark(cancelMessage) {
     ui['benchmark-status'].textContent = cancelMessage;
   }
   ({ car, freecam, automatic, wheelTurn } = run.saved);
+  landscape.tracks.reset(run.saved.grassTracks);
   landscape.snow.clear();
   landscape.seasonalGround.clear();
   landscape.snow.pack = run.saved.snowpack;

@@ -539,11 +539,16 @@ test('both wheel tracks survive reversing, streaming and time until the drive re
   update(0, 24, false);
   checkLanes();
   assert.equal(value(0.8, 15), 0, 'teleports never sweep a line between chunks');
-  tracks.clear();
+  const savedTracks = tracks.tiles;
+  tracks.reset();
   update(405, -510, false);
   update(0, 0, false);
   assert.equal(tracks.active.value, 0);
   assert.ok(tracks.data.every(x => x === 0));
+  tracks.reset(savedTracks);
+  update(0, 0, false);
+  checkLanes();
+  tracks.reset();
 
   // One tire is on the grass alongside a right-hand turnout, the other on gravel.
   world.centerX = () => 0;

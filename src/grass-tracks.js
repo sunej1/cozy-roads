@@ -28,8 +28,9 @@ export class GrassTracks {
     });
   }
 
-  clear() {
-    this.tiles.clear();
+  reset(tiles = new Map()) {
+    this.tiles = tiles;
+    this.left = undefined;
     this.data.fill(0);
     this.wheels.length = 0;
     this.active.value = 0;
