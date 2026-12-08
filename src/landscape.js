@@ -4,7 +4,7 @@ import { RELIEF_SIZE } from './highlands.js';
 import { randomFor, ROAD_EDGE } from './route.js';
 import { SkyMesh } from 'three/addons/objects/SkyMesh.js';
 import {
-  attribute, cameraPosition, color, cubeTexture, dot, float, fog, mix, normalViewGeometry, normalWorldGeometry, positionView, positionWorld, reflector,
+  attribute, cameraPosition, color, cubeTexture, dot, float, fog, luminance, mix, normalViewGeometry, normalWorldGeometry, positionView, positionWorld, reflector,
   screenUV, smoothstep, texture, uniform, vec2, vec3, vec4,
 } from 'three/tsl';
 
@@ -22,16 +22,20 @@ export function atmosphere(scene, visibilityAt, skyRadiance) {
   const heightDelta = first.sub(last).abs().mul(0.022);
   const lowAir = lower.mul(-0.022).exp()
     .mul(heightDelta.lessThan(0.001).select(1, heightDelta.negate().exp().oneMinus().div(heightDelta.max(0.001))));
-  const clearAir = first.add(last).mul(-0.5 / 6000).exp().mul(0.000125);
-  const extinction = distance.mul(clearAir.add(lowAir.mul(0.00038)));
+  const clearAir = first.add(last).mul(-0.5 / 6000).exp().mul(0.00027);
+  const extinction = distance.mul(clearAir.add(lowAir.mul(0.00014)));
   const aerial = extinction.negate().exp().oneMinus();
   const cover = smoothstep(far.mul(0.87), far, ray.xz.length());
   // Sample above the horizon even when the driver is looking down into the valley.
   const sight = ray.normalize();
   const haze = skyRadiance(vec3(sight.x, sight.y.max(0.015), sight.z).normalize());
   const litAir = visibilityAt(cameraPosition.add(ray.mul(0.6)));
-  const shade = mix(1, litAir.mul(0.28).add(0.72), lowAir.mul(cover.oneMinus()));
-  scene.fogNode = fog(haze.mul(shade), aerial.max(cover));
+  const shade = mix(1, litAir.mul(0.28).add(0.72), lowAir);
+  // Diffuse skylight cools and desaturates successive ridges before they meet the sky.
+  const skyLuma = luminance(haze);
+  const airlight = mix(vec3(skyLuma), haze, 0.5).mul(vec3(0.60, 0.74, 0.95), shade)
+    .div(skyLuma.mul(0.58).add(1)).mul(aerial.mul(0.75).add(0.35));
+  scene.fogNode = fog(mix(airlight, haze, cover), mix(aerial, 1, cover));
   return far;
 }
 
