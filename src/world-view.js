@@ -688,6 +688,7 @@ export class WorldView {
       this.mountainLight.invalidate();
     }
     this.headlight.visible = time === 'night' || time === 'dusk';
+    this.water.causticDay.value = Number(time !== 'night');
     this.timeOfDay = time;
     this.skyLight.color.set(this.cozy.value ? '#e6d7ee' : '#c2d9f6').lerp(this.skyTint.value,0.35);
     this.skyLight.groundColor.set(plants.winter ? '#bfcee0' : '#938970');

@@ -93,8 +93,10 @@ export function makeWater(sunVisibility, bedrock, skyRadiance, sunlight, airTint
   const p = positionWorld.xz;
   // Crossfade two short drifts so bends never stretch the ripples over a long drive.
   const phase = clock.mul(0.27).fract();
+  const phaseOffset = phase.add(0.5).fract();
+  const phaseBlend = phase.mul(2).sub(1).abs();
   const drift = t => texture(mineralNoise, p.sub(flow.mul(t).mul(4.2)).mul(0.031)).gb;
-  const eddies = mix(drift(phase), drift(phase.add(0.5).fract()), phase.mul(2).sub(1).abs());
+  const eddies = mix(drift(phase), drift(phaseOffset), phaseBlend);
   const current = flow.length().clamp(0, 1);
   const view = cameraPosition.sub(positionWorld).normalize();
   const distance = cameraPosition.sub(positionWorld).length();
@@ -165,9 +167,27 @@ export function makeWater(sunVisibility, bedrock, skyRadiance, sunlight, airTint
   const transmission = opticalPath.mul(vec3(-0.54, -0.24, -0.15)).exp();
   const gravel = texture(bedrock, p.mul(0.51).add(disturbance.mul(depth.min(3), 0.7))).b;
   const bed = mix(color('#645c4c'), color('#938776'), gravel);
+  // shortcut: Project onto the interpolated bed until per-fragment bed geometry is available.
+  const causticDay = uniform(1);
+  const refractedOffset = ray => {
+    const underwater = ray.negate().refract(vec3(0, 1, 0), 0.75);
+    return underwater.xz.mul(depth.min(3).div(underwater.y.abs().max(0.66)));
+  };
+  const causticPosition = p.add(refractedOffset(view), disturbance.mul(1.6)).sub(refractedOffset(sunlight));
+  const causticSample = t => texture(mineralNoise, causticPosition.sub(flow.mul(t, 2.6)).mul(0.045)).gb;
+  const causticNoise = mix(causticSample(phase), causticSample(phaseOffset), phaseBlend);
+  const causticContour = causticNoise.x.add(causticNoise.y.sub(0.5).mul(0.42)).sub(0.53);
+  const footprint = causticContour.fwidth();
+  const causticLines = smoothstep(0.014, footprint.min(0.045).add(0.046), causticContour.abs()).oneMinus()
+    .mul(smoothstep(0.05, 0.20, footprint).oneMinus());
+  const edgeDepth = depth.sub(depth.fwidth().mul(2));
+  const causticLight = causticLines.mul(smoothstep(0.025, 0.27, edgeDepth),
+    smoothstep(0.6, 2.35, opticalPath).oneMinus(), smoothstep(60, 155, distance).oneMinus(),
+    sunVisibility, smoothstep(0.02, 0.52, sunlight.y), causticDay);
+  const litBed = bed.add(color('#fff2cc').mul(causticLight, 0.40));
   const shoal = mix(color('#428c83'), color('#61796d'), current);
   const deep = mix(shoal, mix(color('#245b66'), color('#4a685c'), current), smoothstep(0.5, 9, opticalPath));
-  const body = mix(deep, bed, transmission).mul(sunVisibility.mul(0.26).add(0.74));
+  const body = mix(deep, litBed, transmission).mul(sunVisibility.mul(0.26).add(0.74));
 
   const glint = dot(waterNormal, sunlight.add(view).normalize()).max(0).pow(155).mul(0.64, sunVisibility);
   const distortion = disturbance.mul(vec2(0.105, 0.17), smoothstep(0, 2.5, depth));
@@ -198,7 +218,7 @@ export function makeWater(sunVisibility, bedrock, skyRadiance, sunlight, airTint
       .add(color('#ffdfb4').mul(glint, airTint));
   }
 
-  return { anchor, clock, material, lowMaterial, reflector: planar.reflector };
+  return { anchor, clock, causticDay, material, lowMaterial, reflector: planar.reflector };
 }
 
 // Four seamless, band-limited noise fields. Hardware mipmaps filter the grain
