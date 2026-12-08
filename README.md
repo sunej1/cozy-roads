@@ -19,7 +19,7 @@ Choose **Freecam** to park the car and explore. Fly with **WASD**, descend with 
 
 The default seed is `83472`. Choose **New world** from the start or pause screen to generate another seed. Share or reload the resulting URL to reproduce its road and scenery. You can also enter a seed directly, for example `?seed=275`. Ordinary visits and **Restart** pick a random road position. Resume keeps your position, and the trip meter starts at zero for each new drive. Add `start` in metres to replay a particular departure, such as `?seed=83472&start=6050` for a fjord.
 
-For the autumn aspen woods, open `?seed=83472&start=465&season=autumn` and choose **Start drive**. Watch the road ahead for a few seconds to see gusts lift the roadside litter and shake leaves from the crowns. Choose **Auto-drive** to travel through the stand.
+For the mixed deciduous woods, open `?seed=83472&start=465&season=autumn` and choose **Start drive**. At the starting bend, look left for a red maple and right for a copper oak beside a gold aspen. Watch the road ahead for a few seconds to see gusts lift the roadside litter and shake leaves from the crowns. Choose **Auto-drive** to travel through the stand.
 
 Gravel pullouts overlook lakes and fjords. On the default seed, start at 90 m to approach a lakeside bench or at 4,920 m to follow a river. Auto-drive keeps to the right-hand lane. Double centerlines mark sharp bends and blind crests.
 

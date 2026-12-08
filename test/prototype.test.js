@@ -514,7 +514,7 @@ test('canopy shade follows planted trees across chunk and field boundaries', asy
   canopy.ambient.traverse(node => { if (node.isTextureNode) map = node.value; });
   const tree = new Matrix4().makeTranslation(7.5, 0, -129);
   const stand = { count: 1, instanceMatrix: { array: tree.elements } };
-  const chunks = new Map([['1:0', { id: 1, trees: stand, aspens: { count: 0, instanceMatrix: { array: [] } } }]]);
+  const chunks = new Map([['1:0', { id: 1, trees: stand, broadleaves: [] }]]);
   for (const x of [0, 32]) {
     canopy.update({ x, s: 128 }, chunks, 1);
     const { data, width } = map.image;

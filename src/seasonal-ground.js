@@ -133,23 +133,30 @@ export class SeasonalGround {
     this.cx = cx; this.cz = cz; this.revision = revision;
     const keep = new Set();
     const crownTint = new THREE.Color();
-    for (const [key, { aspens, id, band }] of chunks) {
+    for (const [key, { broadleaves, id, band }] of chunks) {
       if (car.s < id * CHUNK_LENGTH - LITTER_RANGE || car.s > (id + 1) * CHUNK_LENGTH + LITTER_RANGE) continue;
-      const m = aspens.instanceMatrix.array;
-      for (let i = 0; i < aspens.count; i++) {
-        const offset = i * 16, x = m[offset + 12], z = m[offset + 14];
-        if (Math.hypot(x - car.x, z + car.s) > LITTER_RANGE) continue;
-        const tree = key + '/' + i;
-        keep.add(tree);
-        if (this.cells.has(tree)) continue;
-        const breadth = Math.hypot(m[offset], m[offset + 1], m[offset + 2]);
-        aspens.getColorAt(i, crownTint);
-        const seed = this.world.seed ^ Math.imul(id + 17, 73856093) ^ Math.imul(band, 19349663) ^ Math.imul(i, 15731);
-        const inWoods = woodsDensity(-z, this.world.aspenWoodsCenter?.(-z)) > 0.08;
-        const lateral = x - this.world.centerX(-z);
-        this.cells.set(tree, inWoods && Math.abs(lateral) < 40
-          ? this.plantWoodsLitter(x, z, lateral, breadth, m[offset + 13], m[offset + 5], crownTint, seed)
-          : this.plant(x, z, breadth, crownTint, seed));
+      for (const [species, aspens] of broadleaves.entries()) {
+        const m = aspens.instanceMatrix.array;
+        for (let i = 0; i < aspens.count; i++) {
+          const offset = i * 16, x = m[offset + 12], z = m[offset + 14];
+          if (Math.hypot(x - car.x, z + car.s) > LITTER_RANGE) continue;
+          const tree = key + '/' + species + '/' + i;
+          keep.add(tree);
+          if (this.cells.has(tree)) continue;
+          const breadth = Math.hypot(m[offset], m[offset + 1], m[offset + 2]) * (aspens.geometry.userData.crownRadius ?? 3.5) / 3.5;
+          aspens.getColorAt(i, crownTint);
+          const seed = this.world.seed ^ Math.imul(id + 17, 73856093) ^ Math.imul(band, 19349663) ^ Math.imul(i, 15731) ^ Math.imul(species, 73571);
+          const inWoods = woodsDensity(-z, this.world.aspenWoodsCenter?.(-z)) > 0.08;
+          const lateral = x - this.world.centerX(-z);
+          const cell = inWoods && Math.abs(lateral) < 40
+            ? this.plantWoodsLitter(x, z, lateral, breadth, m[offset + 13], m[offset + 5], crownTint, seed)
+            : this.plant(x, z, breadth, crownTint, seed);
+          if (cell.settledCount) {
+            const matrix = new THREE.Matrix4().fromArray(m, offset);
+            cell.crowns = aspens.geometry.userData.crownCenters.map(p => p.clone().applyMatrix4(matrix));
+          }
+          this.cells.set(tree, cell);
+        }
       }
     }
     for (const [key, cell] of this.cells) {
@@ -199,7 +206,7 @@ export class SeasonalGround {
         const targetX = car.x + forwardX * ahead, targetZ = -car.s + forwardZ * ahead;
         let crown, nearest = 17;
         for (const cell of this.cells.values()) {
-          if (cell.settledCount === undefined || !cell.settledCount) continue;
+          if (!cell.crowns) continue;
           const aheadOfCar = (cell.x - car.x) * forwardX + (cell.z + car.s) * forwardZ;
           const d = Math.hypot(cell.x - targetX, cell.z - targetZ);
           if (d < nearest && aheadOfCar > 6) { nearest = d; crown = cell; }
@@ -212,10 +219,10 @@ export class SeasonalGround {
           for (let i = 0; i < 16; i++) {
             const slot = crown.settledCount + i;
             const leaf = { ...crown.leaves[i % crown.settledCount] };
-            const side = (random() - 0.5) * crown.breadth * 3;
-            leaf.x = crown.x + dx * crown.breadth * 1.4 - dz * side;
-            leaf.z = crown.z + dz * crown.breadth * 1.4 + dx * side;
-            leaf.y = crown.base + (3.2 + random() * 2.7) * crown.height;
+            const spray = crown.crowns[Math.floor(random() * crown.crowns.length)];
+            leaf.x = spray.x + (random() - 0.5) * crown.breadth;
+            leaf.z = spray.z + (random() - 0.5) * crown.breadth;
+            leaf.y = spray.y + (random() - 0.5) * crown.height;
             leaf.airborne = true; leaf.vy = -0.4 - random(); leaf.spin = 5 + random() * 6;
             leaf.vx = dx * (4 + random() * 2); leaf.vz = dz * (4 + random() * 2);
             crown.leaves[slot] = leaf;

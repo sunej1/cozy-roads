@@ -17,7 +17,7 @@ import * as THREE from 'three/webgpu';
 import { mergeGeometries } from 'three/addons/utils/BufferGeometryUtils.js';
 import { CHUNK_LENGTH, mix, noise, randomFor, restrictedPassing, ROAD_EDGE, smooth } from './route.js';
 import { atmosphere, makePuddles, makeSky, makeReliefTexture, makeTerrainMaterial, makeBoulderMaterial, makeWater, skyEnvironment, SUN } from './landscape.js';
-import { applyMeadowWind, aspen, aspenMaterial, coniferMaterial, grassMaterial, bladeMaterial, flowerMaterial, understory, understoryMaterial } from './forest.js';
+import { applyMeadowWind, deciduousTree, aspenMaterial, coniferMaterial, grassMaterial, bladeMaterial, flowerMaterial, understory, understoryMaterial } from './forest.js';
 import { bandBounds, buildTerrain, buildWater, terrainBand, TERRAIN_STEP as STEP, tileSurface } from './terrain.js';
 
 const paintMaterial = new THREE.MeshStandardMaterial({ vertexColors: true, roughness: 0.91 });
@@ -118,7 +118,9 @@ function markings(world, start, end) {
 }
 
 const shrub = understory();
-const broadleaf = aspen();
+const broadleafSpecies = ['aspen', 'oak', 'maple'];
+const crowns = Object.fromEntries(broadleafSpecies.map(species => [species, deciduousTree(species)]));
+const distantCrowns = Object.fromEntries(broadleafSpecies.map(species => [species, deciduousTree(species, true)]));
 const rock = makeRock();
 const railBeam = makeBeam();
 const railPost = new THREE.BoxGeometry(0.12, 1.06, 0.16);
@@ -174,12 +176,20 @@ function scatter(world, tile, chunkId, band, start, scans, conifer, rockMaterial
   const trees = new THREE.InstancedMesh(conifer, coniferMaterial, treeAttempts);
   const center = world.aspenWoodsCenter(start + CHUNK_LENGTH / 2);
   const inWoods = band === 0 && center !== null && Math.abs(start + CHUNK_LENGTH / 2 - center) < WOODS_EDGE + CHUNK_LENGTH / 2;
-  const aspens = new THREE.InstancedMesh(broadleaf, aspenMaterial, band === 0 ? 155 + (inWoods ? WOODS_TREES : 0) : 80);
+  const broadleaves = (inWoods ? broadleafSpecies : ['aspen']).map(species => {
+    const wild = species === 'aspen' ? (band === 0 ? 155 : 80) : 0;
+    const mesh = new THREE.InstancedMesh(crowns[species], aspenMaterial, wild + (inWoods ? WOODS_TREES : 0));
+    mesh.name = species;
+    mesh.count = 0;
+    mesh.castShadow = mesh.receiveShadow = true;
+    return mesh;
+  });
+  if (inWoods) plantAspenWoods(world, tile, chunkId, broadleaves, center);
+  const aspens = broadleaves[0];
   const shrubs = new THREE.InstancedMesh(shrub, understoryMaterial, band === 0 ? 235 : 38);
   const rocks = new THREE.InstancedMesh(rock, rockMaterial, band === 0 ? 25 : 12);
   const treeTint = new THREE.Color();
   let planted = 0;
-  let aspensPlanted = inWoods ? plantAspenWoods(world, tile, chunkId, aspens, center) : 0;
   let stones = 0;
   const scanned = scans.map(({ geometry, material }) => {
     const batch = new THREE.InstancedMesh(geometry, material, 4);
@@ -218,16 +228,15 @@ function scatter(world, tile, chunkId, band, start, scans, conifer, rockMaterial
     const grove = noise((row.x + lateral) / 44 + 79, s / 51 + 11)
       + damp * 0.19 - smooth(0.33, 0.81, grade) * 0.32 - smooth(65, 130, y) * 0.32;
     if (inWoods && Math.abs(lateral) < 38 && clearing < woodsDensity(s, center)) continue;
-    if (aspensPlanted < aspens.count && grove > 0.60) {
-      aspens.setMatrixAt(aspensPlanted, dummy.matrix);
-      aspens.setColorAt(aspensPlanted++, treeTint.setRGB(1.25 + grove * 0.37, 0.96, 0.61));
+    if (aspens.count < aspens.instanceMatrix.count && grove > 0.60) {
+      aspens.setMatrixAt(aspens.count, dummy.matrix);
+      aspens.setColorAt(aspens.count++, treeTint.setRGB(1.25 + grove * 0.37, 0.96, 0.61));
       continue;
     }
     trees.setMatrixAt(planted, dummy.matrix);
     trees.setColorAt(planted++, treeTint);
   }
   trees.count = planted;
-  aspens.count = aspensPlanted;
   trees.computeBoundingSphere();
 
   for (let i = 0; i < rocks.count; i++) {
@@ -305,7 +314,7 @@ function scatter(world, tile, chunkId, band, start, scans, conifer, rockMaterial
     shrubs.setColorAt(shrubCount++, grassTint.copy(leaves).lerp(pale, smooth(0.51, 0.87, cover)));
   }
   shrubs.count = shrubCount;
-  return { trees, aspens, rocks, nearStones, scanned, shrubs };
+  return { trees, broadleaves, rocks, nearStones, scanned, shrubs };
 }
 
 function delineators(world, start, end) {
@@ -426,7 +435,12 @@ export class WorldView {
     const fallTint = this.autumn.mul(uv().x.lessThan(0.73));
     const woodsTint = instanceColor.r.greaterThanEqual(1.65).select(
       mixColor(instanceColor.max(0.01).reciprocal(), vec3(1), fallTint), vec3(1));
-    aspenMaterial.colorNode = vec4(materialColor.rgb.mul(woodsTint), materialColor.a);
+    const bark = uv().x.greaterThan(0.73);
+    // Oak uses the next repeat of the bark strip for winding, longitudinal fissures.
+    const grain = uv().x.mul(530).add(uv().y.mul(13).add(uv().x.mul(83)).sin().mul(1.45));
+    const fissure = smoothstep(0.42, 0.94, grain.cos()).mul(-0.47).add(1);
+    const barkTint = texture(assets.spray).rgb.mul(uv().x.greaterThan(1).select(fissure, 1));
+    aspenMaterial.colorNode = vec4(bark.select(barkTint, materialColor.rgb).mul(woodsTint), materialColor.a);
     const needles = texture(assets.canopy);
     const frost = smoothstep(0.12, 0.62, normalWorldGeometry.y.add(needles.g.mul(0.65))).mul(this.winter,0.79);
     coniferMaterial.colorNode = vec4(mixColor(needles.rgb, color('#d6e1e8'), frost),needles.a);
@@ -558,11 +572,11 @@ export class WorldView {
       chunk.add(road, pools, lines, delineators(world, start, end), ...rails);
     }
 
-    const { trees, aspens, rocks, nearStones, scanned, shrubs } = scatter(world, tile, id, band, start, band === 0 ? this.rockModels : [], this.conifer, this.rockMaterial);
-    trees.castShadow = aspens.castShadow = rocks.castShadow = true;
-    trees.receiveShadow = aspens.receiveShadow = rocks.receiveShadow = shrubs.receiveShadow = true;
-    chunk.add(trees, aspens, rocks, nearStones, ...scanned, shrubs);
-    this.chunks.set(id + ':' + band, { id, band, tile, chunk, groundMesh, outcrops: new Map(), pools, detail, trees, aspens, rocks, nearStones, scanned, shrubs, treeCount: trees.count });
+    const { trees, broadleaves, rocks, nearStones, scanned, shrubs } = scatter(world, tile, id, band, start, band === 0 ? this.rockModels : [], this.conifer, this.rockMaterial);
+    trees.castShadow = rocks.castShadow = true;
+    trees.receiveShadow = rocks.receiveShadow = shrubs.receiveShadow = true;
+    chunk.add(trees, ...broadleaves, rocks, nearStones, ...scanned, shrubs);
+    this.chunks.set(id + ':' + band, { id, band, tile, chunk, groundMesh, outcrops: new Map(), pools, detail, trees, broadleaves, rocks, nearStones, scanned, shrubs, treeCount: trees.count });
     this.scene.add(chunk);
     this.terrainRevision++;
   }
@@ -695,7 +709,7 @@ export class WorldView {
     if (!this.winter.value) this.meadow.update(car, low, eager);
     else if (eager) this.snow.update(car.x, -car.s);
     const currentBand = terrainBand(lateral);
-    for (const { id, band, pools, detail, trees, aspens, rocks, nearStones, scanned, shrubs, treeCount } of this.chunks.values()) {
+    for (const { id, band, pools, detail, trees, broadleaves, rocks, nearStones, scanned, shrubs, treeCount } of this.chunks.values()) {
       const rowDistance = Math.abs(id - current);
       if (pools) pools.visible = rowDistance <= 1 && Math.abs(lateral) < 90;
       const near = rowDistance <= 1 && band === currentBand;
@@ -706,8 +720,11 @@ export class WorldView {
       trees.visible = treeCount > 0 && rowDistance <= (low ? 6 : 8);
       trees.geometry = near && !low ? this.conifer : this.distantConifer;
       trees.castShadow = near;
-      aspens.visible = aspens.count > 0 && rowDistance <= (low ? 3 : 6);
-      aspens.castShadow = near;
+      for (const batch of broadleaves) {
+        batch.visible = batch.count > 0 && rowDistance <= (low ? 3 : 6);
+        batch.geometry = near && !low ? crowns[batch.name] : distantCrowns[batch.name];
+        batch.castShadow = near;
+      }
       const useScans = near && !low && scanned.length > 0;
       rocks.visible = !useScans;
       nearStones.visible = useScans;

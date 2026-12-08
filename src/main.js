@@ -409,7 +409,7 @@ function drawGraph(values) {
 function updateHud() {
   ui.distance.textContent = (car.distance / 1000).toFixed(2) + ' km';
   const row = world.section(car.s);
-  ui.biome.textContent = woodsDensity(car.s, world.aspenWoodsCenter(car.s)) > 0.5 ? 'Aspen woods'
+  ui.biome.textContent = woodsDensity(car.s, world.aspenWoodsCenter(car.s)) > 0.5 ? 'Mixed deciduous woods'
     : row.pass?.weight > 0.82 ? 'Mountain pass'
     : row.fjord && Math.abs(row.fjord.t) < 1 ? 'Fjords' : world.biomeAt(car.s).name;
   const surface = surfaceAt(car, world, height);

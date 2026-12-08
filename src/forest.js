@@ -19,7 +19,7 @@ export const understoryMaterial = new THREE.MeshStandardNodeMaterial({
 });
 
 export const aspenMaterial = new THREE.MeshStandardNodeMaterial({
-  roughness: 0.93, alphaTest: 0.36, side: THREE.DoubleSide,
+  roughness: 0.93, alphaTest: 0.36, side: THREE.DoubleSide, vertexColors: true,
 });
 export const flowerMaterial = new THREE.MeshStandardNodeMaterial({
   roughness: 0.93, alphaTest: 0.34, side: THREE.DoubleSide, vertexColors: true,
@@ -103,29 +103,66 @@ export function applyMeadowWind(tracks, canopy) {
   }
 }
 
-export function aspen() {
+export function deciduousTree(species, distant = false) {
   const random = randomFor(612);
-  const parts = [];
+  const parts = [], crownCenters = [];
+  const oak = species === 'oak', maple = species === 'maple';
   const up = new THREE.Vector3(0, 1, 0);
   function limb(beg, end, wide, tip) {
     const direction = end.clone().sub(beg);
-    const trunk = new THREE.CylinderGeometry(tip, wide, direction.length(), 6, 1, true);
+    let sides = distant ? 4 : 6;
+    if ((oak || maple) && wide < 0.10) sides = distant ? 3 : 4;
+    if (oak && wide > 0.30 && !distant) sides = 12;
+    const trunk = new THREE.CylinderGeometry(tip, wide, direction.length(), sides, 1, true);
     trunk.applyQuaternion(new THREE.Quaternion().setFromUnitVectors(up, direction.normalize()));
     trunk.translate(...beg.clone().lerp(end, 0.5).toArray());
     const uv = trunk.getAttribute('uv');
-    for (let i = 0; i < uv.count; i++) uv.setX(i, 0.77 + uv.getX(i) * 0.20);
+    for (let i = 0; i < uv.count; i++) uv.setX(i, (oak ? 1.77 : 0.77) + uv.getX(i) * 0.20);
     parts.push(trunk);
   }
-  limb(new THREE.Vector3(0, -0.14, 0), new THREE.Vector3(0.17, 6.35, -0.08), 0.149, 0.024);
-  for (let i = 0; i < 10; i++) {
-    const t = i / 9;
-    const angle = i * 2.399 + random() * 0.4;
-    const length = (0.41 + Math.sin(t * Math.PI) * 1.53) * (0.89 + random() * 0.25);
-    const y = 2.35 + t * 3.65;
-    const branch = new THREE.Vector3(Math.cos(angle) * length, y + 0.8, Math.sin(angle) * length);
-    limb(new THREE.Vector3(0.14 * t, y - 0.77, -0.08 * t), branch, 0.071 - t * 0.028, 0.011);
-    for (let plane = 0; plane < 3; plane++) {
-      const crown = new THREE.PlaneGeometry(1.60 + length * 0.79, 1.75 + length * 0.40, 2, 2);
+  const base = new THREE.Vector3(0, -0.14, 0);
+  const fork = new THREE.Vector3(oak ? -0.26 : 0.17, oak ? 2.35 : maple ? 1.35 : 6.35, -0.08);
+  const heel = oak ? new THREE.Vector3(-0.09, 0.62, 0.05) : base;
+  if (oak) limb(base, heel, 0.47, 0.30);
+  limb(heel, fork, oak ? 0.30 : maple ? 0.23 : 0.149, oak ? 0.17 : maple ? 0.12 : 0.024);
+  const twigs = [];
+  if (oak || maple) {
+    // A low, crooked oak scaffold carries a dome. Maple stems sweep upward from a lower fork.
+    const count = oak ? 4 : 3;
+    for (let k = 0; k < count; k++) {
+      const angle = 2 * Math.PI * k / count + 0.4, reach = (oak ? 1.52 : 0.86) * (0.68 + 0.54 * random());
+      const joint = fork.clone().lerp(heel, 0.13 * k);
+      const elbow = new THREE.Vector3(Math.cos(angle) * reach, (oak ? 3.15 : 3.85) + 0.68 * Math.sin(angle), Math.sin(angle) * reach);
+      const tip = new THREE.Vector3(elbow.x * 1.28 + 0.19, (oak ? 4.62 : 5.78) + 0.73 * Math.cos(angle), elbow.z * 1.20);
+      limb(joint, elbow, oak ? 0.15 : 0.12, oak ? 0.09 : 0.07);
+      limb(elbow, tip, oak ? 0.09 : 0.07, 0.026);
+      for (let tier = 0; tier < 3; tier++) {
+        const origin = tip.clone().lerp(elbow, tier * 0.46);
+        const azimuth = angle + (tier - 1) * 0.92;
+        const length = oak ? 1.00 + tier * 0.51 : 0.48 + tier * 0.73;
+        const branch = origin.clone().add(new THREE.Vector3(Math.cos(azimuth) * length,
+          1.50 - tier * 0.42, Math.sin(azimuth) * length));
+        limb(origin, branch, oak ? 0.074 : 0.055, 0.011);
+        twigs.push({ branch, angle: azimuth, length });
+      }
+    }
+  } else {
+    for (let i = 0; i < 10; i++) {
+      const t = i / 9;
+      const angle = i * 2.399 + random() * 0.4;
+      const length = (0.41 + Math.sin(t * Math.PI) * 1.53) * (0.89 + random() * 0.25);
+      const y = 2.35 + t * 3.65;
+      const branch = new THREE.Vector3(Math.cos(angle) * length, y + 0.8, Math.sin(angle) * length);
+      limb(new THREE.Vector3(0.14 * t, y - 0.77, -0.08 * t), branch, 0.071 - t * 0.028, 0.011);
+      twigs.push({ branch, angle, length });
+    }
+  }
+  for (const { branch, angle, length } of twigs) {
+    crownCenters.push(branch.clone());
+    const planes = distant || oak || maple ? 2 : 3;
+    for (let plane = 0; plane < planes; plane++) {
+      const crown = new THREE.PlaneGeometry((oak ? 2.12 : 1.60) + length * 0.79,
+        (maple ? 2.40 : 1.75) + length * 0.40, distant ? 1 : 2, distant ? 1 : 2);
       const uv = crown.getAttribute('uv');
       for (let j = 0; j < uv.count; j++) uv.setX(j, uv.getX(j) * 0.69);
       const vertices = crown.getAttribute('position');
@@ -137,11 +174,27 @@ export function aspen() {
         const len = Math.hypot(nx, ny, 0.56);
         normals.setXYZ(v, nx / len, ny / len, 0.56 / len);
       }
-      crown.rotateX((plane - 1) * 0.59).rotateY(angle + plane * 1.047).translate(branch.x, branch.y - 0.23, branch.z);
+      crown.rotateX((plane - 1) * 0.59).rotateY(angle + plane * Math.PI / planes).translate(branch.x, branch.y - 0.23, branch.z);
       parts.push(crown);
     }
   }
-  return mergeGeometries(parts);
+  const geometry = mergeGeometries(parts);
+  const uv = geometry.getAttribute('uv'), colors = [];
+  for (let i = 0; i < uv.count; i++) {
+    if (uv.getX(i) < 0.73 || species === 'aspen') colors.push(1, 1, 1);
+    else if (oak) {
+      // Longitudinal dark furrows wrap the oak's thick stem and scaffold limbs.
+      const ridge = 0.33 + 0.10 * Math.cos((uv.getX(i) - 0.77) * 30 * Math.PI);
+      colors.push(ridge, ridge * 0.79, ridge * 0.65);
+    } else colors.push(0.53, 0.41, 0.33);
+  }
+  geometry.setAttribute('color', new THREE.Float32BufferAttribute(colors, 3));
+  geometry.userData.crownCenters = crownCenters;
+  const points = geometry.getAttribute('position');
+  let radius = 0;
+  for (let i = 0; i < points.count; i++) radius = Math.max(radius, Math.hypot(points.getX(i), points.getZ(i)));
+  geometry.userData.crownRadius = radius;
+  return geometry;
 }
 
 export function grassTuft() {

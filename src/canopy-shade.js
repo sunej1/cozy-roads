@@ -27,14 +27,14 @@ export function canopyShade() {
     data.fill(0);
     for (const chunk of chunks.values()) {
       if (chunk.id * CHUNK_LENGTH > -z + 12 || (chunk.id + 1) * CHUNK_LENGTH < -z - SPAN - 12) continue;
-      for (const trees of [chunk.trees, chunk.aspens]) {
-        const broadleaf = trees === chunk.aspens;
+      for (const trees of [chunk.trees, ...chunk.broadleaves]) {
+        const broadleaf = trees !== chunk.trees;
         const matrices = trees.instanceMatrix.array;
         for (let i = 0; i < trees.count * 16; i += 16) {
           const u = (matrices[i + 12] - x) / STEP - 0.5,
             v = (matrices[i + 14] - z) / STEP - 0.5;
           const breadth = Math.hypot(matrices[i], matrices[i + 1], matrices[i + 2]);
-          const radius = 3.5 * breadth / STEP;
+          const radius = (broadleaf ? trees.geometry.userData.crownRadius : 3.5) * breadth / STEP;
           const lobeX = matrices[i] / breadth * 0.38, lobeZ = matrices[i + 2] / breadth * 0.38;
           if (u + radius < 0 || u - radius >= SIZE || v + radius < 0 || v - radius >= SIZE) continue;
           for (let j = Math.max(0, Math.ceil(v - radius)); j <= Math.min(SIZE - 1, v + radius); j++) {

@@ -2,23 +2,26 @@ import * as THREE from 'three/webgpu';
 import { CHUNK_LENGTH, randomFor, ROAD_EDGE, smooth } from './route.js';
 import { tileSurface } from './terrain.js';
 
-export const WOODS_CORE = 108, WOODS_EDGE = 174;
+export const WOODS_CORE = 128, WOODS_EDGE = 202;
 export function woodsDensity(s, center) {
   return center == null ? 0 : 1 - smooth(WOODS_CORE, WOODS_EDGE, Math.abs(s - center));
 }
 
 const trunk = new THREE.Object3D(), tint = new THREE.Color();
-export const WOODS_TREES = 72;
+const vergeRows = [[ROAD_EDGE + 3.2, 3.4], [13, 10], [24, 14]];
+export const WOODS_TREES = 108;
 
-export function plantAspenWoods(world, tile, id, mesh, center) {
+export function plantAspenWoods(world, tile, id, batches, center) {
   const random = randomFor(world.seed ^ Math.imul(id + 51, 74593));
-  let planted = 0;
+
   for (let i = 0; i < WOODS_TREES; i++) {
-    // Stagger both verges, with an irregular second rank behind the roadside crowns.
-    const s = (id + (Math.floor(i / 4) + random()) / (WOODS_TREES / 4)) * CHUNK_LENGTH;
+    // Add depth behind the verge without crowding the road or multiplying road litter.
+    const s = (id + (Math.floor(i / 6) + random()) / (WOODS_TREES / 6)) * CHUNK_LENGTH;
     if (random() >= woodsDensity(s, center)) continue;
     const side = i % 2 ? 1 : -1;
-    const offset = side * (i % 4 < 2 ? ROAD_EDGE + 2.9 + 3.8 * random() : 12 + 24 * random());
+    const rank = Math.floor(i % 6 / 2);
+    const [start, width] = vergeRows[rank];
+    const offset = side * (start + width * random());
     const row = world.section(s), x = row.x + offset;
     const y = tileSurface(tile, id, s, x, 0);
     if (row.turnout * side > 1 || world.shoreDistance(row, offset) > -3 ||
@@ -28,9 +31,13 @@ export function plantAspenWoods(world, tile, id, mesh, center) {
     trunk.rotation.set((random() - 0.5) * 0.07, random() * Math.PI * 2, (random() - 0.5) * 0.07);
     trunk.scale.set(breadth, height, breadth);
     trunk.updateMatrix();
-    mesh.setMatrixAt(planted, trunk.matrix);
-    const yellow = random() < 0.21;
-    mesh.setColorAt(planted++, tint.setRGB(1.65 + random() * 0.45, yellow ? 1.06 : 0.29 + random() * 0.27, yellow ? 0.45 : 0.20));
+    const roll = random(), species = roll < 0.37 ? 'aspen' : roll < 0.71 ? 'oak' : 'maple';
+    const batch = batches.find(mesh => mesh.name === species);
+    const variation = random();
+    if (species === 'aspen') tint.setRGB(1.8 + variation * 0.23, 1.02 + variation * 0.18, 0.28);
+    if (species === 'oak') tint.setRGB(1.67 + variation * 0.20, 0.42 + variation * 0.22, 0.20);
+    if (species === 'maple') tint.setRGB(2.12 + variation * 0.27, 0.13 + variation * 0.17, 0.16);
+    batch.setMatrixAt(batch.count, trunk.matrix);
+    batch.setColorAt(batch.count++, tint);
   }
-  return planted;
 }

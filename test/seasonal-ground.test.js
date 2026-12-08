@@ -73,7 +73,7 @@ function aspenGrove() {
   aspens.setMatrixAt(1, new THREE.Matrix4().makeTranslation(-105, 1, -25));
   aspens.setColorAt(0, new THREE.Color(1.6, 0.96, 0.61));
   aspens.setColorAt(1, new THREE.Color(1.4, 0.96, 0.61));
-  return new Map([['0:0', { id: 0, band: 0, aspens }]]);
+  return new Map([['0:0', { id: 0, band: 0, broadleaves: [aspens] }]]);
 }
 
 test('litter follows the streamed aspen crowns, including their tint and size', () => {
@@ -84,7 +84,7 @@ test('litter follows the streamed aspen crowns, including their tint and size', 
   assert.equal(ground.cells.size, 0);
   ground.updateAspens(car, chunks, 1);
   assert.equal(ground.cells.size, 1);
-  const { mesh, leaves } = ground.cells.get('0:0/0');
+  const { mesh, leaves } = ground.cells.get('0:0/0/0');
   assert.equal(leaves.length, 420);
   const rings = [0, 0, 0, 0, 0];
   for (const leaf of leaves) {
@@ -100,9 +100,9 @@ test('litter follows the streamed aspen crowns, including their tint and size', 
   assert.ok(Math.abs(tint.r / tint.g - 1.6 / 0.96) < 1e-6);
   assert.ok(Math.abs(tint.b / tint.g - 0.61 / 0.96) < 1e-6);
   ground.updateAspens({ x: -101, s: 20 }, chunks, 1);
-  assert.deepEqual([...ground.cells.keys()], ['0:0/1']);
+  assert.deepEqual([...ground.cells.keys()], ['0:0/0/1']);
   ground.updateAspens(car, chunks, 2);
-  assert.deepEqual(ground.cells.get('0:0/0').leaves[0], leaves[0]);
+  assert.deepEqual(ground.cells.get('0:0/0/0').leaves[0], leaves[0]);
   ground.clear();
   assert.equal(ground.cells.size, 0);
   assert.equal(scene.children.length, 1);
@@ -133,7 +133,7 @@ test('tire contact flicks leaves, a fast pass lifts nearby leaves, and loose lea
     const scene = new THREE.Scene(), root = new THREE.Object3D();
     const ground = new SeasonalGround(scene, world, () => 1);
     ground.updateAspens({ x: 0, s: 15 }, aspenGrove(), 1);
-    const cell = ground.cells.get('0:0/0'), leaf = cell.leaves[0];
+    const cell = ground.cells.get('0:0/0/0'), leaf = cell.leaves[0];
     cell.leaves.length = 1;
     const startX = leaf.x;
     const step = speed * 0.03 * (reverse ? -1 : 1);
