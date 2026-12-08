@@ -1,6 +1,13 @@
-import { CHUNK_LENGTH, mix, randomFor, ROAD_EDGE } from './route.js';
+import { CHUNK_LENGTH, mix, noise, randomFor, ROAD_EDGE, smooth } from './route.js';
 
 export const TERRAIN_STEP = 4;
+
+// Gravel fans widen over several metres. Each side has its own continuous profile.
+export function gravelWidth(seed, s, side) {
+  const key = (seed % 65521) + side * 71;
+  return 0.48 + 1.2 * smooth(0.15, 0.85, noise(key, s / 13))
+    + 1.48 * smooth(0.20, 0.85, noise(key + 19, s / 4.7));
+}
 
 const verge = [ROAD_EDGE, 6.4, 8, 10, 13, 17, 22, 27, 33, 40, 47];
 const ridgeColumns = Array.from({ length: 193 }, (_, i) => (i - 96) * 10);
@@ -143,6 +150,8 @@ export function buildTerrain(world, id, band = 0) {
     const row = scanlines[i + 1];
     const yValues = heights[i + 1];
     const roadCurve = scanlines[i + 2].x - scanlines[i].x;
+    const leftGravel = Math.max(0, -row.turnout) + gravelWidth(world.seed, row.s, -1);
+    const rightGravel = Math.max(0, row.turnout) + gravelWidth(world.seed, row.s, 1);
     for (let j = 0; j < columns; j++) {
       const vertex = i * columns + j;
       const k = vertex * 3;
@@ -150,7 +159,7 @@ export function buildTerrain(world, id, band = 0) {
       groundOffsets[vertex * 4] = lateral;
       groundOffsets[vertex * 4 + 1] = Math.max(-128, world.shoreDistance(row, lateral));
       groundOffsets[vertex * 4 + 2] = row.water?.level ?? 0;
-      groundOffsets[vertex * 4 + 3] = row.turnout;
+      groundOffsets[vertex * 4 + 3] = lateral < 0 ? leftGravel : rightGravel;
       const y = yValues[j];
       world.reliefCoordinates(row, lateral, relief, vertex * 4);
       position[k] = row.x + lateral;

@@ -1,5 +1,5 @@
 import * as THREE from 'three/webgpu';
-import { bandBounds, bandColumns, TERRAIN_STEP } from './terrain.js';
+import { bandBounds, bandColumns, gravelWidth, TERRAIN_STEP } from './terrain.js';
 import { CHUNK_LENGTH } from './route.js';
 
 const LENGTH = 1024;
@@ -50,7 +50,9 @@ export function mountainPage(world, column, page, divisions, rows = new Map()) {
     const row = rowAt(start + v);
     const y = world.sampleTerrain(row, left + u);
     positions.push(row.x + left + u, y, -row.s);
-    groundOffsets.push(left + u, Math.max(-128, world.shoreDistance(row, left + u)), row.water?.level ?? 0, row.turnout);
+    const vergeSide = left + u < 0 ? -1 : 1;
+    groundOffsets.push(left + u, Math.max(-128, world.shoreDistance(row, left + u)), row.water?.level ?? 0,
+      Math.max(0, row.turnout * vergeSide) + gravelWidth(world.seed, row.s, vergeSide));
     normals.push(0, 1, 0);
     world.reliefCoordinates(row, left + u, relief, id * 4);
     return id;

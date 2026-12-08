@@ -2,12 +2,13 @@ import * as THREE from 'three/webgpu';
 import { attribute } from 'three/tsl';
 import { mergeGeometries } from 'three/addons/utils/BufferGeometryUtils.js';
 import { CHUNK_LENGTH, noise, randomFor, roadBend, ROAD_EDGE } from './route.js';
-import { tileSurface } from './terrain.js';
+import { gravelWidth, tileSurface } from './terrain.js';
 
 const timber = new THREE.MeshStandardMaterial({ vertexColors: true, roughness: 0.96 });
 const rushMaterial = new THREE.MeshStandardMaterial({ vertexColors: true, roughness: 0.93, side: THREE.DoubleSide });
 const pose = new THREE.Object3D();
 const up = new THREE.Vector3(0, 1, 0);
+const gravelTint = new THREE.Color();
 
 function stain(shape, tint) {
   const shade = new THREE.Color(tint);
@@ -130,6 +131,7 @@ export function wayside(world, tile, id, rock, rockMaterial) {
     mesh.name = name;
     mesh.receiveShadow = true;
     result.push(mesh);
+    return mesh;
   }
   function place(matrices, x, y, s, yaw, w, h, d) {
     pose.position.set(x, y, -s);
@@ -207,11 +209,41 @@ export function wayside(world, tile, id, rock, rockMaterial) {
     pose.updateMatrix();
     logs.push(pose.matrix.clone());
   }
+  // Seed the deposit in world space; each tile owns only the stones rooted inside it.
+  const reach = 18;
+  const firstVergeStone = cobbles.length;
+  for (let cell = Math.floor((start - 3) / reach); cell <= Math.floor((end + 3) / reach); cell++) {
+    const rng = randomFor(world.seed ^ Math.imul(cell + 520, 0x45d9f3b));
+    if (rng() < 0.23) continue;
+    const a = (cell + rng()) * reach;
+    const side = rng() < 0.5 ? -1 : 1;
+    const b = (cell + rng()) * reach;
+    const center = gravelWidth(world.seed, a, side) > gravelWidth(world.seed, b, side) ? a : b;
+    const count = 4 + Math.floor(rng() * 7);
+    for (let i = 0; i < count; i++) {
+      const s = center + (rng() - rng()) * 3;
+      const scatter = rng() * 1.13;
+      const size = i === 0 ? 0.18 + rng() * 0.08 : 0.045 + rng() ** 2 * 0.13;
+      const yaw = rng() * Math.PI, h = size * (0.44 + rng() * 0.32);
+      if (s < start || s >= end) continue;
+      const apron = Math.max(0, side * world.turnoutWidth(s));
+      const margin = Math.max(1.36 + size * 1.6, gravelWidth(world.seed, s, side) - 0.88) + scatter;
+      const x = world.centerX(s) + side * (ROAD_EDGE + apron + margin);
+      const y = height(s, x);
+      if (y <= world.waterLevel(s, x)) continue;
+      const foot = Math.min(y, height(s, x - size), height(s, x + size));
+      place(cobbles, x, Math.min(y - h * 0.20, foot + h * 0.18), s, yaw, size * 1.22, h, size * 0.84);
+    }
+  }
   batch('Bend markers', marker, timber, signs);
   batch('Overlook bench', bench, benchMaterial, seats);
   batch('Parking stops', sleeper, timber, stops);
   batch('Bank rushes', rushes, rushMaterial, blades);
-  batch('Shore stones', rock, rockMaterial, cobbles);
+  const stones = batch('Shore and verge stones', rock, rockMaterial, cobbles);
+  for (let i = firstVergeStone; i < cobbles.length; i++) {
+    const m = cobbles[i].elements;
+    stones.setColorAt(i, gravelTint.set('#b8b6ae').multiplyScalar(0.72 + 0.62 * noise(m[12] * 5, m[14] * 5)));
+  }
   batch('Fallen wood', fallen, timber, logs);
   return result;
 }

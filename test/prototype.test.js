@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import test from 'node:test';
 import { readFileSync } from 'node:fs';
 import { CHUNK_LENGTH, drive, newCarState, spawnStation, roadBend, restrictedPassing, ROAD_EDGE, LANE_CENTER, surfaceAt, TOUR_SPEED } from '../src/route.js';
-import { bandBounds, buildTerrain, buildWater, terrainBand, tileSurface, TERRAIN_COLUMNS } from '../src/terrain.js';
+import { bandBounds, buildTerrain, buildWater, gravelWidth, terrainBand, tileSurface, TERRAIN_COLUMNS } from '../src/terrain.js';
 import { createWorld as seededWorld, DEFAULT_SEED, parseSeed, REGION_LENGTH } from '../src/world.js';
 import { carveBedrock } from '../src/highlands.js';
 import { updateOutcrops } from '../src/outcrops.js';
@@ -728,7 +728,9 @@ test('driving tiles and mountain pages carry finite signed distances to the road
       assert.ok(Math.abs(mesh.groundOffsets[i * 4 + 2] - (row.water?.level ?? 0)) < 0.001);
       assert.ok(Math.abs(row.x + offset - mesh.position[i * 3]) < 0.001);
       assert.ok(Math.abs(shore - Math.max(-128, world.shoreDistance(row, offset))) < 0.001);
-      assert.ok(Math.abs(mesh.groundOffsets[i * 4 + 3] - world.turnoutWidth(row.s)) < 0.001);
+      const side = offset < 0 ? -1 : 1;
+      const width = Math.max(0, side * world.turnoutWidth(row.s)) + gravelWidth(world.seed, row.s, side);
+      assert.ok(Math.abs(mesh.groundOffsets[i * 4 + 3] - width) < 0.001);
       if (shore > 0) wet++;
       if (shore < -8) dry++;
     }
@@ -1033,6 +1035,36 @@ test('overlooks provide a dry gravel apron and one set of furniture across tile 
       assert.equal(surfaceAt({s, x: world.centerX(s) - 11 * lake.side}, world, h), 'Off road');
       assert.ok(Math.abs(h(s, x) - world.roadHeight(s)) < 0.65);
     }
+  }
+});
+
+test('a roadside stone group crosses a tile seam once and clears the gutter', async () => {
+  const { BoxGeometry, MeshBasicMaterial } = await import('three/webgpu');
+  const { wayside } = await import('../src/wayside.js');
+  const world = createWorld(DEFAULT_SEED), rock = new BoxGeometry(), material = new MeshBasicMaterial();
+  const seam = 2 * CHUNK_LENGTH;
+  let previousEdge;
+  for (const id of [1, 2]) {
+    const tile = buildTerrain(world, id);
+    const rowSize = TERRAIN_COLUMNS.length * 4;
+    if (previousEdge) assert.deepEqual(tile.groundOffsets.slice(0, rowSize), previousEdge);
+    previousEdge = tile.groundOffsets.slice(-rowSize);
+    const stones = () => wayside(world, tile, id, rock, material).find(mesh => mesh.name === 'Shore and verge stones');
+    const first = stones(), revisit = stones();
+    assert.deepEqual(first.instanceMatrix.array, revisit.instanceMatrix.array);
+    assert.deepEqual(first.instanceColor.array, revisit.instanceColor.array);
+    let adjacent = 0;
+    for (let i = 0; i < first.count; i++) {
+      if (first.instanceColor.getX(i) === 1) continue; // Existing shoreline cobbles have no tint.
+      const m = first.instanceMatrix.array.subarray(i * 16);
+      const s = -m[14], offset = m[12] - world.centerX(s);
+      const verge = Math.abs(offset) - ROAD_EDGE - Math.max(0, world.turnoutWidth(s) * Math.sign(offset));
+      assert.equal(Math.floor(s / CHUNK_LENGTH), id);
+      assert.ok(verge > 1.35 + Math.hypot(m[0], m[2]));
+      assert.ok(m[13] <= tileSurface(tile, id, s, m[12]) + 0.001);
+      if (Math.abs(s - seam) < 2.1) adjacent++;
+    }
+    assert.ok(adjacent > 0);
   }
 });
 

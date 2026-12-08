@@ -2,6 +2,7 @@ import * as THREE from 'three/webgpu';
 import { grassMaterial, grassTuft, flowerMaterial, bladeMaterial, bladeRange, meadowCenter, meadowRange } from './forest.js';
 import { noise, randomFor, ROAD_EDGE, smooth } from './route.js';
 import { wildflower } from './wildflowers.js';
+import { gravelWidth } from './terrain.js';
 import { woodsFloor } from './aspen-woods.js';
 
 const CELL = 16;
@@ -40,7 +41,7 @@ export class Meadow {
       const x = (cx + ((slot % grid) + random()) / grid) * CELL;
       const s = (cs + (Math.floor(slot / grid) + random()) / grid) * CELL;
       const offset = x - this.world.centerX(s);
-      const verge = Math.abs(offset) - ROAD_EDGE - Math.max(0, this.world.turnoutWidth(s) * Math.sign(offset));
+      let verge = Math.abs(offset) - ROAD_EDGE - Math.max(0, this.world.turnoutWidth(s) * Math.sign(offset));
       if (verge < 0.48) continue;
       const y = this.height(s, x);
       if (y < 0.2 || y > 220) continue;
@@ -59,6 +60,11 @@ export class Meadow {
       // Consume the same placement draws in every season, including cells straddling the woods.
       const heading = random() * Math.PI * 2, jitter = random(), shade = 0.95 + random() * 0.10;
       if (this.autumn && roll < bareChance + woods) continue;
+      if (verge < 7) {
+        // Keep the same placement draws beyond the verge, including in cells crossing the road.
+        verge -= Math.max(0, gravelWidth(this.world.seed, s, Math.sign(offset)) - 0.75) * (1 - smooth(4, 7, verge));
+        if (verge < 0.48) continue;
+      }
       tuft.position.set(x, y - 0.018, -s);
       tuft.rotation.y = heading;
       const cut = 0.32 + 0.68 * smooth(0.6, 3.8, verge);

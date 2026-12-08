@@ -436,11 +436,11 @@ export function makeTerrainMaterial(reliefMap, { turf, bedrock, gravel: gravelMa
   const bed = mix(mix(turfCover, brokenGround, thinSoil), stone, exposed);
   const coarse = mix(mix(bed, scree, talus), drifts, snow);
   const offsets = attribute('groundOffsets', 'vec4');
-  const roadside = offsets.x.abs().sub(offsets.w.mul(offsets.x.sign()).max(0));
+  const roadside = offsets.x.abs().sub(ROAD_EDGE, offsets.w);
   // The two-metre scan carries stone color in RGB and matching surface height in alpha.
   const gravel = texture(gravelMap, p.xz.mul(0.5)).toVar();
-  const shoulder = smoothstep(ROAD_EDGE + 0.26, ROAD_EDGE + 1.24, roadside
-    .add(gravel.a.sub(0.65).mul(0.70), field.g.sub(0.5).mul(0.88))).oneMinus()
+  const shoulder = smoothstep(-0.30, 0.31, roadside.add(
+    gravel.a.sub(0.65).mul(0.78), field.g.sub(0.5).mul(0.55), grain.r.sub(0.5).mul(0.83))).oneMinus()
     .mul(smoothstep(140, 240, zoom).oneMinus());
   const compacted = smoothstep(0.32, 0.73, grain.b.mul(0.55).add(field.r.mul(0.45)));
   const aggregate = gravel.rgb.mul(mix(vec3(0.90, 0.85, 0.77), vec3(0.64, 0.55, 0.44), compacted),
