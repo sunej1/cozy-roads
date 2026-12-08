@@ -79,8 +79,11 @@ export class Meadow {
         // Broad colonies cross cell boundaries. Fine noise breaks their margins into fingers and gaps.
         const field = 0.78 * noise(x / 36 + this.patchX, s / 45 + this.patchS)
           + 0.22 * noise(x / 4.8 - this.patchS, s / 5.7 + this.patchX);
-        const density = smooth(0.21, 0.32, Math.abs(field - 0.5));
-        grassHeight *= 1 - 0.67 * density;
+        const colony = smooth(0.21, 0.32, Math.abs(field - 0.5));
+        const pocket = smooth(0.77, 0.92, noise(x / 22 - this.patchX, s / 27 - this.patchS));
+        const density = Math.max(colony, pocket);
+        grassHeight *= 1 - 0.67 * colony;
+        grassHeight -= Math.max(0, grassHeight - 0.92) * pocket;
         if (jitter < density) {
           plant.position.copy(tuft.position);
           plant.rotation.set(1.4 * (shade - 1), heading, 0.09 * (jitter - 0.5), 'YXZ');
@@ -91,6 +94,18 @@ export class Meadow {
           const dominant = field < 0.5 ? 0 : 1;
           const kind = pick < 0.54 ? dominant : pick < 0.78 ? 1 - dominant : 2;
           blooms[kind].push(plant.matrix.clone());
+          // Nearby stems fill the heart of a colony and share the existing species batch.
+          if (jitter < 0.32 * density * density) {
+            const spread = 0.25 + (shade - 0.95) * 1.4;
+            const px = x + Math.cos(heading) * spread, ps = s + Math.sin(heading) * spread;
+            if (Math.floor(px / CELL) === cx && Math.floor(ps / CELL) === cs) {
+              plant.position.set(px, this.height(ps, px) - 0.018, -ps);
+              plant.rotation.y += 2.4;
+              plant.scale.multiplyScalar(0.86);
+              plant.updateMatrix();
+              blooms[kind].push(plant.matrix.clone());
+            }
+          }
         }
       }
       tuft.scale.set(width, grassHeight, width);
