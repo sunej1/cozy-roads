@@ -257,7 +257,10 @@ export function makePuddles(clock) {
   const rut = smoothstep(0.18, 1.2, distance.sub(2.35).abs()).oneMinus();
   const gutter = smoothstep(0.12, 0.86, distance.sub(ROAD_EDGE + 0.53).abs()).oneMinus();
   const basin = field.r.mul(0.73).add(field.g.mul(0.23), field.b.mul(0.04), rut.mul(0.20), gutter.mul(0.42));
-  const pools = smoothstep(0.64, 0.72, basin)
+  // Broad depressions split each gutter into stretches. The finer field shapes pools within them.
+  const depression = texture(mineralNoise, positionWorld.xz.mul(vec2(0.031, 0.014))).r;
+  const shoulder = smoothstep(ROAD_EDGE - 0.33, ROAD_EDGE, distance);
+  const pools = smoothstep(0.64, 0.72, basin.mul(mix(1, smoothstep(0.47, 0.75, depression), shoulder)))
     .mul(smoothstep(ROAD_EDGE + 0.85, ROAD_EDGE + 1.35, distance).oneMinus(),
       smoothstep(0.92, 0.99, normalWorldGeometry.y),
       smoothstep(40, 75, positionWorld.distance(cameraPosition)).oneMinus());
