@@ -86,7 +86,15 @@ test('litter follows the streamed aspen crowns, including their tint and size', 
   assert.equal(ground.cells.size, 1);
   const { mesh, leaves } = ground.cells.get('0:0/0');
   assert.equal(leaves.length, 420);
-  assert.ok(leaves.every(leaf => Math.hypot(leaf.x - 13, leaf.z + 15) < 8));
+  const rings = [0, 0, 0, 0, 0];
+  for (const leaf of leaves) {
+    const dx = leaf.x - 13, dz = leaf.z + 15, distance = Math.hypot(dx, dz);
+    rings[Math.min(4, Math.floor(distance / 4))]++;
+    if (distance > 8) assert.ok(0.84 * dx - 0.54 * dz > 0, 'distant strays travel downwind');
+    assert.ok(mesh.boundingSphere.containsPoint(new THREE.Vector3(leaf.x, leaf.y, leaf.z)));
+  }
+  assert.ok(rings[0] > leaves.length / 2 && rings[4] > 0);
+  assert.ok(rings.slice(1).every((count, i) => count < rings[i]));
   const tint = new THREE.Color();
   mesh.getColorAt(0, tint);
   assert.ok(Math.abs(tint.r / tint.g - 1.6 / 0.96) < 1e-6);
@@ -98,6 +106,26 @@ test('litter follows the streamed aspen crowns, including their tint and size', 
   ground.clear();
   assert.equal(ground.cells.size, 0);
   assert.equal(scene.children.length, 1);
+});
+
+test('wind-borne strays follow pavement and banks and skip water', () => {
+  const bank = (s, x) => 2 + x * 0.05;
+  const wet = { ...world, waterLevel: (s, x) => x < -12 ? 10 : -10 };
+  const ground = new SeasonalGround(new THREE.Scene(), wet, bank);
+  const { leaves, mesh } = ground.plant(-11, -15, 1.4, new THREE.Color(), 17);
+  assert.ok(leaves.some(l => Math.abs(l.x) < 4.4) && leaves.some(l => l.x < -4.4));
+  for (const l of leaves) {
+    assert.ok(l.x >= -12);
+    assert.equal(l.y, Math.abs(l.x) < 4.4 ? 1.07 : bank(-l.z, l.x) + 0.015);
+  }
+  ground.cells.set('bank', { mesh, leaves });
+  const root = new THREE.Object3D(), version = mesh.instanceMatrix.version;
+  ground.leaves(root, [], true, 0, 0.03);
+  assert.equal(ground.leafTime.value, 0.03);
+  assert.equal(ground.leafGust.value, 0);
+  ground.leaves(root, [], true, 0, 0.03, 0.9);
+  assert.equal(ground.leafGust.value, 0.9);
+  assert.equal(mesh.instanceMatrix.version, version, 'ambient motion needs no instance uploads');
 });
 
 test('tire contact flicks leaves, a fast pass lifts nearby leaves, and loose leaves settle', () => {

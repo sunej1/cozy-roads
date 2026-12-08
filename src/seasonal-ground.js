@@ -1,5 +1,5 @@
 import * as THREE from 'three/webgpu';
-import { attribute, cameraViewMatrix, cameraWorldMatrix, color, float, Fn, Loop, mix, mx_noise_float, smoothstep, uv, vec3, vec4 } from 'three/tsl';
+import { attribute, cameraViewMatrix, cameraWorldMatrix, color, dot, float, Fn, Loop, mix, mx_noise_float, normalLocal, positionGeometry, positionLocal, referenceAttribute, smoothstep, uniform, uv, vec2, vec3, vec4 } from 'three/tsl';
 import { CHUNK_LENGTH, clamp, randomFor, ROAD_EDGE } from './route.js';
 
 const PUFFS = 384;
@@ -37,6 +37,20 @@ export class SeasonalGround {
     this.cells = new Map();
     this.geometry = leafGeometry();
     this.material = new THREE.MeshStandardNodeMaterial({ map: aspenMap, roughness: 0.91, side: THREE.DoubleSide });
+    this.leafTime = uniform(0);
+    this.leafGust = uniform(0);
+    this.material.positionNode = Fn(() => {
+      const matrix = referenceAttribute('instanceMatrix', 'mat4');
+      const root = matrix.element(3).xz;
+      const blade = matrix.element(2).xyz;
+      const lift = matrix.element(1).xyz;
+      const front = dot(root, vec2(0.092, -0.059)).sub(this.leafTime.mul(0.88)).cos();
+      const beat = dot(root, vec2(2.3, 1.7)).add(this.leafTime.mul(6)).sin().mul(0.5).add(0.5);
+      const bend = smoothstep(0.15, 0.95, front).mul(0.32).add(this.leafGust.mul(0.72)).mul(beat).toVar();
+      // A passing breeze lifts the free end while the stem rests on the ground.
+      normalLocal.subAssign(blade.normalize().mul(bend, dot(lift.normalize(), normalLocal)));
+      return positionLocal.add(lift.mul(positionGeometry.z.add(0.053), bend));
+    })();
     this.wheels = [];
     this.random = randomFor(world.seed ^ 0x5630a9);
     this.particles = [];
@@ -85,13 +99,17 @@ export class SeasonalGround {
     const mesh = new THREE.InstancedMesh(this.geometry, this.material, count);
     const leaves = [];
     const drift = Math.atan2(-0.54, 0.84) + (random() - 0.5) * 0.8;
-    const radius = 3.7 * breadth;
+    const windX = Math.cos(drift), windZ = Math.sin(drift);
+    const curl = (random() - 0.5) * 0.7;
+    mesh.boundingSphere = new THREE.Sphere(new THREE.Vector3(x, this.floor(x, z), z), 0);
     for (let i = 0; i < count; i++) {
-      // Most land inside the crown. A long, tapering windrow reaches the verge.
-      const angle = random() * Math.PI * 2, r = random() ** 0.67 * radius;
-      const carry = random() ** 4 * (2 + 2.1 * breadth);
-      const px = x + Math.cos(angle) * r + Math.cos(drift) * carry;
-      const pz = z + Math.sin(angle) * r + Math.sin(drift) * carry;
+      // Overlapping crown scatter feathers into a narrow, curving downwind tail.
+      const carry = random() ** 5 * (6 + 10 * breadth);
+      const along = (random() - random()) * 4.3 * breadth + carry;
+      const across = (random() - random()) * (2.8 * breadth + 0.22 * carry)
+        + curl * Math.sin(along / (3 * breadth)) * breadth;
+      const px = x + windX * along - windZ * across;
+      const pz = z + windZ * along + windX * across;
       const y = this.floor(px, pz);
       if (y < this.world.waterLevel(-pz, px) + 0.03) continue;
       const leaf = { x: px, y, z: pz, yaw: random() * 2 * Math.PI, scale: 0.65 + random() * 0.65,
@@ -103,7 +121,6 @@ export class SeasonalGround {
     }
     mesh.count = leaves.length;
     mesh.receiveShadow = true;
-    mesh.frustumCulled = false;
     this.scene.add(mesh);
     return { mesh, leaves, x, z };
   }
@@ -153,9 +170,14 @@ export class SeasonalGround {
     pose.scale.setScalar(leaf.scale);
     pose.updateMatrix();
     mesh.setMatrixAt(index, pose.matrix);
+    // Include the curled tip and keep the bound valid after tires scatter leaves.
+    const bounds = mesh.boundingSphere;
+    bounds.radius = Math.max(bounds.radius, bounds.center.distanceTo(pose.position) + 0.25);
   }
 
-  leaves(root, tires, grounded, speed, dt) {
+  leaves(root, tires, grounded, speed, dt, gust = 0) {
+    this.leafTime.value += dt;
+    this.leafGust.value = clamp(gust, 0, 1);
     root.updateWorldMatrix(true, false);
     const sweeps = [];
     for (const [i, tire] of tires.entries()) {
@@ -170,7 +192,8 @@ export class SeasonalGround {
         reach: width + Math.min(1.35, gain ** 2 * 0.0024), side: Math.sign(tire.pivot.position.x) || 1 });
     }
     for (const cell of this.cells.values()) {
-      if (!cell.flying && (!sweeps.length || Math.hypot(cell.x - root.position.x, cell.z - root.position.z) > 22)) continue;
+      if (!cell.flying && !sweeps.some(({ start, length, reach }) =>
+        Math.hypot(cell.x - start.x, cell.z - start.z) <= cell.mesh.boundingSphere.radius + length + reach)) continue;
       cell.flying = false;
       let changed = false;
       for (const [i, leaf] of cell.leaves.entries()) {
