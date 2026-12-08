@@ -11,6 +11,7 @@ import looseLeaf from '../assets/loose-leaf.webp';
 import aspenDuff from '../assets/aspen-duff.webp';
 import firMap from '../assets/fir-canopy.webp';
 import firModel from '../assets/fir-canopy.glb?url';
+import roadsideGravel from '../assets/roadside-gravel.webp';
 import rockAndGravel from '../assets/rock-and-gravel.webp';
 import asphaltColor from '../assets/asphalt-color.jpg';
 import asphaltNormal from '../assets/asphalt-normal.jpg';
@@ -47,6 +48,7 @@ export async function loadLandscapeAssets() {
     fir,
     blades,
     bedrock,
+    gravel,
     spray,
     leaf,
     oak,
@@ -65,6 +67,7 @@ export async function loadLandscapeAssets() {
     new GLTFLoader().loadAsync(firModel),
     new GLTFLoader().loadAsync(meadowLeaves),
     load(rockAndGravel),
+    load(roadsideGravel, true),
     load(aspenSpray, true),
     load(looseLeaf, true),
     load(oakBark, true),
@@ -98,6 +101,7 @@ export async function loadLandscapeAssets() {
     turf,
     canopy,
     bedrock,
+    gravel,
     spray,
     leaf,
     oak,

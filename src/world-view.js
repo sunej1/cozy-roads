@@ -465,8 +465,9 @@ export class WorldView {
     // Close to the eye, curled blades overlap on humus. The texture carries the bed into the distance.
     const duffAlpha = duff.a.mul(smoothstep(4, 21, positionWorld.sub(cameraPosition).length()).mul(0.82).add(0.18));
     const litterRelief = duffAlpha.mul(duff.g.mul(0.018).add(0.012), floorCover);
-    this.terrainMaterial = makeTerrainMaterial(reliefMap, assets.turf, assets.bedrock, this.tracks, this.cozy, this.canopy.cover, this.winter, this.meadowColor, false, litterRelief);
-    this.lowTerrainMaterial = makeTerrainMaterial(reliefMap, assets.turf, assets.bedrock, this.tracks, this.cozy, this.canopy.cover, this.winter, this.meadowColor, true, litterRelief);
+    this.weather = new Weather(scene);
+    this.terrainMaterial = makeTerrainMaterial(reliefMap, assets, this.weather.rain, this.tracks, this.cozy, this.canopy.cover, this.winter, this.meadowColor, false, litterRelief);
+    this.lowTerrainMaterial = makeTerrainMaterial(reliefMap, assets, this.weather.rain, this.tracks, this.cozy, this.canopy.cover, this.winter, this.meadowColor, true, litterRelief);
     for (const material of [this.terrainMaterial, this.lowTerrainMaterial]) {
       const humus = color('#5e4030').mul(material.colorNode.g.mul(0.8).add(0.72));
       material.colorNode = mixColor(material.colorNode, mixColor(humus, duff.rgb, duffAlpha), floorCover);
@@ -475,7 +476,6 @@ export class WorldView {
       material.aoNode = material.aoNode ? material.aoNode.mul(this.canopy.ambient) : this.canopy.ambient;
     }
     this.horizon = new Horizon(scene, world, this.terrainMaterial, (id, band) => this.chunks.has(id + ':' + band));
-    this.weather = new Weather(scene);
     this.roadMaterial = new THREE.MeshStandardNodeMaterial({
       vertexColors: false, map: assets.pavement, normalMap: assets.normal,
       normalScale: new THREE.Vector2(0.58, 0.58), roughnessMap: assets.rough, roughness: 0.97,
@@ -531,7 +531,7 @@ export class WorldView {
     for (const material of [grassMaterial, bladeMaterial, flowerMaterial, aspenMaterial]) {
       material.emissiveNode = diffuseColor.rgb.mul(backlight.mul(sunlight, 0.53).add(0.19).mul(this.airTint));
     }
-    this.water = makeWater(sunlight, assets.bedrock, this.skyProbe.sample, this.sunDirection, this.airTint);
+    this.water = makeWater(sunlight, assets.gravel, this.skyProbe.sample, this.sunDirection, this.airTint);
     // The half-resolution lake keeps the meadow clumps. Individual blades only resolve in the main view.
     camera.layers.enable(MEADOW_DETAIL_LAYER);
     this.water.reflector.getVirtualCamera(camera).layers.disable(MEADOW_DETAIL_LAYER);

@@ -87,7 +87,7 @@ export function skyEnvironment(sky) {
   };
 }
 
-export function makeWater(sunVisibility, bedrock, skyRadiance, sunlight, airTint) {
+export function makeWater(sunVisibility, gravelMap, skyRadiance, sunlight, airTint) {
   const clock = uniform(0);
   const anchor = new THREE.Object3D();
   anchor.rotation.x = -Math.PI / 2;
@@ -169,8 +169,7 @@ export function makeWater(sunVisibility, bedrock, skyRadiance, sunlight, airTint
   const fresnel = dot(waterNormal, view).clamp(0, 1).oneMinus().pow(5).mul(0.97).add(0.025);
   const opticalPath = depth.div(dot(view, waterNormal).clamp(0.36, 1));
   const transmission = opticalPath.mul(vec3(-0.54, -0.24, -0.15)).exp();
-  const gravel = texture(bedrock, p.mul(0.51).add(disturbance.mul(depth.min(3), 0.7))).b;
-  const bed = mix(color('#645c4c'), color('#938776'), gravel);
+  const bed = texture(gravelMap, p.mul(0.5).add(disturbance.mul(depth.min(3), 0.7))).rgb.mul(0.62);
   // shortcut: Project onto the interpolated bed until per-fragment bed geometry is available.
   const causticDay = uniform(1);
   const refractedOffset = ray => {
@@ -363,7 +362,7 @@ export function makeBoulderMaterial(bedrock) {
   return material;
 }
 
-export function makeTerrainMaterial(reliefMap, turf, bedrock, tracks, cozy, canopyCover, winter, meadowColor, low = false, litterRelief = 0) {
+export function makeTerrainMaterial(reliefMap, { turf, bedrock, gravel: gravelMap }, rain, tracks, cozy, canopyCover, winter, meadowColor, low = false, litterRelief = 0) {
   const material = new THREE.MeshStandardNodeMaterial();
   const p = positionWorld,
     nWorld = normalWorldGeometry.normalize();
@@ -438,25 +437,29 @@ export function makeTerrainMaterial(reliefMap, turf, bedrock, tracks, cozy, cano
   const coarse = mix(mix(bed, scree, talus), drifts, snow);
   const offsets = attribute('groundOffsets', 'vec4');
   const roadside = offsets.x.abs().sub(offsets.w.mul(offsets.x.sign()).max(0));
-  const gravel = texture(bedrock, p.xz.mul(0.64)).b;
+  // The two-metre scan carries stone color in RGB and matching surface height in alpha.
+  const gravel = texture(gravelMap, p.xz.mul(0.5)).toVar();
   const shoulder = smoothstep(ROAD_EDGE + 0.26, ROAD_EDGE + 1.24, roadside
-    .add(gravel.sub(0.5).mul(0.52), field.g.sub(0.5).mul(0.88))).oneMinus()
+    .add(gravel.a.sub(0.65).mul(0.70), field.g.sub(0.5).mul(0.88))).oneMinus()
     .mul(smoothstep(140, 240, zoom).oneMinus());
-  const aggregate = mix(color('#54534d'), color('#ac9f85'), gravel)
-    .mul(field.g.mul(0.28).add(grain.b.mul(0.16), 0.78));
+  const compacted = smoothstep(0.32, 0.73, grain.b.mul(0.55).add(field.r.mul(0.45)));
+  const aggregate = gravel.rgb.mul(mix(vec3(0.90, 0.85, 0.77), vec3(0.64, 0.55, 0.44), compacted),
+    rain.mul(-0.38).add(1));
   const strand = smoothstep(-8.0, -2.4, offsets.y.add(field.b.sub(0.5).mul(4.6)))
     .mul(smoothstep(1.8, 5.2, p.y.sub(offsets.z)).oneMinus());
   const wet = smoothstep(-3.8, 0.0, offsets.y);
-  const pebbles = mix(color('#655e4d'), color('#b4a58a'), gravel).mul(wet.mul(-0.44).add(1));
+  const pebbles = gravel.rgb.mul(vec3(0.91, 0.86, 0.77), wet.mul(-0.38).add(1));
   material.colorNode = mix(mix(coarse, pebbles, strand.mul(winter.mul(-0.86).add(1))), aggregate, shoulder.mul(winter.mul(-0.87).add(1))).mul(grain.a.mul(0.14).add(grain.b.mul(0.12), 0.87));
-  material.roughnessNode = mix(mix(0.94, 0.47, strand.mul(wet)), 0.66, snow);
+  material.roughnessNode = mix(mix(0.94, 0.47, strand.mul(wet).max(shoulder.mul(rain))), 0.66, snow);
 
   const near = smoothstep(60, 390, zoom).oneMinus();
   const crag = outcrop.g.mul(1.12).add(field.g.mul(0.36), grain.g.mul(near).mul(0.08));
   const cliffRelief = blocks.g.mul(19).add(ledges.g.mul(4.8)).mul(exposed, talus.mul(-0.82).add(1));
   const detail = low ? float(0) : crag.mul(exposed).add(grain.b.mul(near, 0.038),
-    sod.g.mul(near, exposed.oneMinus(), 0.032), gravel.mul(shoulder, 0.03));
-  const relief = cliffRelief.add(detail, litterRelief).mul(snow.mul(-0.95).add(1), cozy.mul(-0.32).add(1)).toVar();
+    sod.g.mul(near, exposed.oneMinus(), 0.032));
+  const gravelCover = shoulder.max(strand);
+  const gravelRelief = gravel.a.sub(0.65).mul(0.075, compacted.mul(-0.44).add(1), near);
+  const relief = mix(cliffRelief.add(detail), gravelRelief, gravelCover).add(litterRelief).mul(snow.mul(-0.95).add(1), cozy.mul(-0.32).add(1)).toVar();
   const dx = positionView.dFdx();
   const dy = positionView.dFdy();
   // On nearby cliffs, let the ledge planes catch light along their actual edges.

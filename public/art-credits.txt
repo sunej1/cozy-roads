@@ -33,6 +33,8 @@ https://polyhaven.com/a/jolcham_oak_bark_01
 https://polyhaven.com/a/trident_maple_bark
 https://polyhaven.com/a/rock_face_04
 https://polyhaven.com/a/gravel_road
+Gravel Floor 02 by Dimitrios Savva and Jenelle van Heerden (road shoulders, pullouts and shore gravel).
+https://polyhaven.com/a/gravel_floor_02
 
 Mountain relief
 Mount Shuksan elevation field derived from the public-domain USGS 3D Elevation Program.
