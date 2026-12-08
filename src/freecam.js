@@ -1,8 +1,8 @@
 import { clamp } from './route.js';
 
 export function moveFreecam(view, input, dt, height, waterLevel) {
-  view.heading += (input.lookRight - input.lookLeft) * 1.6 * dt;
-  view.pitch = clamp(view.pitch + (input.lookUp - input.lookDown) * 1.4 * dt, -1.54, 1.54);
+  view.heading += (input.lookLeft - input.lookRight) * 1.6 * dt;
+  view.pitch = clamp(view.pitch + (input.lookDown - input.lookUp) * 1.4 * dt, -1.54, 1.54);
   const forward = input.throttle - input.brake;
   const right = input.right - input.left;
   const up = input.up - input.down;

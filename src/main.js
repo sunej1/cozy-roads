@@ -731,8 +731,8 @@ function bindControls() {
     const mouse = event.pointerType === 'mouse' && touchLookPointer === null;
     if (mode !== 'driving' || (!mouse && event.pointerId !== touchLookPointer)) return;
     const locked = document.pointerLockElement === canvas;
-    const dx = locked ? event.movementX : lookX === null ? 0 : event.clientX - lookX;
-    const dy = locked ? event.movementY : lookX === null ? 0 : event.clientY - lookY;
+    const dx = locked ? -event.movementX : lookX === null ? 0 : lookX - event.clientX;
+    const dy = locked ? -event.movementY : lookX === null ? 0 : lookY - event.clientY;
     if (freecam) {
       const sensitivity = Math.PI / canvas.clientWidth * 1.5;
       freecam.heading += dx * sensitivity;

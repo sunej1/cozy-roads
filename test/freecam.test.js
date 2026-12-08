@@ -14,10 +14,11 @@ test('flight follows the view heading, normalizes diagonals and clears land and 
   moveFreecam(view, input, 1, () => 0, () => 0);
   assert.ok(view.y > start.y);
   assert.ok(Math.abs(Math.hypot(view.x - start.x, view.s - start.s, view.y - start.y) - 144) < 1e-9);
-  Object.assign(input, { throttle: 0, right: 0, up: 0, down: 1, lookUp: 1 });
+  Object.assign(input, { throttle: 0, right: 0, up: 0, down: 1, lookUp: 1, lookRight: 1 });
   moveFreecam(view, input, 2, () => 8, () => 20);
   assert.equal(view.y, 21);
-  assert.ok(view.pitch > 1.5 && view.pitch < Math.PI / 2);
+  assert.equal(view.pitch, -1.54);
+  assert.equal(view.heading, start.heading - 3.2);
   moveFreecam(view, input, 1, () => 25, () => 20);
   assert.equal(view.y, 26);
 });
