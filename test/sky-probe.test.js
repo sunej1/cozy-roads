@@ -2,7 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import { gunzipSync } from 'node:zlib';
-import { Color, PerspectiveCamera, Scene, Texture, Vector3, WebGPUCoordinateSystem } from 'three/webgpu';
+import { BoxGeometry, Color, PerspectiveCamera, Scene, Texture, Vector3, WebGPUCoordinateSystem } from 'three/webgpu';
 import { daylight } from '../src/climate.js';
 import { RELIEF_SIZE } from '../src/highlands.js';
 import { makeSky, skyEnvironment } from '../src/landscape.js';
@@ -42,6 +42,9 @@ test('sky probe captures only the sky from the driver position and refreshes env
 test('rain hides the sun before capturing the sky and preserves the chosen time', () => {
   const texture = new Texture();
   const assets = {
+    treeAtlases: Object.fromEntries(['aspen', 'oak', 'maple', 'fir'].map(species =>
+      [species, { color: texture, surface: texture, bareColor: texture, bareSurface: texture }])),
+    conifer: new BoxGeometry(),
     canopy: texture, turf: texture, bedrock: texture, gravel: texture, pavement: texture, normal: texture, rough: texture,
     oak: texture, maple: texture,
     elevations: new Uint16Array(RELIEF_SIZE ** 2),

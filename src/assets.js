@@ -7,8 +7,6 @@ import meadowFloor from '../assets/meadow-floor.webp';
 import oakBark from '../assets/oak-bark.webp';
 import mapleBark from '../assets/maple-bark.webp';
 import aspenSpray from '../assets/aspen-spray.webp';
-import aspenColor from '../assets/aspen-impostor-color.webp';
-import aspenSurface from '../assets/aspen-impostor-surface.webp';
 import looseLeaf from '../assets/loose-leaf.webp';
 import aspenDuff from '../assets/aspen-duff.webp';
 import firMap from '../assets/fir-canopy.webp';
@@ -37,6 +35,15 @@ export async function loadLandscapeAssets() {
     return map;
   }
 
+  async function treeAtlas(species) {
+    const variants = species === 'fir' ? [species] : [species, species + '-bare'];
+    const [leafOn, bare] = await Promise.all(variants.map(name => Promise.all([
+      load(new URL(`../assets/${name}-impostor-color.webp`, import.meta.url).href, true),
+      load(new URL(`../assets/${name}-impostor-surface.webp`, import.meta.url).href),
+    ])));
+    return [species, { color: leafOn[0], surface: leafOn[1], bareColor: bare?.[0], bareSurface: bare?.[1] }];
+  }
+
   const [
     pavement,
     normal,
@@ -55,7 +62,8 @@ export async function loadLandscapeAssets() {
     leaf,
     oak,
     maple,
-    duff, impostorColor, impostorSurface,
+    duff,
+    treeAtlases,
   ] = await Promise.all([
     load(asphaltColor, true),
     load(asphaltNormal),
@@ -75,7 +83,7 @@ export async function loadLandscapeAssets() {
     load(oakBark, true),
     load(mapleBark, true),
     load(aspenDuff, true),
-    load(aspenColor, true), load(aspenSurface),
+    Promise.all(['aspen', 'oak', 'maple', 'fir'].map(treeAtlas)).then(Object.fromEntries),
   ]);
   const rocks = [];
   scans.scene.traverse((object) => {
@@ -109,7 +117,8 @@ export async function loadLandscapeAssets() {
     leaf,
     oak,
     maple,
-    duff, impostorColor, impostorSurface,
+    duff,
+    treeAtlases,
     conifer: fir.scene.getObjectByName('Canopy').geometry,
     distantConifer: fir.scene.getObjectByName('Silhouette').geometry,
     leafLevels: ['Meadow', 'MeadowMid', 'MeadowFar'].map((name) => blades.scene.getObjectByName(name).geometry),

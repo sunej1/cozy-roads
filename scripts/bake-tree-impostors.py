@@ -1,6 +1,11 @@
-"""Run from the repository root with Python, NumPy, Pillow and the project's Node dependencies."""
+"""Bake one tree atlas from the project root, e.g. python scripts/bake-tree-impostors.py oak-bare.
+
+Requires NumPy, Pillow and the installed Node dependencies. Variants are aspen, oak,
+maple, their -bare winter forms, and fir.
+"""
 import json
 import subprocess
+import sys
 from pathlib import Path
 
 import numpy as np
@@ -8,18 +13,33 @@ from PIL import Image
 
 # Full octahedron, including cameras looking up from the road or down from freecam.
 AA = 3
-layout, mesh = json.loads(subprocess.check_output(['node', '--input-type=module', '-e', """
+species = sys.argv[1] if len(sys.argv) > 1 else 'aspen'
+bare = species.endswith('-bare')
+tree = species.removesuffix('-bare')
+layout, GRID, TILE, mesh = json.loads(subprocess.check_output(['node', '--input-type=module', '-e', """
+import { readFile } from 'node:fs/promises';
+import { GLTFLoader } from 'three/addons/loaders/GLTFLoader.js';
 import { deciduousTree } from './src/forest.js';
-import { aspenAtlas } from './src/aspen-impostor.js';
-const g = deciduousTree('aspen');
-console.log(JSON.stringify([aspenAtlas, ['position','normal','uv'].map(a => [...g.attributes[a].array]).concat([[...g.index.array]])]));
-"""]))
-GRID, TILE, SPAN = layout['grid'], layout['tile'], layout['span']
-CENTER = np.array(layout['center'])
+import { treeLayouts, GRID, TILE } from './src/tree-impostor.js';
+const species = process.argv[1];
+if (!Object.hasOwn(treeLayouts, species)) throw Error('Unknown species ' + species);
+let g;
+if (species === 'fir') {
+  const data = await readFile('assets/fir-canopy.glb');
+  const model = await new GLTFLoader().parseAsync(data.buffer.slice(data.byteOffset, data.byteOffset + data.byteLength), '');
+  g = model.scene.getObjectByName('Canopy').geometry;
+} else g = deciduousTree(species);
+console.log(JSON.stringify([treeLayouts[species], GRID, TILE, ['position','normal','uv'].map(a => [...g.attributes[a].array]).concat([[...g.index.array]])]));
+""", tree]))
+SPAN, CENTER = layout['span'], np.array(layout['center'])
 pos, normals, uv, tris = [np.array(a).reshape(-1, n) for a, n in zip(mesh, (3,3,2,3))]
+assert np.linalg.norm(pos-CENTER, axis=1).max() < SPAN/2
+if bare:
+    assert tree != 'fir'
+    tris = tris[uv[tris[:,0],0] > .73]
 assets = Path('assets')
-spray = np.array(Image.open(assets/'aspen-spray.webp').convert('RGBA')) / 255
-bark = np.array(Image.open(assets/'maple-bark.webp').convert('RGB')) / 255
+spray = np.array(Image.open(assets/('fir-canopy.webp' if tree == 'fir' else 'aspen-spray.webp')).convert('RGBA')) / 255
+bark = np.array(Image.open(assets/('oak-bark.webp' if tree == 'oak' else 'maple-bark.webp')).convert('RGB')) / 255
 
 
 def unit(v):
@@ -64,14 +84,14 @@ def bake(ix, iy):
         d = weights @ projected[tri,2]
         u,t = (weights @ uv[tri]).transpose(2,0,1)
         texel = sample(spray,u,t)
-        mask = (weights.min(axis=-1)>=0) & (d>depth[region]) & (texel[:,:,3]>=0.36)
+        mask = (weights.min(axis=-1)>=0) & (d>depth[region]) & (texel[:,:,3]>=(0.23 if tree == 'fir' else 0.36))
         if not mask.any():
             continue
         rgb = texel[:,:,:3]
-        foliage = uv[tri[0],0] < 0.73
+        foliage = tree == 'fir' or uv[tri[0],0] < 0.73
         if not foliage:
             detail = sample(bark,(u-.77)*5,t*.86)**2.2
-            rgb = rgb * (0.83 + 0.45*(detail @ [.213,.715,.072]))[:,:,None]**(1/2.2)
+            rgb = detail**(1/2.2) if tree != 'aspen' else rgb * (0.83 + 0.45*(detail @ [.213,.715,.072]))[:,:,None]**(1/2.2)
         color[region][mask] = rgb[mask]**2.2
         normal[region][mask] = (weights @ normals[tri])[mask]
         leaves[region][mask] = foliage
@@ -106,4 +126,4 @@ if __name__ == '__main__':
             for atlas,tile in zip(atlases,bake(x,y)):
                 atlas[y*TILE:(y+1)*TILE,x*TILE:(x+1)*TILE] = np.rint(tile.clip(0,1)*255)
     for atlas,name in zip(atlases,['color','surface']):
-        Image.fromarray(atlas[::-1]).save(assets/f'aspen-impostor-{name}.webp',lossless=True,exact=True)
+        Image.fromarray(atlas[::-1]).save(assets/f'{species}-impostor-{name}.webp',lossless=True,exact=True)

@@ -1,4 +1,5 @@
 import * as THREE from 'three/webgpu';
+import { selectTreeLOD } from './tree-impostor.js';
 import { coniferMaterial } from './forest.js';
 import { noise, randomFor, smooth } from './route.js';
 
@@ -11,11 +12,13 @@ export function timberline(row, grove) {
 }
 
 export class Treeline {
-  constructor(scene, world, surface, silhouette) {
+  constructor(scene, world, surface, silhouette, canopy, proxy) {
     this.scene = scene;
     this.world = world;
     this.surface = surface;
     this.silhouette = silhouette;
+    this.canopy = canopy;
+    this.proxy = proxy;
     this.cells = new Map();
   }
 
@@ -23,7 +26,7 @@ export class Treeline {
     const grid = 25,
       world = this.world;
     const rng = randomFor(world.seed ^ Math.imul(cx, 776531) ^ Math.imul(cs, 379387));
-    const mesh = new THREE.InstancedMesh(this.silhouette, coniferMaterial, grid * grid);
+    const mesh = new THREE.InstancedMesh(this.canopy, coniferMaterial, grid * grid);
     let count = 0;
     for (let j = 0; j < grid; j++)
       for (let i = 0; i < grid; i++) {
@@ -58,7 +61,7 @@ export class Treeline {
     return mesh;
   }
 
-  update(car, low, eager = false) {
+  update(car, low, eager, camera, focal) {
     const cx = Math.floor(car.x / SIZE),
       cs = Math.floor(car.s / SIZE);
     const radius = low ? 4 : 8;
@@ -98,6 +101,10 @@ export class Treeline {
         previous.mesh.dispose();
       }
       this.cells.set(key, { close, mesh });
+    }
+    for (const { mesh } of this.cells.values()) {
+      selectTreeLOD(mesh, camera, focal, this.proxy, this.silhouette, true,
+        low ? this.silhouette : this.canopy);
     }
   }
 }

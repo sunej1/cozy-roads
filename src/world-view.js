@@ -11,7 +11,7 @@ import { daylight, seasons } from './climate.js';
 import { updateOutcrops, outcropHeight } from './outcrops.js';
 import { Horizon, horizonRange } from './horizon.js';
 import { wayside } from './wayside.js';
-import { makeAspenImpostor, useAspenImpostor } from './aspen-impostor.js';
+import { makeTreeImpostor, selectTreeLOD } from './tree-impostor.js';
 import { Treeline, timberline } from './treeline.js';
 import { Meadow, MEADOW_DETAIL_LAYER } from './meadow.js';
 import * as THREE from 'three/webgpu';
@@ -465,7 +465,6 @@ export class WorldView {
     this.distantConifer = assets.distantConifer;
     grassMaterial.map = assets.clumps;
     aspenMaterial.map = assets.spray;
-    this.treeline = new Treeline(scene, world, (s,x) => this.surfaceHeight(s,x), this.distantConifer);
     this.tracks = new GrassTracks(world);
     this.canopy = canopyShade();
     applyMeadowWind(this.tracks, this.canopy);
@@ -478,7 +477,12 @@ export class WorldView {
     this.woodsCenter = uniform(0);
     this.autumn = uniform(0);
     this.meadowColor = uniform(new THREE.Color(0xffffff));
-    this.aspenImpostor = makeAspenImpostor(crowns.aspen, assets.impostorColor, assets.impostorSurface, aspenMaterial.color, this.autumn);
+    this.treeImpostors = {};
+    for (const [species, geometry] of Object.entries({ ...crowns, fir: this.conifer })) {
+      const material = species === 'fir' ? coniferMaterial : aspenMaterial;
+      this.treeImpostors[species] = makeTreeImpostor(species, geometry, assets.treeAtlases[species], material, this.autumn, this.winter);
+    }
+    this.treeline = new Treeline(scene, world, (s,x) => this.surfaceHeight(s,x), this.distantConifer, this.conifer, this.treeImpostors.fir);
     this.sunDirection = uniform(SUN.clone());
     this.skyTint = uniform(new THREE.Color(0xffffff));
     this.airTint = uniform(new THREE.Color(0xffffff));
@@ -591,7 +595,7 @@ export class WorldView {
     this.haze = uniform(1);
     this.far = atmosphere(scene, this.mountainLight.visibilityAt, this.skyProbe.sample, this.haze);
     const backlight = dot(positionWorld.sub(cameraPosition).normalize(), this.sunDirection).max(0).pow(3);
-    for (const material of [grassMaterial, bladeMaterial, flowerMaterial, aspenMaterial, this.aspenImpostor.material]) {
+    for (const material of [grassMaterial, bladeMaterial, flowerMaterial, aspenMaterial, ...broadleafSpecies.map(species => this.treeImpostors[species].material)]) {
       material.emissiveNode = diffuseColor.rgb.mul(backlight.mul(sunlight, 0.53).add(0.19).mul(this.airTint));
     }
     this.water = makeWater(sunlight, assets.gravel, this.skyProbe.sample, this.sunDirection, this.airTint);
@@ -778,7 +782,7 @@ export class WorldView {
     if (this.season === 'autumn') this.seasonalGround.updateAspens(car, this.chunks, this.terrainRevision);
     this.mountainLight.update(car, eager);
     this.horizon.update(car, low, this.terrainRevision, eager);
-    this.treeline.update(car, low, eager);
+    this.treeline.update(car, low, eager, this.camera, this.horizon.focal);
     if (!this.winter.value) this.meadow.update(car, low, eager);
     else if (eager) this.snow.update(car.x, -car.s);
     const currentBand = terrainBand(lateral);
@@ -791,14 +795,14 @@ export class WorldView {
         mesh.castShadow = near;
       }
       trees.visible = treeCount > 0 && rowDistance <= (low ? 6 : 8);
-      trees.geometry = near && !low ? this.conifer : this.distantConifer;
+      trees.count = treeCount;
+      selectTreeLOD(trees, this.camera, this.horizon.focal, this.treeImpostors.fir,
+        near && !low ? this.conifer : this.distantConifer, trees.visible && !near);
       trees.castShadow = near;
       for (const batch of broadleaves) {
         batch.visible = batch.count > 0 && rowDistance <= (low ? 3 : 6);
-        const proxy = batch.name === 'aspen' && batch.visible && !near && !this.winter.value
-          && useAspenImpostor(batch, this.camera, this.horizon.focal, batch.material === this.aspenImpostor.material);
-        batch.geometry = proxy ? this.aspenImpostor.geometry : near && !low ? crowns[batch.name] : distantCrowns[batch.name];
-        batch.material = proxy ? this.aspenImpostor.material : aspenMaterial;
+        selectTreeLOD(batch, this.camera, this.horizon.focal, this.treeImpostors[batch.name],
+          near && !low ? crowns[batch.name] : distantCrowns[batch.name], batch.visible && !near);
         batch.castShadow = near;
       }
       const useScans = near && !low && scanned.length > 0;
@@ -838,7 +842,10 @@ export class WorldView {
     this.lowSun.color.copy(this.sun.color);
     this.sun.intensity = this.lowSun.intensity = light.power * (this.cozy.value ? 0.84 : 1);
     if (this.winter.value && !plants.winter) this.snow.clear();
-    if (this.season !== season) this.seasonalGround.clear();
+    if (this.season !== season) {
+      this.seasonalGround.clear();
+      for (const species of broadleafSpecies) this.treeImpostors[species].setBare(plants.winter);
+    }
     this.season = season;
     this.autumn.value = Number(season === 'autumn');
     this.winter.value = plants.winter;
