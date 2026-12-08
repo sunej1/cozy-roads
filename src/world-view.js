@@ -11,6 +11,7 @@ import { daylight, seasons } from './climate.js';
 import { updateOutcrops, outcropHeight } from './outcrops.js';
 import { Horizon, horizonRange } from './horizon.js';
 import { wayside } from './wayside.js';
+import { makeAspenImpostor, useAspenImpostor } from './aspen-impostor.js';
 import { Treeline, timberline } from './treeline.js';
 import { Meadow, MEADOW_DETAIL_LAYER } from './meadow.js';
 import * as THREE from 'three/webgpu';
@@ -435,6 +436,7 @@ function railing(world, tile, id, start, end) {
 export class WorldView {
   constructor(scene, assets, world, camera, renderer) {
     this.renderer = renderer;
+    this.camera = camera;
     this.scene = scene;
     this.world = world;
     this.low = false;
@@ -476,6 +478,7 @@ export class WorldView {
     this.woodsCenter = uniform(0);
     this.autumn = uniform(0);
     this.meadowColor = uniform(new THREE.Color(0xffffff));
+    this.aspenImpostor = makeAspenImpostor(crowns.aspen, assets.impostorColor, assets.impostorSurface, aspenMaterial.color, this.autumn);
     this.sunDirection = uniform(SUN.clone());
     this.skyTint = uniform(new THREE.Color(0xffffff));
     this.airTint = uniform(new THREE.Color(0xffffff));
@@ -588,7 +591,7 @@ export class WorldView {
     this.haze = uniform(1);
     this.far = atmosphere(scene, this.mountainLight.visibilityAt, this.skyProbe.sample, this.haze);
     const backlight = dot(positionWorld.sub(cameraPosition).normalize(), this.sunDirection).max(0).pow(3);
-    for (const material of [grassMaterial, bladeMaterial, flowerMaterial, aspenMaterial]) {
+    for (const material of [grassMaterial, bladeMaterial, flowerMaterial, aspenMaterial, this.aspenImpostor.material]) {
       material.emissiveNode = diffuseColor.rgb.mul(backlight.mul(sunlight, 0.53).add(0.19).mul(this.airTint));
     }
     this.water = makeWater(sunlight, assets.gravel, this.skyProbe.sample, this.sunDirection, this.airTint);
@@ -792,7 +795,10 @@ export class WorldView {
       trees.castShadow = near;
       for (const batch of broadleaves) {
         batch.visible = batch.count > 0 && rowDistance <= (low ? 3 : 6);
-        batch.geometry = near && !low ? crowns[batch.name] : distantCrowns[batch.name];
+        const proxy = batch.name === 'aspen' && batch.visible && !near && !this.winter.value
+          && useAspenImpostor(batch, this.camera, this.horizon.focal, batch.material === this.aspenImpostor.material);
+        batch.geometry = proxy ? this.aspenImpostor.geometry : near && !low ? crowns[batch.name] : distantCrowns[batch.name];
+        batch.material = proxy ? this.aspenImpostor.material : aspenMaterial;
         batch.castShadow = near;
       }
       const useScans = near && !low && scanned.length > 0;
