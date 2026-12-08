@@ -9,6 +9,7 @@ const patch = grassTuft();
 const rosette = meadowFlowers();
 const tuft = new THREE.Object3D();
 const tint = new THREE.Color();
+const petals = ['#ffaf22', '#fc3e76', '#9479ff', '#fdecab'].map(color => new THREE.Color(color));
 
 // A cell owns its samples in world space, so turning around reproduces each blade.
 export class Meadow {
@@ -50,18 +51,25 @@ export class Meadow {
       if (random() < 0.035 + 0.16 * (1 - cover) + 0.99 * smooth(0.10, 0.43, bare) + woods * 0.75) continue;
       tuft.position.set(x, y - 0.018, -s);
       tuft.rotation.y = random() * Math.PI * 2;
-      const size = 0.90 + random() * 0.20;
+      const jitter = random();
       const cut = 0.32 + 0.68 * smooth(0.6, 3.8, verge);
-      const height = (0.89 + 0.24 * cover) * size * cut;
-      const width = Math.min(size * (low ? 1.95 : 1.45), verge * 0.70);
+      // The tallest local blade is 0.64 m. Neighbouring tufts share a growth height.
+      const height = (1 + 0.94 * smooth(0.28, 0.72, cover)) * (0.97 + 0.06 * jitter) * cut;
+      const width = Math.min((0.90 + 0.20 * jitter) * (low ? 1.95 : 1.45), verge * 0.70);
       tuft.scale.set(width, height, width);
       tuft.updateMatrix();
       // Fit the root plane to the hillside while stems grow vertically.
       const m = tuft.matrix.elements;
       m[1] = (dx * m[0] - ds * m[2]) / 0.8;
       m[9] = (dx * m[8] - ds * m[10]) / 0.8;
-      if (verge > 1.7 && y < 175 && i % 2 === 1 && noise(x / 10 + 51, s / 12 - 23) > 0.70)
-        blooms.push(tuft.matrix.clone());
+      if (verge > 1.7 && y < 175 && i % 3 === 1) {
+        const patchValue = noise(x / 9 + 51, s / 11 - 23);
+        if (patchValue < 0.32 || patchValue > 0.68) {
+          const warm = noise(x / 19 - 17, s / 22 + 31) > 0.5;
+          const color = patchValue < 0.32 ? (warm ? petals[0] : petals[2]) : (warm ? petals[1] : petals[3]);
+          blooms.push({matrix: tuft.matrix.clone(), color});
+        }
+      }
       mesh.setMatrixAt(count, tuft.matrix);
       mesh.setColorAt(count++, tint.setScalar(0.95 + random() * 0.10));
     }
@@ -72,7 +80,10 @@ export class Meadow {
     let flowers;
     if (blooms.length) {
       flowers = new THREE.InstancedMesh(rosette, flowerMaterial, blooms.length);
-      for (const [i, matrix] of blooms.entries()) flowers.setMatrixAt(i, matrix);
+      for (const [i, bloom] of blooms.entries()) {
+        flowers.setMatrixAt(i, bloom.matrix);
+        flowers.setColorAt(i, bloom.color);
+      }
       flowers.computeBoundingSphere();
       flowers.receiveShadow = true;
       flowers.visible = this.showFlowers;

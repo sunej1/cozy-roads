@@ -404,8 +404,8 @@ test('meadow and fir detail levels progressively simplify the same vegetation', 
   }
 });
 
-test('meadow grass stands about two feet tall and clears sloping pavement and turnouts', async () => {
-  const { Matrix4, Scene, Vector3 } = await import('three/webgpu');
+test('meadow grass varies from two to four feet and clears sloping pavement and turnouts', async () => {
+  const { Color, Matrix4, Scene, Vector3 } = await import('three/webgpu');
   const { GLTFLoader } = await import('three/addons/loaders/GLTFLoader.js');
   const { Meadow } = await import('../src/meadow.js');
   const bytes = readFileSync(new URL('../assets/meadow-leaves.glb', import.meta.url));
@@ -419,12 +419,18 @@ test('meadow grass stands about two feet tall and clears sloping pavement and tu
   const clearance = (x, s, side) => (x - centerX(s)) * side - ROAD_EDGE - Math.max(0, turnoutWidth(s) * side);
 
   for (const low of [false, true]) {
-    const heights = [], bladeHeights = [];
+    const heights = [], bladeHeights = [], cellHeights = [], flowerColors = new Set();
     blades.computeBoundingBox();
     let verges = 0;
-    for (let cx = -2; cx <= 2; cx++) {
+    for (let cx = -6; cx <= 6; cx++) {
       const cell = meadow.plant(cx, 0, low);
-      const { mesh } = cell;
+      const { mesh, flowers } = cell;
+      const first = heights.length;
+      for (let i = 0; i < (flowers?.count ?? 0); i++) {
+        const petal = new Color();
+        flowers.getColorAt(i, petal);
+        flowerColors.add(petal.getHex());
+      }
       mesh.geometry.computeBoundingBox();
       for (let i = 0; i < mesh.count; i++) {
         mesh.getMatrixAt(i, matrix);
@@ -448,14 +454,18 @@ test('meadow grass stands about two feet tall and clears sloping pavement and tu
           }
         }
       }
+      const local = heights.slice(first).sort((a, b) => a - b);
+      if (local.length) cellHeights.push(local[Math.floor(local.length / 2)]);
       meadow.remove(cell);
     }
+    assert.ok(flowerColors.size >= 3);
+    assert.ok(Math.max(...cellHeights) - Math.min(...cellHeights) > 0.42, 'distinct short and tall areas');
     assert.ok(verges > 0);
     for (const layer of [heights, bladeHeights]) {
       layer.sort((a, b) => a - b);
       const percentile = q => layer[Math.floor(q * layer.length)];
-      assert.ok(Math.abs(percentile(0.5) - 0.61) < 0.05);
-      assert.ok(percentile(0.9) - percentile(0.1) > 0.06);
+      assert.ok(Math.abs(percentile(0.1) - 0.61) < 0.06);
+      assert.ok(Math.abs(percentile(0.9) - 1.22) < 0.08);
     }
   }
 });

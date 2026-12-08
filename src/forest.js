@@ -1,5 +1,5 @@
 import * as THREE from 'three/webgpu';
-import { cameraPosition, dot, float, Fn, If, interleavedGradientNoise, modelWorldMatrix, normalLocal, normalViewGeometry, positionGeometry, positionLocal, positionWorld, referenceAttribute, screenCoordinate, smoothstep, time, uniform, vec2, vec3 } from 'three/tsl';
+import { cameraPosition, dot, float, Fn, If, instanceColor, interleavedGradientNoise, materialColor, modelWorldMatrix, normalLocal, normalViewGeometry, positionGeometry, positionLocal, positionWorld, referenceAttribute, screenCoordinate, smoothstep, time, uniform, uv, varyingProperty, vec2, vec3, vec4 } from 'three/tsl';
 import { mergeGeometries } from 'three/addons/utils/BufferGeometryUtils.js';
 import { randomFor } from './route.js';
 
@@ -25,6 +25,8 @@ export const flowerMaterial = new THREE.MeshStandardNodeMaterial({
   roughness: 0.93, alphaTest: 0.34, side: THREE.DoubleSide, vertexColors: true,
 });
 flowerMaterial.normalNode = aspenMaterial.normalNode = normalViewGeometry;
+// Only the petals (left atlas tile) inherit the patch tint. Keep leaves and stems green.
+flowerMaterial.colorNode = vec4(materialColor.rgb.mul(uv().x.lessThan(0.5).select(vec3(1), instanceColor.reciprocal())), materialColor.a);
 
 export const driverEye = uniform(new THREE.Vector3());
 export const woodsWind = uniform(new THREE.Vector4());
@@ -55,12 +57,12 @@ const plantUp = plantMatrix.element(1).xyz;
 const windDirection = vec2(0.84, -0.54);
 const windLean = vec3(windDirection.x, -0.12, windDirection.y);
 
-function windBend(height, amplitude, lag = 0) {
+function windBend(height, amplitude, lag = 0, frequency = 1) {
   const point = modelWorldMatrix.mul(plantRoot).xz.toVar();
   const across = dot(point, vec2(0.54, 0.84)).toVar();
   const clock = time.sub(lag);
   // Crest lines travel at roughly 8 m/s and bow across the meadow.
-  const phase = dot(point, windDirection).mul(0.11).sub(clock.mul(0.88))
+  const phase = dot(point, windDirection).mul(0.11 * frequency).sub(clock.mul(0.88 * frequency))
     .add(across.mul(0.08).sin().mul(0.58));
   const front = smoothstep(0.26, 0.94, phase.cos());
   const strength = across.mul(0.11).add(clock.mul(0.29)).sin().mul(0.18).add(0.78);
@@ -87,6 +89,8 @@ understoryMaterial.positionNode = Fn(() => positionLocal.add(windBend(0.78, 0.12
 export const meadowCenter = uniform(new THREE.Vector2());
 export const meadowRange = uniform(new THREE.Vector2(24, 56));
 export const bladeRange = uniform(new THREE.Vector2(15, 31));
+const meadowGlint = varyingProperty('float', 'vMeadowGlint');
+grassMaterial.colorNode = bladeMaterial.colorNode = vec4(materialColor.rgb.mul(meadowGlint), materialColor.a);
 export function applyMeadowWind(tracks, canopy) {
   const root = plantRoot.xyz;
   const light = smoothstep(0.14, 0.83, canopy.coverAt(root.xz)).mul(-0.92).add(1);
@@ -97,7 +101,8 @@ export function applyMeadowWind(tracks, canopy) {
       const tip = positionGeometry.y.max(0).mul(pressure).toVar();
       const pressed = positionLocal.sub(root).sub(plantUp.mul(tip.mul(0.86)))
         .add(vec3(tip.mul(0.22), 0, tip.mul(0.24)));
-      const sway = windBend(0.61, scale.mul(pressure.mul(-0.78).add(1), 0.075));
+      const sway = windBend(0.61, scale.mul(pressure.mul(-0.78).add(1), 0.26), 0, 2.8).toVar();
+      if (material !== flowerMaterial) meadowGlint.assign(sway.x.mul(0.94).add(1));
       return root.add(pressed.mul(scale), sway);
     })();
   }
@@ -245,9 +250,9 @@ export function meadowFlowers() {
   const positions = [], normals = [], uvs = [], colors = [], indices = [];
   function leaf(x, y, z, radius, corner, warm) {
     const first = positions.length / 3;
-    const tint = warm ? [1.10, 0.96, 0.75] : [0.82, 1.11, 0.73];
+    const tint = warm ? [1.15, 1.65, 2.40] : [0.82, 1.11, 0.73];
     for (const [u, v] of [[0, 0], [1, 0], [1, 1], [0, 1], [0.5, 0.5]]) {
-      positions.push(x + (u - 0.5) * radius, y + (u - v) * radius * 0.18 + (u === 0.5 ? -0.009 : 0),
+      positions.push(x + (u - 0.5) * radius, y + (u - v) * radius * (warm ? 0.48 : 0.18) + (u === 0.5 ? -0.009 : 0),
         z + (0.5 - v) * radius);
       normals.push((u - 0.5) * 0.3, 0.97, (0.5 - v) * 0.3);
       colors.push(...tint);
@@ -255,14 +260,14 @@ export function meadowFlowers() {
     }
     for (let i = 0; i < 4; i++) indices.push(first + i, first + (i + 1) % 4, first + 4);
   }
-  for (const [x, z, h] of [[0, 0, 0.64], [0.14, -0.11, 0.71], [-0.18, 0.16, 0.55]]) {
+  for (const [x, z, h] of [[0, 0, 0.73], [0.14, -0.11, 0.80], [-0.18, 0.16, 0.67]]) {
     const first = positions.length / 3;
     for (const [dx, y] of [[-0.002, 0], [0.002, 0], [-0.002, h], [0.002, h]]) {
       positions.push(x + dx + 0.08 * y, y, z - y * 0.13);
       normals.push(0, 0.9, 0.36); colors.push(0.47, 0.68, 0.31); uvs.push(0.75, 0.50);
     }
     indices.push(first, first + 1, first + 2, first + 2, first + 1, first + 3);
-    leaf(x + h * 0.08, h, z - h * 0.13, 0.085, 0, true);
+    leaf(x + h * 0.08, h, z - h * 0.13, 0.15, 0, true);
     leaf(x - 0.012, h * 0.44, z + 0.015, 0.155, 0.5, false);
   }
   const g = new THREE.BufferGeometry();
