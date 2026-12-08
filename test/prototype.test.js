@@ -365,7 +365,7 @@ test('meadow and fir detail levels progressively simplify the same vegetation', 
   }
 });
 
-test('wild grass varies in height and leaves a clear edge on sloping pavement and turnouts', async () => {
+test('meadow grass stands about two feet tall and clears sloping pavement and turnouts', async () => {
   const { Matrix4, Scene, Vector3 } = await import('three/webgpu');
   const { GLTFLoader } = await import('three/addons/loaders/GLTFLoader.js');
   const { Meadow } = await import('../src/meadow.js');
@@ -380,7 +380,8 @@ test('wild grass varies in height and leaves a clear edge on sloping pavement an
   const clearance = (x, s, side) => (x - centerX(s)) * side - ROAD_EDGE - Math.max(0, turnoutWidth(s) * side);
 
   for (const low of [false, true]) {
-    const heights = [];
+    const heights = [], bladeHeights = [];
+    blades.computeBoundingBox();
     let verges = 0;
     for (let cx = -2; cx <= 2; cx++) {
       const cell = meadow.plant(cx, 0, low);
@@ -392,7 +393,12 @@ test('wild grass varies in height and leaves a clear edge on sloping pavement an
         const side = Math.sign(x - centerX(s));
         const verge = clearance(x, s, side);
         const heightScale = scale.setFromMatrixScale(matrix).y;
-        if (verge >= 3) heights.push(heightScale * mesh.geometry.boundingBox.max.y);
+        if (verge >= 4) {
+          assert.ok(Math.hypot(matrix.elements[4], matrix.elements[6]) < 0.01, 'upright stems');
+          const burial = 40 + 0.25 * (s + x) - matrix.elements[13];
+          heights.push(heightScale * mesh.geometry.boundingBox.max.y - burial);
+          bladeHeights.push(heightScale * blades.boundingBox.max.y - burial);
+        }
         if (verge >= 5) continue;
         verges++;
         for (const { attributes: { position } } of [mesh.geometry, blades]) {
@@ -405,11 +411,13 @@ test('wild grass varies in height and leaves a clear edge on sloping pavement an
       }
       meadow.remove(cell);
     }
-    heights.sort((a, b) => a - b);
-    const percentile = q => heights[Math.floor(q * heights.length)];
     assert.ok(verges > 0);
-    assert.ok(percentile(0.5) > 0.34);
-    assert.ok(percentile(0.9) - percentile(0.1) > 0.20);
+    for (const layer of [heights, bladeHeights]) {
+      layer.sort((a, b) => a - b);
+      const percentile = q => layer[Math.floor(q * layer.length)];
+      assert.ok(Math.abs(percentile(0.5) - 0.61) < 0.05);
+      assert.ok(percentile(0.9) - percentile(0.1) > 0.06);
+    }
   }
 });
 

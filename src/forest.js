@@ -90,7 +90,7 @@ export function applyMeadowWind(tracks, canopy) {
       const tip = positionGeometry.y.max(0).mul(pressure).toVar();
       const pressed = positionLocal.sub(root).sub(plantUp.mul(tip.mul(0.86)))
         .add(vec3(tip.mul(0.22), 0, tip.mul(0.24)));
-      const sway = windBend(0.5, scale.mul(pressure.mul(-0.78).add(1), 0.20));
+      const sway = windBend(0.61, scale.mul(pressure.mul(-0.78).add(1), 0.075));
       return root.add(pressed.mul(scale), sway);
     })();
   }
@@ -144,13 +144,13 @@ export function grassTuft() {
   for (let strip = 0; strip < 4; strip++) {
     const angle = strip * 2.40;
     const dx = Math.cos(angle), dz = Math.sin(angle);
-    const width = [0.84, 0.96, 0.83, 0.88][strip], height = [0.25, 0.26, 0.20, 0.24][strip];
+    const width = [0.84, 0.96, 0.83, 0.88][strip], height = [0.62, 0.66, 0.56, 0.61][strip];
     const first = positions.length / 3;
     for (let col = 0; col < 3; col++) {
       const across = (col - 1) * width / 2;
       const bow = col === 1 ? 0.08 : -0.03;
       for (let row = 0; row < 2; row++) {
-        const drift = bow + (strip - 1.5) * 0.15 + row * 0.06;
+        const drift = bow + (strip - 1.5) * 0.15 + row * 0.025;
         positions.push(across * dx - drift * dz, row * height - 0.035, across * dz + drift * dx);
         normals.push(dx * (col - 1) * 0.23 - dz * 0.35, 0.92, dz * (col - 1) * 0.23 + dx * 0.35);
         const shade = row ? 1.16 : 0.88;
@@ -186,7 +186,7 @@ export function meadowFlowers() {
     }
     for (let i = 0; i < 4; i++) indices.push(first + i, first + (i + 1) % 4, first + 4);
   }
-  for (const [x, z, h] of [[0, 0, 0.36], [0.14, -0.11, 0.43], [-0.18, 0.16, 0.29]]) {
+  for (const [x, z, h] of [[0, 0, 0.64], [0.14, -0.11, 0.71], [-0.18, 0.16, 0.55]]) {
     const first = positions.length / 3;
     for (const [dx, y] of [[-0.002, 0], [0.002, 0], [-0.002, h], [0.002, h]]) {
       positions.push(x + dx + 0.08 * y, y, z - y * 0.13);

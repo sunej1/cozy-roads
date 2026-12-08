@@ -362,14 +362,14 @@ export function makeTerrainMaterial(reliefMap, turf, bedrock, tracks, cozy, cano
   const zoom = p.sub(cameraPosition).length();
   const macro = texture(mineralNoise, vec2(p.x.add(p.z.mul(0.34)), p.z.sub(p.x.mul(0.26))).mul(0.00074)).toVar();
   const meadowTint = mix(
-    mix(color('#64763b'), color('#788758'), cozy),
-    mix(color('#abb361'), color('#bab67e'), cozy),
+    mix(color('#79934e'), color('#829856'), cozy),
+    mix(color('#93a960'), color('#9cab6c'), cozy),
     field.r.mul(0.52).add(field.g.mul(0.36), field.b.mul(0.12)),
   );
   const sod = texture(turf, p.xz.mul(0.42).add(field.rg.mul(0.18))).rgb.toVar();
   // Pressed grass exposes the darker ground between stems at the tire contacts.
   const laid = tracks.pressure(p.xz);
-  const meadow = meadowTint.mul(meadowColor,sod.mul(3.3).add(0.30), laid.mul(-0.28).add(1));
+  const meadow = meadowTint.mul(meadowColor, sod.g.mul(0.68).add(0.85), laid.mul(-0.28).add(1));
   const residual = surveyDetail(reliefMap);
   const aspect = dot(nWorld, vec3(0.74, 0, -0.42));
   const outcrop = triplanar(p.mul(0.057), weights, bedrock);
@@ -409,7 +409,7 @@ export function makeTerrainMaterial(reliefMap, turf, bedrock, tracks, cozy, cano
   const forest = smoothstep(0.28, 0.66, macro.g.mul(0.68).add(field.r.mul(0.32))).mul(
     smoothstep(180, 440, high).oneMinus(),
     smoothstep(0.53, 0.8, nWorld.y),
-    smoothstep(90, 540, zoom),
+    smoothstep(1400, 3000, zoom).mul(0.65),
   );
   const canopy = mix(color('#273e38'), color('#566449'), field.b.mul(0.6).add(grain.g.mul(0.4)));
   const drifts = mix(color('#a6bdcf'), color('#fffdf2'), field.g.mul(0.24).add(0.71));

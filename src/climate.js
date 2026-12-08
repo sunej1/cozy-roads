@@ -1,7 +1,7 @@
 export const seasons = {
-  spring: { meadow: '#b6df9c', foliage: '#b6f699', grass: '#c9e7ae', winter: 0 },
-  summer: { meadow: '#b6c995', foliage: '#83bc75', grass: '#b4d08b', winter: 0 },
-  autumn: { meadow: '#ffffff', foliage: '#ffffff', grass: '#ffffff', winter: 0 },
+  spring: { meadow: '#edffe8', foliage: '#b6f699', grass: '#edffe8', winter: 0 },
+  summer: { meadow: '#faf8e0', foliage: '#83bc75', grass: '#faf8e0', winter: 0 },
+  autumn: { meadow: '#f7dbb1', foliage: '#ffffff', grass: '#f7dbb1', winter: 0 },
   winter: { meadow: '#c9d4dd', foliage: '#adc2c4', grass: '#adb5a8', winter: 1 },
 };
 

@@ -8,8 +8,6 @@ const patch = grassTuft();
 const rosette = meadowFlowers();
 const tuft = new THREE.Object3D();
 const tint = new THREE.Color();
-const spring = new THREE.Color('#ddedc7');
-const dry = new THREE.Color('#ffe1aa');
 
 // A cell owns its samples in world space, so turning around reproduces each blade.
 export class Meadow {
@@ -48,32 +46,21 @@ export class Meadow {
       const bare = 1 - 1 / Math.hypot(1, grade) + 0.23 * smooth(145, 510, y) + (0.5 - cover) * 0.34;
       if (random() < 0.035 + 0.16 * (1 - cover) + 0.99 * smooth(0.10, 0.43, bare)) continue;
       tuft.position.set(x, y - 0.018, -s);
-      tuft.rotation.set(Math.atan2(ds, 0.8), random() * Math.PI * 2, Math.atan2(dx, 0.8), 'ZXY');
-      const pasture = smooth(0.30, 0.73, noise(x / 36 + 51, s / 42 - 23));
-      const size = 0.80 + random() * 0.44;
+      tuft.rotation.y = random() * Math.PI * 2;
+      const size = 0.90 + random() * 0.20;
       const cut = 0.32 + 0.68 * smooth(0.6, 3.8, verge);
-      const height = (0.55 + 0.48 * cover + 0.48 * pasture) * size * cut;
-      const spread = Math.min(size * (low ? 2.22 : 1.78), verge * 1.13);
-      if (verge > 1.7 && y < 175 && i % 5 === 1 && pasture > 0.68 && cover > 0.49) {
-        tuft.scale.set(spread, height, spread);
-        tuft.updateMatrix();
-        blooms.push(tuft.matrix.clone());
-      }
-
-      // Let taller stands form in patches while leaving room for the verge to sway.
-      const wild = smooth(0.25, 0.76, noise(x / 7.1 + 8, s / 9.4));
-      const growth = 1 + (0.60 + 1.10 * wild) * smooth(0.65, 2.9, verge);
-      const width = Math.min(spread, verge * 0.70);
-      tuft.scale.set(width, height * growth, width);
+      const height = (0.89 + 0.24 * cover) * size * cut;
+      const width = Math.min(size * (low ? 1.95 : 1.45), verge * 0.70);
+      tuft.scale.set(width, height, width);
       tuft.updateMatrix();
+      // Fit the root plane to the hillside while stems grow vertically.
+      const m = tuft.matrix.elements;
+      m[1] = (dx * m[0] - ds * m[2]) / 0.8;
+      m[9] = (dx * m[8] - ds * m[10]) / 0.8;
+      if (verge > 1.7 && y < 175 && i % 2 === 1 && noise(x / 10 + 51, s / 12 - 23) > 0.70)
+        blooms.push(tuft.matrix.clone());
       mesh.setMatrixAt(count, tuft.matrix);
-      mesh.setColorAt(
-        count++,
-        tint
-          .copy(spring)
-          .lerp(dry, 0.08 + 0.46 * cover + 0.34 * pasture)
-          .multiplyScalar(0.83 + random() * 0.3),
-      );
+      mesh.setColorAt(count++, tint.setScalar(0.95 + random() * 0.10));
     }
     mesh.count = count;
     mesh.computeBoundingSphere();
