@@ -454,15 +454,17 @@ export function createWorld(seed = DEFAULT_SEED, elevations) {
     );
     if (exposure === 0) return 0;
 
-    // Tilted rock beds break into offset blocks along oblique joints.
-    const warp = noise(x / 124 + key, s / 147);
-    const fracture = noise((x + s * 0.38) / 51 + key, (s - x * 0.22) / 83 + 1.8 * warp);
-    const ribs = smooth(0.27, 0.71, fracture) - 0.5;
-    const bed = (ground + x * 0.24 - s * 0.17 + 39 * warp + 26 * fracture) / 75;
+    // Two intersecting joint sets cut the tilted beds into uneven, flat-topped blocks.
+    const warp = noise(x / 173 + key, s / 211);
+    const strike = (s + 0.38 * x + 106 * warp) / 134;
+    const cross = (x - 0.52 * s + 71 * noise(x / 127, s / 163 + key)) / 97;
+    const block = Math.min(19, 147 * Math.abs(strike - Math.round(strike)),
+      112 * Math.abs(cross - Math.round(cross))) - 12;
+    const bed = (ground + 0.19 * x - 0.11 * s + 36 * warp - block) / 72;
     const phase = bed - Math.floor(bed);
-    const shelves = smooth(0.28, 0.63, phase) - phase;
-    const joints = noise((x - s * 0.21) / 21 + key, (s + x * 0.33) / 34 + 2 * fracture);
-    return foothill * road * dry * shore * exposure * (57 * shelves + 31 * ribs + 9 * (joints - 0.5));
+    // Follow the bedding plane on the tread, then gain one bed over a narrow riser.
+    const shelf = 72 * (clamp((phase - 0.37) / 0.26, 0, 1) - phase);
+    return foothill * road * dry * shore * exposure * (shelf + block);
   }
 
   function sampleTerrain(row, lateral) {

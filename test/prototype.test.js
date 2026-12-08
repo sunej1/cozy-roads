@@ -218,6 +218,13 @@ test('cliff relief cuts and raises drawn terrain while preserving shores and gro
     assert.ok(Math.abs(hit.point.y - tileSurface(tile, id, s, x)) < 0.001);
   }
 
+  // Follow the exposed fjord ledge along strike. Its tread spans 10 m before the lip drops away.
+  for (const station of [6108, 6120]) {
+    const height = lateral => tileSurface(tile, id, station, world.centerX(station) + lateral);
+    assert.ok(Math.abs(height(-250) - height(-240)) < 5);
+    assert.ok(height(-240) - height(-235) > 50);
+  }
+
   const cliffDeltas = [];
   let protectedShore = 0;
   for (const vertex of new Set(tile.index)) {
@@ -236,6 +243,7 @@ test('cliff relief cuts and raises drawn terrain while preserving shores and gro
   }
   assert.ok(protectedShore > 0);
   assert.ok(cliffDeltas.some(y => y > 8) && cliffDeltas.some(y => y < -8));
+  assert.ok(cliffDeltas.every(y => Math.abs(y) < 39));
 
   const mid = mountainPage(world, 2, 5, 32);
   const coarseDrawn = new Set(mid.lod.flatMap(levels => Array.from(levels[2])));
