@@ -1,16 +1,18 @@
 import * as THREE from 'three/webgpu';
-import { attribute, color, mix as blend, positionGeometry, smoothstep, uniform, vec3 } from 'three/tsl';
+import { attribute, color, materialColor, mix as blend, positionGeometry, smoothstep, uniform, vec3 } from 'three/tsl';
 import { clamp, mix, noise, ROAD_EDGE, smooth } from './route.js';
 
 const STEP = 0.2,
   CELLS = 40,
   TILE = STEP * CELLS;
+const TREAD_SIZE = 256, TEXEL = TILE / TREAD_SIZE;
 const key = (x, z) => x + ',' + z;
 
 // Signed millimetres in world space. Only driven tiles need a history.
 export class Snowpack {
   constructor() {
     this.tiles = new Map();
+    this.treads = new Map();
     this.dirty = new Set();
   }
 
@@ -20,7 +22,12 @@ export class Snowpack {
     const id = key(x, z);
     let tile = this.tiles.get(id);
     if (!tile) {
-      if (this.tiles.size >= 512) this.tiles.delete(this.tiles.keys().next().value);
+      if (this.tiles.size >= 512) {
+        const oldest = this.tiles.keys().next().value;
+        this.tiles.delete(oldest);
+        this.treads.delete(oldest);
+        this.dirty.add(oldest);
+      }
       tile = new Int16Array(CELLS * CELLS);
       this.tiles.set(id, tile);
     }
@@ -51,8 +58,29 @@ export class Snowpack {
     );
   }
 
+  tread(x, z, tx, tz, travel) {
+    // Resolve the tread blocks at 3 cm independently of the deformable 20 cm snow grid.
+    for (let j = Math.floor((z - 0.22) / TEXEL); j <= Math.floor((z + 0.22) / TEXEL); j++) {
+      for (let i = Math.floor((x - 0.22) / TEXEL); i <= Math.floor((x + 0.22) / TEXEL); i++) {
+        const dx = (i + 0.5) * TEXEL - x, dz = (j + 0.5) * TEXEL - z;
+        const across = Math.abs(dx * tz - dz * tx), along = dx * tx + dz * tz;
+        if (across > 0.15 || Math.abs(along) > 0.085) continue;
+        const cx = Math.floor(i / TREAD_SIZE), cz = Math.floor(j / TREAD_SIZE);
+        const id = key(cx, cz);
+        if (!this.tiles.has(id)) continue;
+        let pixels = this.treads.get(id);
+        if (!pixels) this.treads.set(id, pixels = new Uint8Array(TREAD_SIZE ** 2).fill(255));
+        const phase = (travel + along - across * 0.7) / 0.19;
+        const block = phase - Math.floor(phase) < 0.56 && across > 0.022 && Math.abs(across - 0.094) > 0.013;
+        pixels[(j - cz * TREAD_SIZE) * TREAD_SIZE + i - cx * TREAD_SIZE] = block ? 139 : 230;
+        this.dirty.add(id);
+      }
+    }
+  }
+
   stamp(x, z, tx, tz, depth) {
-    if (depth < 0.025) return;
+    if (depth < 0.025) return 0;
+    let displaced = 0;
     const i = Math.round(x / STEP),
       j = Math.round(z / STEP);
     for (let dz = -2; dz <= 2; dz++)
@@ -68,6 +96,7 @@ export class Snowpack {
         const removed = Math.max(0, Math.round((old - target) * 0.64));
         if (!removed) continue;
         this.change(col, row, -removed);
+        displaced += removed;
         // Most powder compacts. Roll the loose remainder out of the contact patch.
         const rim = Math.round(removed * 0.22);
         if (rim)
@@ -75,6 +104,7 @@ export class Snowpack {
             this.change(col + Math.round(-tz * 1.8 * side), row + Math.round(tx * 1.8 * side), rim);
           }
       }
+    return displaced;
   }
 }
 
@@ -86,8 +116,11 @@ export class SnowSurface {
     this.pack = new Snowpack();
     this.meshes = new Map();
     this.wheels = [];
+    this.travel = [];
+    this.blank = new THREE.DataTexture(new Uint8Array([255]), 1, 1, THREE.RedFormat);
+    this.blank.needsUpdate = true;
     this.center = uniform(new THREE.Vector2());
-    this.material = new THREE.MeshStandardNodeMaterial({ roughness: 0.87, transparent: true });
+    this.material = new THREE.MeshStandardNodeMaterial({ roughness: 0.87, map: this.blank, transparent: true });
     const cover = attribute('snowCover', 'vec3');
     const edge = smoothstep(11, 15.5, positionGeometry.xz.sub(this.center).length());
     const distance = positionGeometry.xz.sub(this.center).length();
@@ -97,7 +130,8 @@ export class SnowSurface {
     );
     this.material.positionNode = positionGeometry.sub(vec3(0, edge.mul(0.65, imprint.oneMinus()), 0));
     const fresh = blend(color('#b7c9d6'), color('#e2e9ed'), cover.y);
-    this.material.colorNode = blend(fresh, color('#5b7286'), cover.z.max(0).mul(0.94)).mul(cover.x.mul(0.2).add(0.8));
+    this.material.roughnessNode = blend(0.92, 0.46, cover.z.max(0));
+    this.material.colorNode = blend(fresh, color('#5b7286'), cover.z.max(0).mul(0.94)).mul(cover.x.mul(0.2).add(0.8), materialColor.r);
   }
 
   depth(x, z, base, row) {
@@ -121,6 +155,7 @@ export class SnowSurface {
       shades = new Float32Array(count * 3);
     const base = new Float32Array(count),
       depth = new Float32Array(count),
+      uv = new Float32Array(count * 2),
       indices = [];
     for (let j = 0; j <= CELLS; j++) {
       const z = (cz * CELLS + j) * STEP,
@@ -128,6 +163,8 @@ export class SnowSurface {
       for (let i = 0; i <= CELLS; i++) {
         const n = j * (CELLS + 1) + i,
           x = (cx * CELLS + i) * STEP;
+        uv[n * 2] = i / CELLS;
+        uv[n * 2 + 1] = j / CELLS;
         pos[3 * n] = x;
         pos[3 * n + 2] = z;
         base[n] = this.height(-z, x);
@@ -142,6 +179,7 @@ export class SnowSurface {
     }
     const g = new THREE.BufferGeometry();
     g.setAttribute('position', new THREE.BufferAttribute(pos, 3));
+    g.setAttribute('uv', new THREE.BufferAttribute(uv, 2));
     g.setAttribute('snowCover', new THREE.BufferAttribute(shades, 3));
     g.setIndex(indices);
     const mesh = new THREE.Mesh(g, this.material);
@@ -162,13 +200,27 @@ export class SnowSurface {
         pos.setY(n, base[n] + (depth[n] > 0.015 ? Math.max(0, depth[n] + delta) : -0.07));
         shade.setZ(n, clamp(-delta / Math.max(0.05, depth[n]), -1, 1));
       }
+    const pixels = this.pack.treads.get(key(cx, cz));
+    if (pixels && mesh.material.map.image.data !== pixels) {
+      if (mesh.material !== this.material) mesh.material.map.dispose();
+      else mesh.material = this.material.clone();
+      const map = new THREE.DataTexture(pixels, TREAD_SIZE, TREAD_SIZE, THREE.RedFormat);
+      map.magFilter = map.minFilter = THREE.LinearFilter;
+      mesh.material.map = mesh.material.bumpMap = map;
+      mesh.material.bumpScale = 0.23;
+    } else if (!pixels && mesh.material !== this.material) {
+      mesh.material.map.dispose();
+      mesh.material.dispose();
+      mesh.material = this.material;
+    }
+    if (pixels) mesh.material.map.needsUpdate = true;
     pos.needsUpdate = true;
     shade.needsUpdate = true;
     g.computeVertexNormals();
     g.computeBoundingSphere();
   }
 
-  contact(root, tires, grounded) {
+  contact(root, tires, grounded, onPowder) {
     if (!grounded) {
       this.wheels.length = 0;
       return;
@@ -188,11 +240,26 @@ export class SnowSurface {
       }
       if (length > 7) continue;
       const count = Math.ceil(length / 0.13);
+      let displaced = 0;
       for (let j = 1; j <= count; j++) {
         const x = last.x + (dx * j) / count,
           z = last.z + (dz * j) / count;
-        this.pack.stamp(x, z, dx / length, dz / length, this.depth(x, z, this.height(-z, x), this.world.section(-z)));
+        const depth = this.depth(x, z, this.height(-z, x), this.world.section(-z));
+        this.travel[i] = (this.travel[i] || 0) + length / count;
+        if (depth < 0.025) continue;
+        displaced += this.pack.stamp(x, z, dx / length, dz / length, depth);
+        this.pack.tread(x, z, dx / length, dz / length, this.travel[i]);
       }
+      if (displaced) onPowder?.(point, dx / length, dz / length, displaced, tire.pivot.position.x);
+    }
+  }
+
+  release(mesh) {
+    this.scene.remove(mesh);
+    mesh.geometry.dispose();
+    if (mesh.material !== this.material) {
+      mesh.material.map.dispose();
+      mesh.material.dispose();
     }
   }
 
@@ -202,8 +269,7 @@ export class SnowSurface {
       cz = Math.floor(z / TILE);
     for (const [id, t] of this.meshes)
       if (Math.max(Math.abs(t.cx - cx), Math.abs(t.cz - cz)) > (this.pack.tiles.has(id) ? 8 : 2)) {
-        this.scene.remove(t.mesh);
-        t.mesh.geometry.dispose();
+        this.release(t.mesh);
         this.meshes.delete(id);
       }
     for (let j = cz - 2; j <= cz + 2; j++)
@@ -221,11 +287,11 @@ export class SnowSurface {
 
   clear() {
     for (const { mesh } of this.meshes.values()) {
-      this.scene.remove(mesh);
-      mesh.geometry.dispose();
+      this.release(mesh);
     }
     this.meshes.clear();
     this.wheels.length = 0;
+    this.travel.length = 0;
     this.pack = new Snowpack();
   }
 }

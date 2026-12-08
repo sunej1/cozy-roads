@@ -307,7 +307,7 @@ export function makeBoulderMaterial(bedrock) {
   return material;
 }
 
-export function makeTerrainMaterial(reliefMap, turf, bedrock, tracks, cozy, canopyCover, winter, meadowColor, low = false) {
+export function makeTerrainMaterial(reliefMap, turf, bedrock, tracks, cozy, canopyCover, winter, meadowColor, low = false, autumn = float(0)) {
   const material = new THREE.MeshStandardNodeMaterial();
   const p = positionWorld,
     nWorld = normalWorldGeometry.normalize();
@@ -372,7 +372,7 @@ export function makeTerrainMaterial(reliefMap, turf, bedrock, tracks, cozy, cano
   material.aoNode = chute.mul(-0.3).add(1);
   const duff = mix(color('#514334'), color('#827454'), sod.g.mul(1.6).add(grain.b.mul(0.38)).clamp());
   const litter = smoothstep(0.18, 0.67, canopyCover.add(field.g.sub(0.5).mul(0.16)));
-  const turfCover = mix(mix(meadow, duff, litter), canopy, forest);
+  const turfCover = mix(mix(meadow, mix(duff, mix(color('#704022'), color('#a36a33'), sod.r.mul(2).clamp()), autumn), litter), canopy, forest);
   const brokenGround = mix(turfCover, stone, outcrop.b.mul(0.52).add(0.16));
   // Scree gathers below the cliffs on concave slopes near the angle of repose.
   const talus = smoothstep(0.71, 0.82, nWorld.y).mul(smoothstep(0.86, 0.95, nWorld.y).oneMinus(),

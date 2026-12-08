@@ -125,6 +125,7 @@ function startDrive(useAuto, restart = false) {
     car = newCarState(world, spawnStation(location.search));
     landscape.tracks.clear();
     landscape.snow.clear();
+    landscape.seasonalGround.clear();
     wheelTurn = 0;
   }
   if (useAuto) joinRoad(car, world);
@@ -406,6 +407,7 @@ function startBenchmark() {
   }
   landscape.tracks.clear();
   landscape.snow.clear();
+  landscape.seasonalGround.clear();
   car = { ...newCarState(world), speed: TOUR_SPEED };
   wheelTurn = 0;
   automatic = true;
@@ -450,6 +452,7 @@ function finishBenchmark(cancelMessage) {
   }
   ({ car, automatic, wheelTurn } = run.saved);
   landscape.snow.clear();
+  landscape.seasonalGround.clear();
   landscape.snow.pack = run.saved.snowpack;
   if (useCinematic) {
     resolutionBudget.reset(run.saved.level);
@@ -528,8 +531,14 @@ function frame(now) {
   if (isMoving() || needsRender) {
     poseScene(1 - Math.exp(-11 * Math.min(delta / 1000, 0.13)));
     const onGrass = car.clearance < 0.025 && Math.abs(model.root.position.x - world.centerX(-model.root.position.z)) > ROAD_EDGE - 1.1;
+    const groundEffects = landscape.seasonalGround;
+    const grounded = isMoving() && car.clearance < 0.025;
+    const dt = isMoving() ? Math.min(delta / 1000, 0.13) : 0;
+    if (landscape.season === 'autumn') groundEffects.leaves(model.root, model.tires, grounded, Math.abs(car.speed), dt);
     if (landscape.winter.value) {
-      landscape.snow.contact(model.root, model.tires, isMoving() && car.clearance < 0.025);
+      landscape.snow.contact(model.root, model.tires, grounded, (point, tx, tz, amount, side) =>
+        groundEffects.powder(point, tx, tz, amount, side, Math.abs(car.speed)));
+      groundEffects.updatePowder(camera, dt);
       landscape.snow.update(car.x,-car.s);
     } else landscape.tracks.update(now / 1000, model.root, model.tires, onGrass);
     landscape.animate(now / 1000, camera, car);
