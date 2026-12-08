@@ -275,8 +275,8 @@ function applyLook() {
 }
 
 function applyClimate(persist) {
-  landscape.setClimate(ui.season.value, ui.time.value);
   landscape.weather.set(ui.fog.value === 'on', ui.rain.value === 'on');
+  landscape.setClimate(ui.season.value, ui.time.value);
   if (persist) {
     const url = new URL(location.href);
     for (const key of ['fog', 'rain']) {

@@ -442,12 +442,12 @@ export class WorldView {
     this.sun = new THREE.DirectionalLight('#ffdfb0', 4.45);
     this.sun.position.copy(SUN).multiplyScalar(125);
     this.sun.castShadow = true;
-    this.clouds = cloudLayer(this.sky, this.sunDirection, assets.clouds);
+    this.clouds = cloudLayer(this.sky, this.sunDirection, assets.clouds, this.weather.rain);
     const elevation = positionWorld.sub(cameraPosition).normalize().y;
     const horizonTint = mixColor(color('#f2bda3'), color('#acbfdc'), smoothstep(0.01, 0.54, elevation));
     const cloudlight = this.sky.material.colorNode;
     this.sky.material.colorNode = mixColor(cloudlight.rgb, cloudlight.rgb.mul(0.46).add(horizonTint.mul(0.75)),
-      this.cozy.mul(0.78)).mul(this.skyTint);
+      this.cozy.mul(0.78, this.weather.rain.oneMinus())).mul(this.skyTint);
     const sight = positionWorld.sub(cameraPosition).normalize();
     const moon = smoothstep(0.99988, 0.99997, dot(sight, this.sunDirection));
     const starUV = sight.xz.div(sight.y.max(0).add(1)).mul(235);
@@ -456,7 +456,7 @@ export class WorldView {
         smoothstep(0.12,0.48,sight.y));
     const moonlit = mixColor(color('#394963'),color('#101d34'),smoothstep(0.01,0.65,sight.y))
       .add(color('#c8d9f4').mul(moon.add(star.mul(0.38))));
-    this.sky.material.colorNode = mixColor(this.sky.material.colorNode,moonlit,this.night);
+    this.sky.material.colorNode = mixColor(this.sky.material.colorNode, moonlit, this.night.mul(this.weather.rain.oneMinus()));
     this.skyProbe = skyEnvironment(this.sky);
     scene.environment = this.skyProbe.texture;
     this.mountainLight = mountainLight(world, this.sunDirection.value);
@@ -692,6 +692,7 @@ export class WorldView {
     this.timeOfDay = time;
     this.skyLight.color.set(this.cozy.value ? '#e6d7ee' : '#c2d9f6').lerp(this.skyTint.value,0.35);
     this.skyLight.groundColor.set(plants.winter ? '#bfcee0' : '#938970');
+    this.sky.showSunDisc.value = 1 - this.weather.rain.value;
     this.skyProbe.update(this.renderer, this.sky.position, this.skyLight.groundColor, light.ambient * 0.32);
     this.skyLight.intensity = (this.cozy.value ? 1.14 : 0.82) * light.ambient;
     this.sun.color.set(light.sun);

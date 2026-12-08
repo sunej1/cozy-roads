@@ -1,7 +1,12 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { Color, Vector3, WebGPUCoordinateSystem } from 'three/webgpu';
+import { readFileSync } from 'node:fs';
+import { gunzipSync } from 'node:zlib';
+import { Color, PerspectiveCamera, Scene, Texture, Vector3, WebGPUCoordinateSystem } from 'three/webgpu';
+import { daylight } from '../src/climate.js';
+import { RELIEF_SIZE } from '../src/highlands.js';
 import { makeSky, skyEnvironment } from '../src/landscape.js';
+import { WorldView } from '../src/world-view.js';
 
 test('sky probe captures only the sky from the driver position and refreshes environment lighting', () => {
   const sky = makeSky();
@@ -32,4 +37,32 @@ test('sky probe captures only the sky from the driver position and refreshes env
   probe.update(renderer, position, new Color('#384235'), 0.32);
   assert.deepEqual(faces, [0, 1, 2, 3, 4, 5]);
   assert.ok(probe.texture.pmremVersion > version);
+});
+
+test('rain hides the sun before capturing the sky and preserves the chosen time', () => {
+  const texture = new Texture();
+  const assets = {
+    canopy: texture, turf: texture, bedrock: texture, pavement: texture, normal: texture, rough: texture,
+    elevations: new Uint16Array(RELIEF_SIZE ** 2),
+    clouds: gunzipSync(readFileSync(new URL('../assets/cloud-field.bin', import.meta.url))),
+  };
+  const view = new WorldView(new Scene(), assets, { seed: 1 }, new PerspectiveCamera());
+  const discs = [];
+  view.skyProbe.update = () => discs.push(view.sky.showSunDisc.value);
+
+  for (const time of Object.keys(daylight)) {
+    view.weather.set(false, true);
+    view.setClimate('summer', time);
+    assert.equal(view.timeOfDay, time);
+    assert.equal(view.weather.shower.visible, true);
+    assert.equal(discs.at(-1), 0);
+    view.setLook(false);
+    assert.equal(discs.at(-1), 0);
+
+    view.weather.set(false, false);
+    view.setClimate('summer', time);
+    assert.equal(view.weather.shower.visible, false);
+    assert.equal(discs.at(-1), 1);
+  }
+  assert.equal(discs.length, 3 * Object.keys(daylight).length);
 });
