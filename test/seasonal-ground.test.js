@@ -1,4 +1,5 @@
 import assert from 'node:assert/strict';
+import { createHash } from 'node:crypto';
 import test from 'node:test';
 import * as THREE from 'three/webgpu';
 import { SeasonalGround } from '../src/seasonal-ground.js';
@@ -9,6 +10,41 @@ const world = {
   roadHeight: () => 1, waterLevel: () => -10, shoreDistance: () => -50,
 };
 const wheel = { pivot: new THREE.Object3D(), halfWidth: 0.13 };
+
+test('the new verge scatter preserves the original lane positions and doubles edge coverage', () => {
+  const ground = new SeasonalGround(new THREE.Scene(), world, () => 1);
+  const { leaves } = ground.plantWoodsLitter(9, -15, 9, 1.5, 1, 1, new THREE.Color(), 17);
+  const lane = leaves.filter(l => Math.abs(l.x) < 3.4);
+  // Millimeter positions of all 110 original center-band leaves for this seed.
+  const mm = lane.map(l => [l.x, l.y, l.z].map(n => Math.round(n * 1000)));
+  assert.equal(createHash('sha256').update(JSON.stringify(mm)).digest('hex'),
+    '397a2af40ad7a80b3a5c1805dbbe7b9f5c972d3cfe21e55d8f2c9ed58b804a7a');
+  assert.ok(leaves.filter(l => Math.abs(l.x) >= 3.4 && Math.abs(l.x) < 4.4).length >= 2 * 62);
+});
+
+test('streamed bed blades follow the bank, share the gust material and thin into the distance', () => {
+  const woods = { ...world, section: s => ({s}), aspenWoodsCenter: () => 16 };
+  const bank = (s, x) => 1 + x * 0.12 + s * 0.05;
+  const scene = new THREE.Scene(), ground = new SeasonalGround(scene, woods, bank);
+  const eye = new THREE.Vector3(10, bank(16, 10) + 0.3, -16);
+  ground.updateBeds(eye, new Map([['0:0', {}]]), 1);
+  const meshes = [...ground.beds.values()].filter(Boolean);
+  assert.ok(meshes.some(m => m.geometry === ground.geometry && m.count === m.userData.fullCount));
+  assert.ok(meshes.some(m => m.geometry === ground.bedGeometry && m.count < m.userData.fullCount));
+  const matrix = new THREE.Matrix4();
+  for (const mesh of meshes) {
+    assert.equal(mesh.material, ground.material);
+    for (let i = 0; i < mesh.count; i++) {
+      mesh.getMatrixAt(i, matrix);
+      const [x, y, z] = matrix.elements.slice(12, 15);
+      assert.ok(Math.abs(x) >= 4.4);
+      const depth = y - bank(-z, x);
+      assert.ok(depth >= 0.007 && depth <= 0.036);
+    }
+  }
+  ground.updateBeds(eye, new Map(), 2);
+  assert.equal(scene.children.length, 0);
+});
 
 test('snow contacts stamp block tread across tile seams and eject loose powder', () => {
   const scene = new THREE.Scene(), root = new THREE.Object3D();

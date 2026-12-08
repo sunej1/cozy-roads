@@ -1,11 +1,15 @@
 import * as THREE from 'three/webgpu';
 import { Fn, Loop, attribute, cameraFar, cameraNear, cameraPosition, diffuseColor, dot, float, mx_noise_float, normalLocal, perspectiveDepthToViewZ, positionGeometry, positionLocal, positionView, positionWorld, referenceAttribute, smoothstep, uniform, uv, vec2, vec3 } from 'three/tsl';
 import { CHUNK_LENGTH, clamp, randomFor, ROAD_EDGE, smooth } from './route.js';
-import { woodsDensity } from './aspen-woods.js';
+import { woodsDensity, woodsFloor } from './aspen-woods.js';
 import { CROWN_SWAY, prevailingWind, woodsWind } from './forest.js';
 
 const PUFFS = 384;
 const LITTER_RANGE = 38;
+const BED_SIZE = 8;
+const BED_RANGE = 22;
+const DRIFTS_PER_SIDE = 16;
+const BLADES_PER_DRIFT = 10;
 const CROWN_RELEASE = 48;
 const { x: windX, y: windZ } = prevailingWind;
 const windAngle = Math.atan2(windZ, windX);
@@ -47,6 +51,12 @@ export class SeasonalGround {
     this.height = height;
     this.cells = new Map();
     this.geometry = leafGeometry();
+    this.beds = new Map();
+    this.bedEye = new THREE.Vector3();
+    this.bedGeometry = this.geometry.clone();
+    // At mid-distance the stem, raised rims and midrib preserve the blade silhouette.
+    this.bedGeometry.setIndex([11, 1, 5, 11, 5, 3, 1, 4, 5, 3, 5, 6, 4, 10, 5, 5, 10, 9, 5, 9, 6]);
+    this.bedGeometry.computeVertexNormals();
     this.material = new THREE.MeshSSSNodeMaterial({ map: leafMap, alphaTest: 0.35, roughness: 0.91, side: THREE.DoubleSide });
     // A small warm component passes through backlit blades, using the same lights and shadows as the face.
     this.material.thicknessColorNode = diffuseColor.rgb.mul(vec3(0.14, 0.10, 0.055));
@@ -195,18 +205,21 @@ export class SeasonalGround {
 
   plantWoodsLitter(x, z, lateral, breadth, base, height, crownTint, seed) {
     const random = randomFor(seed), roadside = Math.abs(lateral) < 12;
-    // The textured floor supplies the deep bed. Simulate loose blades and leave room for canopy releases.
     const roadCount = roadside ? 172 : 0;
     const pileCount = roadside ? 60 : 48;
-    const count = roadCount + pileCount * 5;
+    const edgeCount = roadside ? 96 : 0;
+    const count = roadCount + pileCount * 5 + edgeCount;
     const mesh = new THREE.InstancedMesh(this.geometry, this.material, count + 2 * CROWN_RELEASE);
     mesh.boundingSphere = new THREE.Sphere(new THREE.Vector3(x, base, z), 0);
     const leaves = [];
-    for (let i = 0; i < roadCount + pileCount; i++) {
-      const road = i < roadCount;
+    for (let i = 0; i < roadCount + pileCount + edgeCount; i++) {
+      // Append the verge drift so every original road and pile placement keeps its seed sequence.
+      const verge = i >= roadCount + pileCount;
+      const road = i < roadCount || verge;
       const z0 = z + (random() - random()) * 13;
       const edge = this.world.centerX(-z0);
-      const offset = road ? ROAD_EDGE * (1 - random() ** 1.65 * 1.26)
+      const offset = verge ? ROAD_EDGE + 0.14 - random() ** 1.7 * 1.14
+        : road ? ROAD_EDGE * (1 - random() ** 1.65 * 1.26)
         : ROAD_EDGE + 0.45 + Math.abs(Math.abs(lateral) - ROAD_EDGE + (random() - random()) * 7 * breadth);
       const x0 = edge + Math.sign(lateral) * offset;
       const y0 = this.floor(x0, z0);
@@ -221,6 +234,7 @@ export class SeasonalGround {
           z: z0 + dz, slopeX, slopeZ, yaw: random() * 6.28, scale: 1.05 + random() * 0.79,
           tilt: layer * 0.085 * (random() - 0.4), phase: random() * 6.28,
           vx: 0, vy: 0, vz: 0, spin: 0, airborne: false };
+        if (verge) leaf.scale *= 1.2;
         this.place(mesh, leaves.length, leaf);
         mesh.setColorAt(leaves.length, tint.copy(crownTint).multiplyScalar(0.59 + random() * 0.37));
         leaves.push(leaf);
@@ -230,6 +244,86 @@ export class SeasonalGround {
     mesh.receiveShadow = true;
     this.scene.add(mesh);
     return { x, z, mesh, leaves, base, height, breadth, crownTint: crownTint.clone(), settledCount: leaves.length };
+  }
+
+  plantBed(cx, cs) {
+    const random = randomFor(this.world.seed ^ Math.imul(cx + 1, 73856093) ^ Math.imul(cs + 1, 19349663));
+    const center = this.world.aspenWoodsCenter((cs + 0.5) * BED_SIZE);
+    const spacing = BED_SIZE / DRIFTS_PER_SIDE, drifts = DRIFTS_PER_SIDE ** 2;
+    const rows = Array.from({ length: DRIFTS_PER_SIDE }, (_, i) => this.world.section(cs * BED_SIZE + (i + 0.5) * spacing));
+    const blade = {}, color = new THREE.Color();
+    let mesh = null, count = 0;
+    for (let i = 0; i < drifts; i++) {
+      // Visit a shuffled half-meter grid so a shorter instance prefix still covers the whole tile.
+      const square = (i * 101) % drifts, row = rows[Math.floor(square / DRIFTS_PER_SIDE)];
+      const x = cx * BED_SIZE + ((square % DRIFTS_PER_SIDE) + random()) * spacing;
+      const s = row.s + (random() - 0.5) * spacing, offset = x - this.world.centerX(s);
+      const shoulder = Math.abs(offset) - ROAD_EDGE;
+      if (random() >= woodsFloor(s, center, offset) * smooth(0.02, 0.8, shoulder)
+          || this.world.shoreDistance(row, offset) > -1) continue;
+      const y = this.height(s, x);
+      if (y < this.world.waterLevel(s, x) + 0.07) continue;
+      blade.slopeX = (y - this.height(s, x + 0.15)) / 0.15;
+      blade.slopeZ = (y - this.height(s - 0.15, x)) / 0.15;
+      if (Math.hypot(blade.slopeX, blade.slopeZ) > 1.25) continue;
+      if (!mesh) {
+        mesh = new THREE.InstancedMesh(this.bedGeometry, this.material, drifts * BLADES_PER_DRIFT);
+        mesh.receiveShadow = true;
+        mesh.boundingSphere = new THREE.Sphere(new THREE.Vector3((cx + 0.5) * BED_SIZE, y, -(cs + 0.5) * BED_SIZE), 0);
+      }
+      const warmth = random();
+      color.setRGB(1.3 + warmth * 0.55, 0.22 + warmth * 0.78, 0.11 + warmth * 0.16);
+      for (let layer = 0; layer < BLADES_PER_DRIFT; layer++) {
+        const dx = (random() - 0.5) * 0.53, dz = (random() - 0.5) * 0.53;
+        if (shoulder < 0.5 && Math.abs(x + dx - this.world.centerX(s - dz)) < ROAD_EDGE) continue;
+        blade.x = x + dx; blade.z = -s + dz;
+        blade.y = this.height(-blade.z, blade.x) + 0.008 + layer * 0.003;
+        blade.yaw = random() * 2 * Math.PI;
+        blade.tilt = (random() - 0.45) * 0.32;
+        blade.scale = 1.22 + random() * 0.85;
+        this.place(mesh, count, blade);
+        mesh.setColorAt(count++, tint.copy(color).multiplyScalar(0.49 + random() * 0.43));
+      }
+    }
+    if (mesh) {
+      mesh.boundingSphere.radius += 0.4; // The material can move a curled tip downwind beyond its resting bound.
+      mesh.count = mesh.userData.fullCount = count;
+      this.scene.add(mesh);
+    }
+    return mesh;
+  }
+
+  updateBeds(eye, chunks, revision) {
+    if (this.bedRevision === revision && this.bedEye.distanceTo(eye) < 0.7) return;
+    this.bedEye.copy(eye);
+    this.bedRevision = revision;
+    const keep = new Set();
+    for (let cs = Math.floor((-eye.z - BED_RANGE) / BED_SIZE); cs <= Math.floor((-eye.z + BED_RANGE) / BED_SIZE); cs++) {
+      const s = (cs + 0.5) * BED_SIZE;
+      if (!woodsDensity(s, this.world.aspenWoodsCenter(s)) || !chunks.has(Math.floor(s / CHUNK_LENGTH) + ':0')) continue;
+      const road = this.world.centerX(s);
+      for (let cx = Math.floor((eye.x - BED_RANGE) / BED_SIZE); cx <= Math.floor((eye.x + BED_RANGE) / BED_SIZE); cx++) {
+        const x = (cx + 0.5) * BED_SIZE;
+        if (Math.abs(x - road) > 54 || Math.hypot(x - eye.x, s + eye.z) >= BED_RANGE
+            || Math.abs(eye.y - this.height(s, x)) > BED_RANGE + BED_SIZE) continue;
+        const key = cx + ':' + cs;
+        keep.add(key);
+        if (!this.beds.has(key)) this.beds.set(key, this.plantBed(cx, cs));
+        const mesh = this.beds.get(key);
+        if (mesh) {
+          const distance = mesh.boundingSphere.center.distanceTo(eye);
+          const fade = 1 - smooth(8, BED_RANGE, distance);
+          mesh.geometry = distance < 10 ? this.geometry : this.bedGeometry;
+          mesh.count = Math.round(mesh.userData.fullCount * fade);
+          mesh.visible = mesh.count > 0;
+        }
+      }
+    }
+    for (const [key, mesh] of this.beds) {
+      if (keep.has(key)) continue;
+      if (mesh) { this.scene.remove(mesh); mesh.dispose(); }
+      this.beds.delete(key);
+    }
   }
 
   woodsGust(car, dt) {
@@ -451,6 +545,11 @@ export class SeasonalGround {
       mesh.dispose();
     }
     this.cells.clear();
+    for (const mesh of this.beds.values()) {
+      if (mesh) { this.scene.remove(mesh); mesh.dispose(); }
+    }
+    this.beds.clear();
+    this.bedRevision = undefined;
     this.cx = this.cz = undefined;
     this.wheels.length = this.particles.length = this.puffs.count = this.powderCarry = 0;
   }

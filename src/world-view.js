@@ -460,12 +460,14 @@ export class WorldView {
     const woods = smoothstep(WOODS_CORE, WOODS_EDGE, positionWorld.z.add(this.woodsCenter).abs()).oneMinus();
     const floorCover = woods.mul(this.autumn, smoothstep(28, 48, offsets.x.abs()).oneMinus(),
       smoothstep(-2, 0.5, offsets.y).oneMinus(), smoothstep(0.53, 0.82, normalWorldGeometry.y));
-    const litterRelief = duff.a.mul(duff.g.mul(0.018).add(0.012), floorCover);
+    // Close to the eye, curled blades overlap on humus. The texture carries the bed into the distance.
+    const duffAlpha = duff.a.mul(smoothstep(4, 21, positionWorld.sub(cameraPosition).length()).mul(0.82).add(0.18));
+    const litterRelief = duffAlpha.mul(duff.g.mul(0.018).add(0.012), floorCover);
     this.terrainMaterial = makeTerrainMaterial(reliefMap, assets.turf, assets.bedrock, this.tracks, this.cozy, this.canopy.cover, this.winter, this.meadowColor, false, litterRelief);
     this.lowTerrainMaterial = makeTerrainMaterial(reliefMap, assets.turf, assets.bedrock, this.tracks, this.cozy, this.canopy.cover, this.winter, this.meadowColor, true, litterRelief);
     for (const material of [this.terrainMaterial, this.lowTerrainMaterial]) {
       const humus = color('#5e4030').mul(material.colorNode.g.mul(0.8).add(0.72));
-      material.colorNode = mixColor(material.colorNode, mixColor(humus, duff.rgb, duff.a), floorCover);
+      material.colorNode = mixColor(material.colorNode, mixColor(humus, duff.rgb, duffAlpha), floorCover);
     }
     for (const material of [this.terrainMaterial, this.lowTerrainMaterial, bladeMaterial, grassMaterial, flowerMaterial, understoryMaterial]) {
       material.aoNode = material.aoNode ? material.aoNode.mul(this.canopy.ambient) : this.canopy.ambient;
@@ -807,6 +809,7 @@ export class WorldView {
   }
 
   animate(time, camera, car, model) {
+    if (this.season === 'autumn') this.seasonalGround.updateBeds(camera.position, this.chunks, this.terrainRevision);
     this.weather.update(time, camera, model, (s, x) => this.surfaceHeight(s, x));
     if (this.puddles.material.visible) {
       // One mirror follows the local grade; distant pools fade before the road bends away from that plane.
