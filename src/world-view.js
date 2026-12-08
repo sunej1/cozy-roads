@@ -3,6 +3,7 @@ import { mountainLight } from './mountain-light.js';
 import { canopyShade } from './canopy-shade.js';
 import { GrassTracks } from './grass-tracks.js';
 import { cloudLayer } from './clouds.js';
+import { Weather } from './weather.js';
 import { SnowSurface } from './snow.js';
 import { daylight, seasons } from './climate.js';
 import { Horizon, horizonRange } from './horizon.js';
@@ -405,6 +406,7 @@ export class WorldView {
       material.aoNode = material.aoNode ? material.aoNode.mul(this.canopy.ambient) : this.canopy.ambient;
     }
     this.horizon = new Horizon(scene, world, this.terrainMaterial, (id, band) => this.chunks.has(id + ':' + band));
+    this.weather = new Weather(scene);
     this.roadMaterial = new THREE.MeshStandardNodeMaterial({
       vertexColors: false, map: assets.pavement, normalMap: assets.normal,
       normalScale: new THREE.Vector2(0.58, 0.58), roughnessMap: assets.rough, roughness: 0.97,
@@ -414,10 +416,16 @@ export class WorldView {
     this.roadMaterial.colorNode = mixColor(vec3(luminance(pavement.rgb)), pavement.rgb, 0.21).mul(1.53, attribute('color','vec3'));
     this.roadMaterial.colorNode = mixColor(this.roadMaterial.colorNode, color('#bbc9d6')
       .mul(pavement.g.mul(0.24).add(0.88)), this.winter);
+    const edgeWet = attribute('wetEdge', 'float').mul(0.43);
+    const puddles = smoothstep(0.28, 0.69, texture(assets.rough, positionWorld.xz.div(17)).g);
+    const wet = this.weather.rain.mul(this.winter.oneMinus(), puddles.mul(0.52).add(edgeWet, 0.24).min(1));
+    this.roadMaterial.colorNode = this.roadMaterial.colorNode.mul(wet.mul(-0.55).add(1));
+    this.roadMaterial.roughnessNode = mixColor(texture(assets.rough).g.mul(0.97), 0.075, wet);
     const paintGrain = texture(assets.pavement, positionWorld.xz.div(5.8)).r;
     this.markingMaterial = new THREE.MeshStandardNodeMaterial({ vertexColors: true, roughness: 0.91 });
     this.markingMaterial.maskNode = this.winter.lessThan(0.5);
     this.markingMaterial.colorNode = vec3(smoothstep(0.017, 0.085, paintGrain).mul(0.45).add(0.51));
+    this.markingMaterial.roughnessNode = this.weather.rain.mul(-0.62).add(0.91);
     this.rockMaterial = makeBoulderMaterial(assets.bedrock);
     this.rockModels = assets.rocks;
     this.headlight = new THREE.SpotLight(0xffdfa6, 1450, 85, 0.42, 0.64, 1.85);
@@ -468,6 +476,8 @@ export class WorldView {
     this.sun.shadow.normalBias = 0.068;
     this.sun.shadow.bias = -0.00022;
     this.sun.shadow.radius = 2.12;
+    scene.fogNode = this.weather.mist(scene.fogNode, this.airTint);
+    this.sky.material.colorNode = this.weather.mist(this.sky.material.colorNode, this.airTint);
     scene.add(this.sky, this.water.anchor, this.skyLight, this.lowSun, this.sun, this.sun.target);
   }
 
@@ -497,6 +507,9 @@ export class WorldView {
         mineral.copy(asphalt).multiplyScalar(0.88 + mottling * 0.24 + roadDust - traffic);
         return { y: world.roadHeight(s, lateral) + 0.03, color: mineral };
       }), this.roadMaterial);
+      const wetEdge = Float32Array.from({ length: road.geometry.getAttribute('position').count },
+        (_, i) => smooth(2.1, ROAD_EDGE, Math.abs(cols[i % cols.length])));
+      road.geometry.setAttribute('wetEdge', new THREE.BufferAttribute(wetEdge, 1));
       const lines = new THREE.Mesh(markings(world, start, end), this.markingMaterial);
       road.receiveShadow = lines.receiveShadow = true;
       const rails = railing(world, tile, id, start, end);
@@ -717,6 +730,7 @@ export class WorldView {
       const ahead = this.surfaceHeight(car.s+fs*18,car.x+fx*18);
       this.headlight.target.position.set(car.x+fx*24,y+(ahead-y)*1.33-0.12,-car.s-fs*24);
     }
+    this.weather.update(time, camera, this.headlight, (s, x) => this.surfaceHeight(s, x));
     this.sky.position.copy(camera.position);
     this.water.clock.value = time;
     this.clouds.clock.value = time;

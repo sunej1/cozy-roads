@@ -16,7 +16,7 @@ const canvas = element('view');
 let world;
 const ui = Object.fromEntries([
   'intro', 'intro-title', 'intro-description', 'start', 'auto', 'restart', 'new-world', 'pause', 'vehicle', 'vehicle-description',
-  'performance-toggle', 'performance', 'quality', 'look', 'season', 'time', 'resolution', 'fps', 'median', 'p95',
+  'performance-toggle', 'performance', 'quality', 'look', 'season', 'time', 'fog', 'rain', 'resolution', 'fps', 'median', 'p95',
   'graph', 'benchmark-status', 'benchmark', 'export', 'distance', 'biome', 'surface', 'seed', 'reverse', 'speed', 'touch',
 ].map(id => [id, element(id)]));
 const graph = ui.graph.getContext('2d');
@@ -275,8 +275,13 @@ function applyLook() {
 
 function applyClimate(persist) {
   landscape.setClimate(ui.season.value, ui.time.value);
+  landscape.weather.set(ui.fog.value === 'on', ui.rain.value === 'on');
   if (persist) {
     const url = new URL(location.href);
+    for (const key of ['fog', 'rain']) {
+      if (ui[key].value === 'on') url.searchParams.set(key, 'on');
+      else url.searchParams.delete(key);
+    }
     url.searchParams.set('season', ui.season.value);
     url.searchParams.set('time', ui.time.value);
     history.replaceState(history.state, '', url);
@@ -425,6 +430,8 @@ function finishBenchmark(cancelMessage) {
       quality: run.quality,
       timeOfDay: ui.time.value,
       season: ui.season.value,
+      fog: ui.fog.value,
+      rain: ui.rain.value,
       resolution: [run.width, run.height],
       renderScaleRange: [run.minScale, run.maxScale],
       backend: rendererName,
@@ -559,7 +566,7 @@ function bindControls() {
   });
   ui.pause.addEventListener('click', pauseDrive);
   ui.quality.addEventListener('change', applyQuality);
-  for (const control of [ui.season, ui.time]) control.addEventListener('change', () => applyClimate(true));
+  for (const control of [ui.season, ui.time, ui.fog, ui.rain]) control.addEventListener('change', () => applyClimate(true));
   ui.look.addEventListener('change', () => {
     applyLook();
     try { localStorage.setItem('cozy-roads-look', ui.look.value); } catch {}
@@ -678,6 +685,7 @@ async function initialize() {
   const query = new URLSearchParams(location.search);
   if (Object.hasOwn(seasons, query.get('season'))) ui.season.value = query.get('season');
   if (Object.hasOwn(daylight, query.get('time'))) ui.time.value = query.get('time');
+  for (const key of ['fog', 'rain']) ui[key].value = query.get(key) === 'on' ? 'on' : 'off';
   applyLook();
   applyClimate(false);
   chooseVehicle(selectedVehicle, false);
