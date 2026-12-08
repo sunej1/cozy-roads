@@ -1,5 +1,5 @@
 import * as THREE from 'three/webgpu';
-import { cameraPosition, dot, float, Fn, If, instanceColor, interleavedGradientNoise, materialColor, modelWorldMatrix, normalLocal, normalViewGeometry, positionGeometry, positionLocal, positionWorld, referenceAttribute, screenCoordinate, smoothstep, time, uniform, uv, varyingProperty, vec2, vec3, vec4 } from 'three/tsl';
+import { attribute, cameraPosition, dot, float, Fn, If, instanceColor, interleavedGradientNoise, materialColor, modelWorldMatrix, normalLocal, normalViewGeometry, positionGeometry, positionLocal, positionWorld, referenceAttribute, screenCoordinate, smoothstep, time, uniform, uv, varyingProperty, vec2, vec3, vec4 } from 'three/tsl';
 import { mergeGeometries } from 'three/addons/utils/BufferGeometryUtils.js';
 import { randomFor } from './route.js';
 
@@ -115,12 +115,15 @@ export function applyMeadowWind(tracks, canopy) {
   for (const [material, range] of [[grassMaterial, meadowRange], [bladeMaterial, bladeRange], [flowerMaterial, meadowRange]]) {
     material.positionNode = Fn(() => {
       const scale = smoothstep(range.x, range.y, root.xz.sub(meadowCenter).length()).oneMinus().mul(light).toVar();
-      const pressure = tracks.pressure(positionLocal.xz).toVar();
+      // All four petal edges must follow their stem through a wheel track together.
+      const sample = material === flowerMaterial
+        ? plantMatrix.mul(vec4(attribute('stemRoot', 'vec3'), 1)).xz : positionLocal.xz;
+      const pressure = tracks.pressure(sample).toVar();
       const tip = positionGeometry.y.max(0).mul(pressure).toVar();
-      const pressed = positionLocal.sub(root).sub(plantUp.mul(tip.mul(0.86)))
+      const pressed = positionLocal.sub(root).sub(plantUp.mul(tip.mul(0.97)))
         .add(vec3(tip.mul(0.22), 0, tip.mul(0.24)));
       const sway = windBend(0.61, scale.mul(pressure.mul(-0.78).add(1), 0.26), meadowGust()).toVar();
-      if (material !== flowerMaterial) meadowGlint.assign(sway.x.mul(0.94).add(1));
+      if (material !== flowerMaterial) meadowGlint.assign(sway.x.mul(0.94).add(1).mul(pressure.mul(-0.38).add(1)));
       return root.add(pressed.mul(scale), sway);
     })();
   }
@@ -265,7 +268,7 @@ export function grassTuft() {
 }
 
 export function meadowFlowers() {
-  const positions = [], normals = [], uvs = [], colors = [], indices = [];
+  const positions = [], normals = [], uvs = [], colors = [], indices = [], roots = [];
   function leaf(x, y, z, radius, corner, warm) {
     const first = positions.length / 3;
     const tint = warm ? [1.15, 1.65, 2.40] : [0.82, 1.11, 0.73];
@@ -278,19 +281,20 @@ export function meadowFlowers() {
     }
     for (let i = 0; i < 4; i++) indices.push(first + i, first + (i + 1) % 4, first + 4);
   }
-  for (const [x, z, h] of [[0, 0, 0.73], [0.14, -0.11, 0.80], [-0.18, 0.16, 0.67]]) {
+  for (const [x, z, h] of [[0, 0, 0.85], [0.22, -0.16, 0.94], [-0.23, 0.19, 0.79]]) {
     const first = positions.length / 3;
     for (const [dx, y] of [[-0.002, 0], [0.002, 0], [-0.002, h], [0.002, h]]) {
       positions.push(x + dx + 0.08 * y, y, z - y * 0.13);
       normals.push(0, 0.9, 0.36); colors.push(0.47, 0.68, 0.31); uvs.push(0.75, 0.50);
     }
     indices.push(first, first + 1, first + 2, first + 2, first + 1, first + 3);
-    leaf(x + h * 0.08, h, z - h * 0.13, 0.15, 0, true);
+    leaf(x + h * 0.08, h, z - h * 0.13, 0.19, 0, true);
     leaf(x - 0.012, h * 0.44, z + 0.015, 0.155, 0.5, false);
+    for (let i = first; i < positions.length / 3; i++) roots.push(x, 0, z);
   }
   const g = new THREE.BufferGeometry();
   for (const [key, data, components] of [['position', positions, 3], ['normal', normals, 3],
-    ['color', colors, 3], ['uv', uvs, 2]]) g.setAttribute(key, new THREE.Float32BufferAttribute(data, components));
+    ['color', colors, 3], ['uv', uvs, 2], ['stemRoot', roots, 3]]) g.setAttribute(key, new THREE.Float32BufferAttribute(data, components));
   g.setIndex(indices);
   return g;
 }

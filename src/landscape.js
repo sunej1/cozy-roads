@@ -377,7 +377,7 @@ export function makeTerrainMaterial(reliefMap, turf, bedrock, tracks, cozy, cano
   const sod = texture(turf, p.xz.mul(0.42).add(field.rg.mul(0.18))).rgb.toVar();
   // Pressed grass exposes the darker ground between stems at the tire contacts.
   const laid = tracks.pressure(p.xz);
-  const meadow = meadowTint.mul(meadowColor, sod.g.mul(0.68).add(0.85), laid.mul(-0.28).add(1));
+  const meadow = meadowTint.mul(meadowColor, sod.g.mul(0.68).add(0.85), laid.mul(winter.oneMinus(), -0.46).add(1));
   const residual = surveyDetail(reliefMap);
   const aspect = dot(nWorld, vec3(0.74, 0, -0.42));
   const outcrop = triplanar(p.mul(0.057), weights, bedrock);

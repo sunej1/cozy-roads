@@ -9,7 +9,7 @@ import { woodsDensity } from './aspen-woods.js';
 import { WorldView } from './world-view.js';
 import { createWorld, parseSeed } from './world.js';
 import { makeCinematic, makeStandardPowder } from './cinematic.js';
-import { ROAD_EDGE, LANE_CENTER, BENCHMARK_SECONDS, clamp, drive, groundPose, joinRoad, mix, newCarState, spawnStation, surfaceAt, TOUR_SPEED } from './route.js';
+import { LANE_CENTER, BENCHMARK_SECONDS, clamp, drive, groundPose, joinRoad, mix, newCarState, spawnStation, surfaceAt, TOUR_SPEED } from './route.js';
 import { VEHICLES, vehicleId } from './vehicles.js';
 import { RecentFrames, ResolutionBudget, summarize } from './timing.js';
 
@@ -597,7 +597,6 @@ function frame(now) {
 
   if (isMoving() || needsRender) {
     poseScene(1 - Math.exp(-11 * Math.min(delta / 1000, 0.13)));
-    const onGrass = car.clearance < 0.025 && Math.abs(model.root.position.x - world.centerX(-model.root.position.z)) > ROAD_EDGE - 1.1;
     const groundEffects = landscape.seasonalGround;
     const grounded = !freecam && isMoving() && car.clearance < 0.025;
     const dt = isMoving() ? Math.min(delta / 1000, 0.13) : 0;
@@ -611,7 +610,8 @@ function frame(now) {
         groundEffects.powder(point, tx, tz, amount, side, Math.abs(car.speed)));
       groundEffects.updatePowder(dt);
       landscape.snow.update(focus.x, -focus.s);
-    } else landscape.tracks.update(now / 1000, model.root, model.tires, !freecam && onGrass);
+    }
+    landscape.tracks.update(model.root, model.tires, grounded && !landscape.winter.value, focus);
     landscape.animate(now / 1000, camera, focus, model);
     if (useCinematic) {
       if (isMoving() && resolutionBudget.observe(delta)) applyRenderScale();

@@ -415,7 +415,7 @@ export class WorldView {
     aspenMaterial.map = assets.spray;
     flowerMaterial.map = assets.blossoms;
     this.treeline = new Treeline(scene, world, (s,x) => this.surfaceHeight(s,x), this.distantConifer);
-    this.tracks = new GrassTracks();
+    this.tracks = new GrassTracks(world);
     this.canopy = canopyShade();
     applyMeadowWind(this.tracks, this.canopy);
     this.meadow = new Meadow(scene, world, (s,x) => this.surfaceHeight(s,x), assets.leafLevels, camera.position);

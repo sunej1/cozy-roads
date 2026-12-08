@@ -501,40 +501,56 @@ test('cloud density, lighting and projected shadows ship together', async () => 
   assert.ok(shade.some(x => x < 90) && shade.some(x => x === 255));
 });
 
-test('tire marks follow separate wheel paths, survive field shifts, recover and clear on restart', async () => {
+test('both wheel tracks survive reversing, streaming and time until the drive resets', async () => {
   const { Object3D } = await import('three/webgpu');
   const { GrassTracks } = await import('../src/grass-tracks.js');
-  const tracks = new GrassTracks(), root = new Object3D();
-  const tires = [-0.8, 0.8].map(x => {
+  const world = { centerX: () => -100, turnoutWidth: () => 0 };
+  const tracks = new GrassTracks(world), root = new Object3D();
+  const tires = [-0.8, 0.8].flatMap(x => [-1.2, 1.2].map(z => {
     const pivot = new Object3D();
-    pivot.position.x = x;
-    return { pivot };
-  });
-  const value = (x, z) => {
-    const { width, height, data } = tracks.map.image;
-    const spacing = 0.20;
-    const i = Math.floor((x - tracks.origin.value.x) / spacing);
-    const j = Math.floor((z - tracks.origin.value.y) / spacing);
-    return i >= 0 && i < width && j >= 0 && j < height ? data[j * width + i] : 0;
+    pivot.position.set(x, 0.3, z);
+    return { pivot, halfWidth: 0.12 };
+  }));
+  const update = (x, z, grounded = true) => {
+    root.position.set(x, 0, z);
+    tracks.update(root, tires, grounded, { x, s: -z });
   };
-  tracks.update(1, root, tires, false);
+  const value = (x, z) => {
+    const { width, data } = tracks.map.image;
+    const i = Math.floor((x - tracks.origin.value.x) / 0.25);
+    const j = Math.floor((z - tracks.origin.value.y) / 0.25);
+    return data[j * width + i];
+  };
+  update(0, 0, false);
   assert.equal(tracks.active.value, 0);
-  for (let i = 0; i <= 7; i++) {
-    root.position.z = -i;
-    tracks.update(1 + i / 10, root, tires, true);
+  for (const z of [0, -3, -6, -9, -6, -3, 0, 3, 6]) update(0, z);
+  function checkLanes() {
+    for (let z = -9; z <= 6; z += 0.25) {
+      assert.equal(value(-0.8, z), 255);
+      assert.equal(value(0.8, z), 255);
+      assert.equal(value(0, z), 0);
+    }
   }
-  assert.ok(value(-0.8, -2) > 170 && value(0.8, -2) > 170);
-  assert.equal(value(0, -2), 0);
-  tracks.update(8, root, tires, false);
-  assert.ok(value(0.8, -2) > 0 && value(0.8, -2) < 130);
-  tracks.update(13, root, tires, false);
-  assert.equal(value(0.8, -2), 0);
-  root.position.x = -100;
-  tracks.update(14, root, tires, true);
-  assert.ok(value(-100.8, -7) > 160);
+  checkLanes();
+  const version = tracks.map.version;
+  for (let i = 0; i < 600; i++) update(0, 6);
+  assert.equal(tracks.map.version, version, 'parked grass needs no fading or upload');
+  update(405, -510);
+  update(0, 24, false);
+  checkLanes();
+  assert.equal(value(0.8, 15), 0, 'teleports never sweep a line between chunks');
   tracks.clear();
+  update(405, -510, false);
+  update(0, 0, false);
   assert.equal(tracks.active.value, 0);
   assert.ok(tracks.data.every(x => x === 0));
+
+  // One tire is on the grass alongside a right-hand turnout, the other on gravel.
+  world.centerX = () => 0;
+  world.turnoutWidth = () => 3;
+  update(8, 0);
+  assert.equal(value(7.2, 1.2), 0);
+  assert.equal(value(8.8, 1.2), 255);
 });
 
 test('canopy shade follows planted trees across chunk and field boundaries', async () => {

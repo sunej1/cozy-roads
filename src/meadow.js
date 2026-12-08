@@ -55,18 +55,18 @@ export class Meadow {
       const cut = 0.32 + 0.68 * smooth(0.6, 3.8, verge);
       // The tallest local blade is 0.64 m. Neighbouring tufts share a growth height.
       const height = (1 + 0.94 * smooth(0.28, 0.72, cover)) * (0.97 + 0.06 * jitter) * cut;
-      const width = Math.min((0.90 + 0.20 * jitter) * (low ? 1.95 : 1.45), verge * 0.70);
+      const width = Math.min((0.90 + 0.20 * jitter) * (low ? 2.10 : 1.56), verge * 0.70);
       tuft.scale.set(width, height, width);
       tuft.updateMatrix();
       // Fit the root plane to the hillside while stems grow vertically.
       const m = tuft.matrix.elements;
       m[1] = (dx * m[0] - ds * m[2]) / 0.8;
       m[9] = (dx * m[8] - ds * m[10]) / 0.8;
-      if (verge > 1.7 && y < 175 && i % 3 === 1) {
+      if (verge > 1.7 && y < 175 && i % 2 === 1) {
         const patchValue = noise(x / 9 + 51, s / 11 - 23);
-        if (patchValue < 0.32 || patchValue > 0.68) {
+        if (patchValue < 0.42 || patchValue > 0.58) {
           const warm = noise(x / 19 - 17, s / 22 + 31) > 0.5;
-          const color = patchValue < 0.32 ? (warm ? petals[0] : petals[2]) : (warm ? petals[1] : petals[3]);
+          const color = patchValue < 0.42 ? (warm ? petals[0] : petals[2]) : (warm ? petals[1] : petals[3]);
           blooms.push({matrix: tuft.matrix.clone(), color});
         }
       }
