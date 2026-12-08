@@ -8,6 +8,7 @@ import { Weather } from './weather.js';
 import { SnowSurface } from './snow.js';
 import { SeasonalGround } from './seasonal-ground.js';
 import { daylight, seasons } from './climate.js';
+import { updateOutcrops, outcropHeight } from './outcrops.js';
 import { Horizon, horizonRange } from './horizon.js';
 import { wayside } from './wayside.js';
 import { Treeline, timberline } from './treeline.js';
@@ -561,7 +562,7 @@ export class WorldView {
     trees.castShadow = aspens.castShadow = rocks.castShadow = true;
     trees.receiveShadow = aspens.receiveShadow = rocks.receiveShadow = shrubs.receiveShadow = true;
     chunk.add(trees, aspens, rocks, nearStones, ...scanned, shrubs);
-    this.chunks.set(id + ':' + band, { id, band, tile, chunk, groundMesh, pools, detail, trees, aspens, rocks, nearStones, scanned, shrubs, treeCount: trees.count });
+    this.chunks.set(id + ':' + band, { id, band, tile, chunk, groundMesh, outcrops: new Map(), pools, detail, trees, aspens, rocks, nearStones, scanned, shrubs, treeCount: trees.count });
     this.scene.add(chunk);
     this.terrainRevision++;
   }
@@ -571,7 +572,10 @@ export class WorldView {
     const lateral = x - this.world.centerX(s);
     const band = terrainBand(lateral);
     const chunk = this.chunks.get(id + ':' + band);
-    return chunk ? tileSurface(chunk.tile, id, s, x, band) : this.world.terrainHeight(s, lateral);
+    if (!chunk) return this.world.terrainHeight(s, lateral);
+    const ground = tileSurface(chunk.tile, id, s, x, band);
+    const patch = chunk.outcrops.get(Math.floor(x / CHUNK_LENGTH));
+    return patch ? outcropHeight(patch, id, s, x, ground) : ground;
   }
 
   updateWater(first, last, x, current) {
@@ -679,6 +683,10 @@ export class WorldView {
       }
     }
 
+    const column = Math.floor(car.x / CHUNK_LENGTH);
+    for (const entry of this.chunks.values()) {
+      updateOutcrops(this.world, entry, current, column, low ? 1 : 2, this.rockMaterial);
+    }
     this.canopy.update(car, this.chunks, this.terrainRevision);
     if (this.season === 'autumn') this.seasonalGround.updateAspens(car, this.chunks, this.terrainRevision);
     this.mountainLight.update(car, eager);

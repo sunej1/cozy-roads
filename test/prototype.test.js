@@ -5,7 +5,8 @@ import { CHUNK_LENGTH, drive, newCarState, spawnStation, roadBend, restrictedPas
 import { bandBounds, buildTerrain, buildWater, terrainBand, tileSurface, TERRAIN_COLUMNS } from '../src/terrain.js';
 import { createWorld as seededWorld, DEFAULT_SEED, parseSeed, REGION_LENGTH } from '../src/world.js';
 import { carveBedrock } from '../src/highlands.js';
-import { puddleGeometry } from '../src/world-view.js';
+import { updateOutcrops } from '../src/outcrops.js';
+import { WorldView, puddleGeometry } from '../src/world-view.js';
 import { mountainPage } from '../src/horizon.js';
 import { VEHICLES, vehicleId } from '../src/vehicles.js';
 import { RecentFrames, ResolutionBudget, summarize } from '../src/timing.js';
@@ -267,6 +268,52 @@ test('cliff relief cuts and raises drawn terrain while preserving shores and gro
     return Math.abs(mid.position[vertex * 3 + 1] - world.naturalHeight(row, lateral)) > 8;
   });
   assert.ok(displaced.length > 20);
+});
+
+test('streamed cliff chips stay grounded, clear the shoreline and support wheels on their actual faces', async () => {
+  const { Group, Matrix4, MeshBasicMaterial, Raycaster, Vector3 } = await import('three/webgpu');
+  const world = createWorld(), id = 47, band = 0, column = -2;
+  const tile = buildTerrain(world, id, band), material = new MeshBasicMaterial();
+  const entry = { id, band, tile, outcrops: new Map(), chunk: new Group() };
+  const view = { world, chunks: new Map([[id + ':' + band, entry]]) };
+  const height = (s, x) => WorldView.prototype.surfaceHeight.call(view, s, x);
+  const stream = current => updateOutcrops(world, entry, current, column, 1, material);
+  stream(id);
+  assert.equal(entry.outcrops.size, 3);
+  const { mesh } = entry.outcrops.get(column);
+  assert.ok(mesh.count > 0 && mesh.count <= 8 * 8 * 5);
+  const matrices = mesh.instanceMatrix.array.slice();
+  const vertex = new Vector3(), matrix = new Matrix4();
+  const ray = new Raycaster(new Vector3(), new Vector3(0, -1, 0));
+  let supported = 0;
+  for (let i = 0; i < mesh.count; i++) {
+    mesh.getMatrixAt(i, matrix);
+    const positions = mesh.geometry.attributes.position;
+    for (let j = 0; j < positions.count; j++) {
+      vertex.fromBufferAttribute(positions, j).applyMatrix4(matrix);
+      const s = -vertex.z, row = world.section(s), lateral = vertex.x - row.x;
+      const ground = tileSurface(tile, id, s, vertex.x);
+      assert.ok(Math.abs(lateral) > ROAD_EDGE + Math.abs(row.turnout));
+      assert.ok(world.shoreDistance(row, lateral) < 0 && vertex.y > (row.water?.level ?? 0));
+      assert.ok(vertex.y - ground <= 1.251);
+      if (positions.getY(j) < -0.54) assert.ok(vertex.y < ground);
+    }
+    // Probe inside a cap triangle, including any overlapping higher chip in its cluster.
+    const cap = new Vector3();
+    for (let j = 39; j < 42; j++) cap.add(vertex.fromBufferAttribute(positions, j));
+    cap.divideScalar(3).applyMatrix4(matrix);
+    ray.ray.origin.set(cap.x, cap.y + 10, cap.z);
+    const [hit] = ray.intersectObject(mesh);
+    const ground = tileSurface(tile, id, -cap.z, cap.x);
+    assert.ok(hit && Math.abs(height(-cap.z, cap.x) - Math.max(ground, hit.point.y)) < 0.001);
+    if (hit.point.y > ground + 0.1) supported++;
+  }
+  assert.ok(supported > 5);
+  stream(id + 4);
+  assert.equal(entry.outcrops.size, 0);
+  assert.equal(entry.chunk.children.length, 0);
+  stream(id);
+  assert.deepEqual(entry.outcrops.get(column).mesh.instanceMatrix.array, matrices);
 });
 
 test('the outer skyline keeps an isolated summit between coarse grid samples', () => {
