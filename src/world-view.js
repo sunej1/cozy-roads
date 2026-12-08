@@ -352,7 +352,8 @@ function railing(world, tile, id, start, end) {
 }
 
 export class WorldView {
-  constructor(scene, assets, world, camera) {
+  constructor(scene, assets, world, camera, renderer) {
+    this.renderer = renderer;
     this.scene = scene;
     this.world = world;
     this.low = false;
@@ -453,14 +454,16 @@ export class WorldView {
     const moonlit = mixColor(color('#394963'),color('#101d34'),smoothstep(0.01,0.65,sight.y))
       .add(color('#c8d9f4').mul(moon.add(star.mul(0.38))));
     this.sky.material.colorNode = mixColor(this.sky.material.colorNode,moonlit,this.night);
+    this.skyProbe = skyEnvironment(this.sky);
+    scene.environment = this.skyProbe.texture;
     this.mountainLight = mountainLight(world, this.sunDirection.value);
     const sunlight = this.mountainLight.visibility.mul(this.clouds.shadow);
-    this.far = atmosphere(scene, this.mountainLight.visibilityAt, this.cozy, this.sunDirection, this.airTint);
+    this.far = atmosphere(scene, this.mountainLight.visibilityAt, this.skyProbe.sample);
     const backlight = dot(positionWorld.sub(cameraPosition).normalize(), this.sunDirection).max(0).pow(3);
     for (const material of [grassMaterial, bladeMaterial, flowerMaterial, aspenMaterial]) {
       material.emissiveNode = diffuseColor.rgb.mul(backlight.mul(sunlight, 0.53).add(0.19).mul(this.airTint));
     }
-    this.water = makeWater(sunlight, assets.bedrock, this.cozy, this.sunDirection, this.airTint);
+    this.water = makeWater(sunlight, assets.bedrock, this.skyProbe.sample, this.sunDirection, this.airTint);
     // The half-resolution lake keeps the meadow clumps. Individual blades only resolve in the main view.
     camera.layers.enable(MEADOW_DETAIL_LAYER);
     this.water.reflector.getVirtualCamera(camera).layers.disable(MEADOW_DETAIL_LAYER);
@@ -668,7 +671,7 @@ export class WorldView {
 
   setLook(cozy) {
     this.cozy.value = cozy ? 1 : 0;
-    this.setClimate(this.season ?? 'autumn', this.timeOfDay ?? 'day');
+    if (this.timeOfDay) this.setClimate(this.season, this.timeOfDay);
   }
 
   setClimate(season, time) {
@@ -680,13 +683,12 @@ export class WorldView {
       this.airTint.value.set(light.air);
       this.night.value = Number(time === 'night');
       this.mountainLight.invalidate();
-      this.scene.environment?.dispose();
-      this.scene.environment = skyEnvironment(this.sunDirection.value, this.skyTint.value);
     }
     this.headlight.visible = time === 'night' || time === 'dusk';
     this.timeOfDay = time;
     this.skyLight.color.set(this.cozy.value ? '#e6d7ee' : '#c2d9f6').lerp(this.skyTint.value,0.35);
     this.skyLight.groundColor.set(plants.winter ? '#bfcee0' : '#938970');
+    this.skyProbe.update(this.renderer, this.sky.position, this.skyLight.groundColor, light.ambient * 0.32);
     this.skyLight.intensity = (this.cozy.value ? 1.14 : 0.82) * light.ambient;
     this.sun.color.set(light.sun);
     this.lowSun.color.copy(this.sun.color);

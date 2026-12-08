@@ -4,7 +4,6 @@ import { smoothstep, uniform, uv, vec3 } from 'three/tsl';
 import { GLTFLoader } from 'three/addons/loaders/GLTFLoader.js';
 import turbo from '../assets/vehicles/930.glb?url';
 import gt3rs from '../assets/vehicles/gt3rs.glb?url';
-import panorama from '../assets/vehicles/kloppenheim.jpg';
 import wagon from '../assets/vehicles/wagon.glb?url';
 import retro from '../assets/vehicles/coupe.glb?url';
 import hyper from '../assets/vehicles/hyper.glb?url';
@@ -13,16 +12,11 @@ import trail from '../assets/vehicles/offroad.glb?url';
 export async function loadVehicles() {
   const loader = new GLTFLoader().setMeshoptDecoder(MeshoptDecoder);
   const urls = { wagon, retro, hyper, trail, 930: turbo, gt3rs };
-  const [environment, ...cars] = await Promise.all([
-    new THREE.TextureLoader().loadAsync(panorama),
-    ...Object.values(urls).map((url) => loader.loadAsync(url)),
-  ]);
-  environment.mapping = THREE.EquirectangularReflectionMapping;
-  environment.colorSpace = THREE.SRGBColorSpace;
-  return new Map(Object.keys(urls).map((id, i) => [id, makeVehicle(cars[i].scene, environment)]));
+  const cars = await Promise.all(Object.values(urls).map(url => loader.loadAsync(url)));
+  return new Map(Object.keys(urls).map((id, i) => [id, makeVehicle(cars[i].scene)]));
 }
 
-function makeVehicle(root, environment) {
+function makeVehicle(root) {
   const tires = [];
   let brakeLamp;
   for (const wheel of [...root.children]) {
@@ -38,8 +32,6 @@ function makeVehicle(root, environment) {
   }
   root.traverse((object) => {
     if (!object.isMesh) return;
-    object.material.envMap = environment;
-    object.material.envMapIntensity = 1.1;
     object.castShadow = object.receiveShadow = true;
     if (object.material.name === 'RearLamps' || object.material.name === 'Light_Red') brakeLamp = object.material;
   });

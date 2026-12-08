@@ -289,9 +289,6 @@ function applyClimate(persist) {
     landscape.animate(performance.now()/1000,camera,car);
     poseScene(1);
   }
-  for (const {root} of models.values()) root.traverse(obj => {
-    if (obj.isMesh && obj.material.envMap) obj.material.envMapIntensity = 1.1 * daylight[ui.time.value].ambient;
-  });
   needsRender = true;
 }
 
@@ -679,7 +676,7 @@ async function initialize() {
   camera = new THREE.PerspectiveCamera(59, 1, 0.25, 16800);
   camera.rotation.order = 'YXZ';
   renderer.shadowMap.enabled = true;
-  landscape = new WorldView(scene, assets, world, camera);
+  landscape = new WorldView(scene, assets, world, camera, renderer);
   ui.seed.textContent = 'World seed ' + world.seed;
   try { if (localStorage.getItem('cozy-roads-look') === 'classic') ui.look.value = 'classic'; } catch {}
   const query = new URLSearchParams(location.search);

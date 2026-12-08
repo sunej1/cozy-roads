@@ -4,7 +4,7 @@ import { RELIEF_SIZE } from './highlands.js';
 import { randomFor, ROAD_EDGE } from './route.js';
 import { SkyMesh } from 'three/addons/objects/SkyMesh.js';
 import {
-  attribute, cameraPosition, color, dot, float, fog, mix, normalViewGeometry, normalWorldGeometry, positionView, positionWorld, reflector,
+  attribute, cameraPosition, color, cubeTexture, dot, float, fog, mix, normalViewGeometry, normalWorldGeometry, positionView, positionWorld, reflector,
   screenUV, smoothstep, texture, uniform, vec2, vec3, vec4,
 } from 'three/tsl';
 
@@ -12,7 +12,7 @@ import { SUN_DIRECTION } from './cloud-field.js';
 
 export const SUN = new THREE.Vector3(...SUN_DIRECTION).normalize();
 
-export function atmosphere(scene, visibilityAt, cozy, sun, airTint) {
+export function atmosphere(scene, visibilityAt, skyRadiance) {
   const far = uniform(13280);
   const ray = positionWorld.sub(cameraPosition);
   const distance = ray.length();
@@ -26,14 +26,12 @@ export function atmosphere(scene, visibilityAt, cozy, sun, airTint) {
   const extinction = distance.mul(clearAir.add(lowAir.mul(0.00042)));
   const aerial = extinction.negate().exp().oneMinus();
   const cover = smoothstep(far.mul(0.87), far, ray.xz.length());
-  const glow = dot(ray.normalize(), sun).max(0).pow(7);
-  const highAir = mix(color('#537ca4'), color('#acc9dd'), smoothstep(800, 12500, distance));
-  // Sample the air between the driver and the ridge so mist also catches sunlight.
+  // Sample above the horizon even when the driver is looking down into the valley.
+  const sight = ray.normalize();
+  const haze = skyRadiance(vec3(sight.x, sight.y.max(0.015), sight.z).normalize());
   const litAir = visibilityAt(cameraPosition.add(ray.mul(0.6)));
-  const valley = mix(color('#64819d'), color('#eacfa6'), litAir.mul(glow.mul(0.36).add(0.56)));
-  const haze = mix(mix(highAir, color('#f1d6ad'), glow.mul(0.74)), valley, lowAir.mul(0.80));
-  const evening = mix(color('#a29bb5'), color('#efc4a3'), litAir.mul(0.63).add(glow.mul(0.3)));
-  scene.fogNode = fog(mix(haze, evening, cozy.mul(mix(0.70, 0.22, smoothstep(800, 4500, distance)))).mul(airTint), aerial.max(cover));
+  const shade = mix(1, litAir.mul(0.28).add(0.72), lowAir.mul(cover.oneMinus()));
+  scene.fogNode = fog(haze.mul(shade), aerial.max(cover));
   return far;
 }
 
@@ -56,47 +54,36 @@ export function makeSky() {
   return sky;
 }
 
-export function skyEnvironment(sun = SUN, tint = new THREE.Color(0xffffff)) {
-  const width = 128;
-  const height = 64;
-  const data = new Uint16Array(width * height * 4);
-  const high = new THREE.Color('#a2c9f4');
-  const horizon = new THREE.Color('#e4eced');
-  const earth = new THREE.Color('#384235');
-  const light = new THREE.Color('#fff1d2');
-  const direction = new THREE.Vector3();
-  const sample = new THREE.Color();
-  for (let row = 0; row < height; row++) {
-    const latitude = (row + 0.5) * Math.PI / height;
-    for (let col = 0; col < width; col++) {
-      const longitude = ((col + 0.5) / width - 0.5) * Math.PI * 2;
-      direction.set(Math.sin(latitude) * Math.cos(longitude), -Math.cos(latitude), Math.sin(latitude) * Math.sin(longitude));
-      const y = direction.y;
-      sample.copy(horizon).lerp(y > 0 ? high : earth, Math.min(1, Math.abs(y) * (y > 0 ? 1.3 : 3.8)));
-      const facing = Math.max(0, sun.dot(direction));
-      const sunGlow = facing ** 24 * 0.40 + facing ** 145 * 4.8;
-      const cloud = Math.max(0, Math.sin(longitude * 3 + y * 12) * Math.sin(longitude * 7 - y * 24) - 0.05)
-        * Math.max(0, 1 - Math.abs(y - 0.30) * 3.5) * 0.46;
-      sample.lerp(light, cloud);
-      sample.r += light.r * sunGlow;
-      sample.g += light.g * sunGlow;
-      sample.b += light.b * sunGlow;
-      sample.multiply(tint);
-      const i = (row * width + col) * 4;
-      data[i] = THREE.DataUtils.toHalfFloat(sample.r);
-      data[i + 1] = THREE.DataUtils.toHalfFloat(sample.g);
-      data[i + 2] = THREE.DataUtils.toHalfFloat(sample.b);
-      data[i + 3] = THREE.DataUtils.toHalfFloat(1);
-    }
-  }
-  const map = new THREE.DataTexture(data, width, height, THREE.RGBAFormat, THREE.HalfFloatType);
-  map.mapping = THREE.EquirectangularReflectionMapping;
-  map.minFilter = map.magFilter = THREE.LinearFilter;
-  map.needsUpdate = true;
-  return map;
+export function skyEnvironment(sky) {
+  const target = new THREE.CubeRenderTarget(64, {
+    type: THREE.HalfFloatType, generateMipmaps: true, minFilter: THREE.LinearMipmapLinearFilter,
+  });
+  const capture = new THREE.Scene();
+  const camera = new THREE.CubeCamera(0.1, 10000, target);
+  const material = sky.material.clone();
+  const dome = new THREE.Mesh(sky.geometry, material);
+  dome.scale.copy(sky.scale);
+  dome.frustumCulled = false;
+  capture.add(dome);
+  const ground = uniform(new THREE.Color());
+  const sight = positionWorld.sub(cameraPosition).normalize();
+  const radiance = sky.material.colorNode.rgb;
+  // The direct light supplies the sharp solar highlight. Limit its energy in the low-resolution probe.
+  const broadLight = radiance.div(radiance.r.max(radiance.g).max(radiance.b).div(3).max(1));
+  material.colorNode = mix(ground, broadLight, smoothstep(-0.14, -0.015, sight.y));
+  return {
+    texture: target.texture,
+    sample: direction => cubeTexture(target.texture, direction).level(2).rgb,
+    update(renderer, position, groundColor, intensity) {
+      ground.value.copy(groundColor).multiplyScalar(intensity);
+      camera.position.copy(position);
+      dome.position.copy(position);
+      camera.update(renderer, capture);
+    },
+  };
 }
 
-export function makeWater(sunVisibility, bedrock, cozy, sunlight, airTint) {
+export function makeWater(sunVisibility, bedrock, skyRadiance, sunlight, airTint) {
   const clock = uniform(0);
   const anchor = new THREE.Object3D();
   anchor.rotation.x = -Math.PI / 2;
@@ -183,7 +170,6 @@ export function makeWater(sunVisibility, bedrock, cozy, sunlight, airTint) {
   const body = mix(deep, bed, transmission).mul(sunVisibility.mul(0.26).add(0.74));
 
   const glint = dot(waterNormal, sunlight.add(view).normalize()).max(0).pow(155).mul(0.64, sunVisibility);
-  const skyTint = mix(mix(color('#759fae'), color('#a3b4bf'), cozy), mix(color('#e5cbb0'), color('#ecc2a2'), cozy), dot(view.negate(), sunlight).max(0).pow(6));
   const distortion = disturbance.mul(vec2(0.105, 0.17), smoothstep(0, 2.5, depth));
   const reflectionUV = screenUV.flipX().add(distortion);
   const spread = wind.mul(0.008).add(0.004);
@@ -197,8 +183,8 @@ export function makeWater(sunVisibility, bedrock, cozy, sunlight, airTint) {
   const direction = waterNormal.mul(dot(waterNormal, view).mul(2)).sub(view);
   const banks = attribute('banks', 'vec2');
   const horizon = mix(banks.x, banks.y, smoothstep(-0.12, 0.12, direction.x)).mul(direction.x.abs());
-  const bankTint = mix(color('#415449'), color('#838879'), gust.g);
-  const cheapReflection = mix(bankTint, skyTint, smoothstep(-0.08, 0.11, direction.y.sub(horizon)));
+  const bankTint = mix(color('#415449'), color('#838879'), gust.g).mul(airTint);
+  const cheapReflection = mix(bankTint, skyRadiance(direction), smoothstep(-0.08, 0.11, direction.y.sub(horizon)));
   // The reflected sky contains an HDR solar disc. Resolve its highlight once through the wave normal.
   const softReflection = reflected.div(reflected.r.max(reflected.g).max(reflected.b).sub(0.9).max(0).mul(0.62).add(1));
   const reflectionWeight = fresnel.mul(bankCoverage, wind.mul(-0.16).add(0.48));
@@ -208,8 +194,8 @@ export function makeWater(sunVisibility, bedrock, cozy, sunlight, airTint) {
   const lowMaterial = new THREE.MeshBasicNodeMaterial();
   for (const [surface, reflection] of [[material, scenery], [lowMaterial, cheapReflection]]) {
     surface.userData.waterReflection = 0.08;
-    surface.colorNode = mix(mix(body, reflection, reflectionWeight), color('#cfdbcf'), currentFoam)
-      .add(color('#ffdfb4').mul(glint)).mul(airTint);
+    surface.colorNode = mix(mix(body.mul(airTint), reflection, reflectionWeight), color('#cfdbcf').mul(airTint), currentFoam)
+      .add(color('#ffdfb4').mul(glint, airTint));
   }
 
   return { anchor, clock, material, lowMaterial, reflector: planar.reflector };
