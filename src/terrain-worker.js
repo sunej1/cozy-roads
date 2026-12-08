@@ -9,6 +9,5 @@ self.addEventListener('message', ({ data: { id, band, seed, elevations } }) => {
   }
   const tile = buildTerrain(world, id, band);
   const buffers = [tile.position, tile.normal, tile.relief, tile.groundOffsets, tile.index];
-  if (tile.splits) buffers.push(tile.splits);
   self.postMessage({ id, band, tile }, buffers.map(buffer => buffer.buffer));
 });

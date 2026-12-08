@@ -359,15 +359,6 @@ export function makeBoulderMaterial(bedrock) {
   return material;
 }
 
-// Each minimum switches between two differently inclined faces at a sharp arris.
-function jointPlanes(bedding, joint, cross) {
-  const stagger = bedding.floor().mul(0.38197).fract();
-  const bed = bedding.fract(), seam = joint.fract(), rake = cross.add(stagger.mul(0.62)).fract();
-  return bed.mul(0.85).min(bed.oneMinus().mul(3.4))
-    .min(seam.mul(2.1)).min(seam.oneMinus().mul(4.3))
-    .min(rake.mul(3.7)).min(rake.oneMinus().mul(2.5)).toVar();
-}
-
 export function makeTerrainMaterial(reliefMap, turf, bedrock, tracks, cozy, canopyCover, winter, meadowColor, low = false, litterRelief = 0) {
   const material = new THREE.MeshStandardNodeMaterial();
   const p = positionWorld,
@@ -407,20 +398,6 @@ export function makeTerrainMaterial(reliefMap, turf, bedrock, tracks, cozy, cano
   const weathering = smoothstep(0.53, 0.78, seep).mul(smoothstep(0.32, 0.80, nWorld.y).oneMinus(), 0.36);
   const stone = mix(strata, color('#424e55'), weathering).mul(blocks.r.mul(0.86).add(ledges.r.mul(0.49), outcrop.r.mul(0.48), 0.31),
     recess.mul(0.48).add(0.63));
-  // Trace the same dipping beds over the entire wall, including faces outside the driving mesh.
-  const bedding = dot(p, vec3(0.26, 1, 0.14)).add(macro.r.sub(0.5).mul(26));
-  // This world-space fracture also cuts the driving mesh in cutCliffJoints.
-  const joint = dot(p.xz, vec2(0.81 / 37, -0.53 / 37))
-    .add(dot(p.xz, vec2(0.007, 0.018)).sin().mul(0.27), dot(p.xz, vec2(0.029, 0.012)).sin().mul(0.16)).toVar();
-  const crossJoint = dot(p, vec3(-0.29, 0.43, 0.86));
-  const beds = jointPlanes(bedding.mul(0.047).add(field.r.mul(0.29)), joint, crossJoint.mul(0.023));
-  const splinters = jointPlanes(bedding.mul(0.41).add(beds.mul(0.68), field.r.mul(0.63)),
-    joint.mul(8.6).add(beds.mul(0.41)), crossJoint.mul(0.19).add(field.r));
-  const cliff = smoothstep(0.50, 0.84, nWorld.y).oneMinus().mul(smoothstep(460, 1150, zoom).oneMinus());
-  const closeCliff = smoothstep(38, 140, zoom).oneMinus();
-  const fracture = smoothstep(0.008, 0.075, beds).oneMinus().mul(0.48)
-    .add(smoothstep(0.012, 0.10, splinters).oneMinus().mul(closeCliff, 0.32))
-    .mul(field.g.mul(0.65).add(0.40));
   const high = p.y.add(macro.r.sub(0.5).mul(110));
   // Soil gathers on benches and between ribs. Patch and grain scales break up the edges.
   const bare = nWorld.y.oneMinus().add(smoothstep(145, 510, high).mul(0.23),
@@ -453,7 +430,7 @@ export function makeTerrainMaterial(reliefMap, turf, bedrock, tracks, cozy, cano
   const talus = smoothstep(0.71, 0.82, nWorld.y).mul(smoothstep(0.86, 0.95, nWorld.y).oneMinus(),
     chute, smoothstep(190, 430, high));
   const scree = mix(color('#686d74'), color('#aaa49a'), field.b.mul(0.62).add(macro.g.mul(0.38)));
-  const bed = mix(mix(turfCover, brokenGround, thinSoil), stone.mul(fracture.mul(cliff).oneMinus()), exposed);
+  const bed = mix(mix(turfCover, brokenGround, thinSoil), stone, exposed);
   const coarse = mix(mix(bed, scree, talus), drifts, snow);
   const offsets = attribute('groundOffsets', 'vec4');
   const roadside = offsets.x.abs().sub(offsets.w.mul(offsets.x.sign()).max(0));
@@ -475,23 +452,20 @@ export function makeTerrainMaterial(reliefMap, turf, bedrock, tracks, cozy, cano
   const cliffRelief = blocks.g.mul(19).add(ledges.g.mul(4.8)).mul(exposed, talus.mul(-0.82).add(1));
   const detail = low ? float(0) : crag.mul(exposed).add(grain.b.mul(near, 0.038),
     sod.g.mul(near, exposed.oneMinus(), 0.032), gravel.mul(shoulder, 0.03));
-  const folded = beds.mul(6.2).add(splinters.mul(closeCliff, 0.62), cliffRelief.mul(0.19), detail.mul(0.46));
-  const relief = mix(cliffRelief.add(detail), folded, cliff.mul(exposed)).add(litterRelief)
-    .mul(snow.mul(-0.95).add(1), cozy.mul(-0.32).add(1)).toVar();
+  const relief = cliffRelief.add(detail, litterRelief).mul(snow.mul(-0.95).add(1), cozy.mul(-0.32).add(1)).toVar();
   const dx = positionView.dFdx();
   const dy = positionView.dFdy();
   // On nearby cliffs, let the ledge planes catch light along their actual edges.
   const plane = dx.cross(dy).normalize();
-  const facets = smoothstep(0.22, 0.64, nWorld.y.oneMinus()).mul(smoothstep(100, 480, zoom).oneMinus(), 0.83);
+  const facets = smoothstep(0.35, 0.78, nWorld.y.oneMinus()).mul(smoothstep(100, 480, zoom).oneMinus(), 0.59);
   const n = mix(normalViewGeometry, plane.mul(dot(plane, normalViewGeometry).sign()), facets).normalize();
   const across = dy.cross(n);
   const along = n.cross(dx);
   const determinant = dot(dx, across);
   // Surface-gradient bump mapping keeps the relief oriented across all three projections.
-  const survey = cliff.mul(-0.77).add(1).mul(0.73);
   const gradient = across
-    .mul(relief.dFdx().add(residual.x.mul(survey)))
-    .add(along.mul(relief.dFdy().add(residual.y.mul(survey))))
+    .mul(relief.dFdx().add(residual.x.mul(0.73)))
+    .add(along.mul(relief.dFdy().add(residual.y.mul(0.73))))
     .mul(determinant.sign());
   material.normalNode = n.mul(determinant.abs().max(0.0000001)).sub(gradient).normalize();
   return material;

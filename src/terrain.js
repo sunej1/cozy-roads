@@ -1,5 +1,4 @@
 import { CHUNK_LENGTH, mix, randomFor, ROAD_EDGE } from './route.js';
-import { cutCliffJoints, jointHeight } from './outcrops.js';
 
 export const TERRAIN_STEP = 4;
 
@@ -179,7 +178,7 @@ export function buildTerrain(world, id, band = 0) {
       }
     }
   }
-  return cutCliffJoints({ position, normal, relief, groundOffsets, index }, columns);
+  return { position, normal, relief, groundOffsets, index };
 }
 
 export function tileSurface(data, id, s, x, band = 0) {
@@ -197,13 +196,6 @@ export function tileSurface(data, id, s, x, band = 0) {
   }
   const left = right - 1;
   const u = Math.max(0, Math.min(1, (lateral - offsets[left]) / (offsets[right] - offsets[left])));
-  const face = (row * (columns - 1) + left) * 6 + (u + v <= 1 ? 0 : 3);
-  const split = data.splits?.[face / 3];
-  if (split) {
-    const at = (rows - 1) * (columns - 1) * 6 + (split - 1) * 6;
-    const clippedX = x + mix(offsets[left], offsets[right], u) - lateral;
-    return jointHeight(data, face, at, clippedX, -(id * CHUNK_LENGTH + local * TERRAIN_STEP));
-  }
   const y = (i, j) => data.position[(i * columns + j) * 3 + 1];
   const b = y(row, right);
   const c = y(row + 1, left);
