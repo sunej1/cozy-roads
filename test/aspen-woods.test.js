@@ -8,7 +8,7 @@ import { createWorld } from '../src/world.js';
 import { buildTerrain, tileSurface } from '../src/terrain.js';
 import { newCarState, ROAD_EDGE } from '../src/route.js';
 import { plantAspenWoods, woodsDensity, WOODS_TREES } from '../src/aspen-woods.js';
-import { deciduousTree } from '../src/forest.js';
+import { deciduousTree, prevailingWind, woodsWind } from '../src/forest.js';
 import { SeasonalGround } from '../src/seasonal-ground.js';
 
 test('the replay enters two-sided mixed woods with open pavement and bounded, recurring gust releases', () => {
@@ -66,44 +66,53 @@ test('the replay enters two-sided mixed woods with open pavement and bounded, re
   assert.equal(grassUnderTrees(false), summer);
   const root = new THREE.Object3D();
   root.position.set(car.x, world.roadHeight(car.s), -car.s);
-  let peak = 0, events = 0, previous = null, quiet = false;
   const before = new Map(litter.map(l => [l, [l.x, l.z]]));
-  const known = new Set(litter);
-  let blown, falling;
-  for (let i = 0; i < 360; i++) {
+  const blown = new Set(), falling = [];
+  const surfaces = l => Math.abs(l.x - world.centerX(-l.z));
+  let previous = null, events = 0, bursts = 0, quiet = false, strongSeconds = 0;
+  for (let i = 0; i < 420; i++) {
+    const previousBurst = ground.gust?.burst ?? 0;
     const strength = ground.woodsGust(car, 0.05);
-    peak = Math.max(peak, strength);
-    if (ground.gust && ground.gust !== previous) {
-      events++;
-      assert.ok(ground.gust.z < -car.s - 5);
-      const source = cells.find(c => c.x === ground.gust.x && c.z === ground.gust.z);
-      const released = source.leaves.filter(l => !known.has(l));
-      for (const leaf of released) known.add(leaf);
-      assert.equal(released.length, 48);
-      if (!falling) falling = released.map(l => [l, l.x, l.z, l.y]);
-      for (const leaf of released) {
-        assert.ok(leaf.y > source.base + 3);
-        assert.ok(source.crowns.some(p => Math.hypot(p.x - leaf.x, p.y - leaf.y, p.z - leaf.z) < 2.5));
+    assert.ok(Math.abs(woodsWind.value.z - prevailingWind.x * strength) < 1e-8);
+    assert.ok(Math.abs(woodsWind.value.w - prevailingWind.y * strength) < 1e-8);
+    if (strength > 0.8 && events === 1) strongSeconds += 0.05;
+    if (ground.gust && ground.gust !== previous) events++;
+    if (events === 1 && ground.gust?.burst > previousBurst) {
+      bursts++;
+      const drops = [];
+      for (const c of cells) {
+        for (const idx of c.active) {
+          const l = c.leaves[idx];
+          if (before.has(l)) blown.add(l);
+          else if (!falling.some(([leaf]) => leaf === l)) {
+            assert.ok(l.y > c.base + 3 && c.crowns.some(p =>
+              Math.hypot(p.x - l.x, p.y - l.y, p.z - l.z) < 2.5));
+            drops.push([l, l.x, l.z, l.y]);
+          }
+        }
       }
-      if (!blown) blown = litter.filter(l => l.airborne);
-      assert.ok(blown.some(l => paved.includes(l)) && blown.some(l => !paved.includes(l)));
+      assert.equal(drops.length, 12);
+      falling.push(...drops);
     }
     if (events && !ground.gust) quiet = true;
     previous = ground.gust;
-    ground.leaves(root, [], true, 0, 0.05, strength);
+    ground.leaves(root, [], true, 0, 0.05);
   }
-  assert.ok(events >= 2 && peak > 0.95 && quiet);
+  assert.ok(events >= 2 && strongSeconds > 3 && quiet);
+  assert.equal(bursts, 4);
   assert.ok(cells.every(c => c.mesh.count <= c.settledCount + 96));
-  const settled = blown.filter(l => !l.airborne);
-  assert.ok(settled.some(l => paved.includes(l)) && settled.some(l => !paved.includes(l)));
-  for (const leaf of settled) {
+  const landed = [...blown].filter(l => !l.airborne);
+  assert.ok(landed.some(l => surfaces(l) < ROAD_EDGE));
+  assert.ok(landed.some(l => surfaces(l) > ROAD_EDGE && surfaces(l) < ROAD_EDGE + 2));
+  assert.ok(landed.some(l => surfaces(l) > ROAD_EDGE + 5));
+  for (const leaf of landed) {
     const [x, z] = before.get(leaf);
-    assert.ok((leaf.x - x) * 0.84 - (leaf.z - z) * 0.54 > 0.75);
+    assert.ok((leaf.x - x) * prevailingWind.x + (leaf.z - z) * prevailingWind.y > 0.75);
   }
   for (const [leaf, x, z, y] of falling) {
     assert.ok(leaf.y < y - 4);
-    assert.ok((leaf.x - x) * 0.84 - (leaf.z - z) * 0.54 > 6);
+    assert.ok((leaf.x - x) * prevailingWind.x + (leaf.z - z) * prevailingWind.y > 2);
   }
   ground.clear();
-  assert.equal(ground.woodsGust({ ...car, s: 0 }, 1), 0);
+  assert.deepEqual(woodsWind.value.toArray(), [0, 0, 0, 0]);
 });

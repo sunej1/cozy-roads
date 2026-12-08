@@ -604,8 +604,8 @@ function frame(now) {
     const dt = isMoving() ? Math.min(delta / 1000, 0.13) : 0;
     const focus = freecam ?? car;
     if (landscape.season === 'autumn') {
-      const gust = groundEffects.woodsGust(focus, dt);
-      groundEffects.leaves(model.root, model.tires, grounded, Math.abs(car.speed), dt, gust);
+      groundEffects.woodsGust(focus, dt);
+      groundEffects.leaves(model.root, model.tires, grounded, Math.abs(car.speed), dt);
     }
     if (landscape.winter.value) {
       landscape.snow.contact(model.root, model.tires, grounded, (point, tx, tz, amount, side) =>

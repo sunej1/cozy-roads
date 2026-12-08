@@ -134,14 +134,19 @@ test('wind-borne strays follow pavement and banks and skip water', () => {
     assert.ok(l.x >= -12);
     assert.equal(l.y, Math.abs(l.x) < 4.4 ? 1.07 : bank(-l.z, l.x) + 0.015);
   }
-  ground.cells.set('bank', { mesh, leaves });
+  const bankLitter = { mesh, leaves, x: -11, z: -15, active: new Set() };
+  ground.cells.set('bank', bankLitter);
   const root = new THREE.Object3D(), version = mesh.instanceMatrix.version;
   ground.leaves(root, [], true, 0, 0.03);
   assert.equal(ground.leafTime.value, 0.03);
-  assert.equal(ground.leafGust.value, 0);
-  ground.leaves(root, [], true, 0, 0.03, 0.9);
-  assert.equal(ground.leafGust.value, 0.9);
+  const focus = { x: 0, s: 15, heading: 0, speed: 0 };
+  let strength = 0;
+  for (let i = 0; i < 60 && !strength; i++) strength = ground.woodsGust(focus, 0.03);
+  assert.ok(strength > 0);
+  ground.leaves(root, [], true, 0, 0.03);
   assert.equal(mesh.instanceMatrix.version, version, 'ambient motion needs no instance uploads');
+  for (let i = 0; i < 90 && !bankLitter.active.size; i++) ground.woodsGust(focus, 0.03);
+  assert.equal(bankLitter.active.size, 2, 'gusts also lift loose leaves outside the mixed woods');
 });
 
 test('tire contact flicks leaves, a fast pass lifts nearby leaves, and loose leaves settle', () => {

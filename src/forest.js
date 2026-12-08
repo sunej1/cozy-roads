@@ -29,7 +29,8 @@ flowerMaterial.normalNode = aspenMaterial.normalNode = normalViewGeometry;
 flowerMaterial.colorNode = vec4(materialColor.rgb.mul(uv().x.lessThan(0.5).select(vec3(1), instanceColor.reciprocal())), materialColor.a);
 
 export const driverEye = uniform(new THREE.Vector3());
-export const woodsWind = uniform(new THREE.Vector4());
+// xy is the gust source in world XZ. zw is its downwind vector, scaled by current strength.
+export const woodsWind = uniform(new THREE.Vector4(0, 0, 0, 0));
 for (const material of [coniferMaterial, aspenMaterial]) {
   // Thin only the foliage between the chase camera and the vehicle.
   material.alphaTestNode = Fn(() => {
@@ -54,6 +55,7 @@ for (const material of [coniferMaterial, aspenMaterial]) {
 const plantMatrix = referenceAttribute('instanceMatrix', 'mat4');
 const plantRoot = plantMatrix.element(3);
 const plantUp = plantMatrix.element(1).xyz;
+export const CROWN_SWAY = 1.1;
 export const prevailingWind = new THREE.Vector2(0.84, -0.54).normalize();
 const windDirection = vec2(prevailingWind.x, prevailingWind.y);
 const windLean = vec3(windDirection.x, -0.12, windDirection.y);
@@ -97,10 +99,9 @@ function windBend(height, amplitude, force) {
 }
 coniferMaterial.positionNode = Fn(() => positionLocal.add(windBend(8.2, 0.42, woodsGust(0.85))))();
 aspenMaterial.positionNode = Fn(() => {
-  const reach = smoothstep(3, 18, plantRoot.xz.sub(woodsWind.xy).length()).oneMinus();
-  const crown = smoothstep(2.4, 6.4, positionGeometry.y);
-  const flutter = time.mul(8).add(positionGeometry.y.mul(1.8)).sin().mul(0.18).add(0.82);
-  const shake = woodsWind.zw.mul(reach, crown, flutter);
+  const crown = smoothstep(0, 3, positionGeometry.y);
+  const flutter = time.mul(7).add(positionGeometry.y.mul(1.8)).sin().mul(0.17).add(0.83);
+  const shake = woodsWind.zw.mul(crown, CROWN_SWAY, flutter);
   return positionLocal.add(windBend(6.6, 0.51, woodsGust(0.6)), vec3(shake.x, 0, shake.y));
 })();
 understoryMaterial.positionNode = Fn(() => positionLocal.add(windBend(0.78, 0.12, woodsGust(0.22))))();
