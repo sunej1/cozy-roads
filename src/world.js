@@ -3,6 +3,7 @@ import { clamp, mix, noise, randomFor, ROAD_EDGE, smooth } from './route.js';
 
 export const DEFAULT_SEED = 83472;
 export const REGION_LENGTH = 1280;
+const BEDROCK_STEP = 32;
 
 const BIOMES = [
   { name: 'Lakeshore', hills: 6, ridge: 48, trees: 0.74 },
@@ -402,12 +403,74 @@ export function createWorld(seed = DEFAULT_SEED, elevations) {
     return bankHeight(row, lateral, base);
   }
 
+  // Classify the original slope on a shared world-space grid. The road and
+  // the relief itself must not feed back into the rock exposure mask.
+  const bedrockRows = new Map();
+  function bedrockRow(j) {
+    let grid = bedrockRows.get(j);
+    if (!grid) {
+      grid = { land: landSection(j * BEDROCK_STEP), heights: new Map(), exposure: new Map() };
+      bedrockRows.set(j, grid);
+      if (bedrockRows.size > 1024) bedrockRows.delete(bedrockRows.keys().next().value);
+    }
+    return grid;
+  }
+
+  function bedrockHeight(grid, i) {
+    const cached = grid.heights.get(i);
+    if (cached !== undefined) return cached;
+    const height = naturalHeight(grid.land, i * BEDROCK_STEP - grid.land.x);
+    grid.heights.set(i, height);
+    return height;
+  }
+
+  function rockExposure(i, j) {
+    const grid = bedrockRow(j);
+    const cached = grid.exposure.get(i);
+    if (cached !== undefined) return cached;
+    const across = bedrockHeight(grid, i + 1) - bedrockHeight(grid, i - 1);
+    const along = bedrockHeight(bedrockRow(j + 1), i) - bedrockHeight(bedrockRow(j - 1), i);
+    const exposure = smooth(0.43, 1.03, Math.hypot(across, along) / (2 * BEDROCK_STEP));
+    grid.exposure.set(i, exposure);
+    return exposure;
+  }
+
+  function rockRelief(row, lateral, ground, edge) {
+    // The outer survey already carries broader bedrock relief.
+    const foothill = 1 - smooth(2300, 3900, Math.abs(row.x - row.axis + lateral));
+    const road = smooth(edge + 15, edge + 44, Math.abs(lateral));
+    const dry = smooth(12, 43, ground - (row.water?.level ?? 0));
+    if (foothill * road * dry === 0) return 0;
+    const shore = smooth(38, 105, -shoreDistance(row, lateral));
+    if (shore === 0) return 0;
+
+    const x = row.x + lateral, s = row.s;
+    const u = x / BEDROCK_STEP, v = s / BEDROCK_STEP;
+    const i = Math.floor(u), j = Math.floor(v);
+    const exposure = mix(
+      mix(rockExposure(i, j), rockExposure(i + 1, j), u - i),
+      mix(rockExposure(i, j + 1), rockExposure(i + 1, j + 1), u - i),
+      v - j,
+    );
+    if (exposure === 0) return 0;
+
+    // Tilted rock beds break into offset blocks along oblique joints.
+    const warp = noise(x / 124 + key, s / 147);
+    const fracture = noise((x + s * 0.38) / 51 + key, (s - x * 0.22) / 83 + 1.8 * warp);
+    const ribs = smooth(0.27, 0.71, fracture) - 0.5;
+    const bed = (ground + x * 0.24 - s * 0.17 + 39 * warp + 26 * fracture) / 75;
+    const phase = bed - Math.floor(bed);
+    const shelves = smooth(0.28, 0.63, phase) - phase;
+    const joints = noise((x - s * 0.21) / 21 + key, (s + x * 0.33) / 34 + 2 * fracture);
+    return foothill * road * dry * shore * exposure * (57 * shelves + 31 * ribs + 9 * (joints - 0.5));
+  }
+
   function sampleTerrain(row, lateral) {
     const distance = Math.abs(lateral);
     if (distance <= ROAD_EDGE) return row.grade + crown(lateral);
     const ground = naturalHeight(row, lateral);
     const edge = ROAD_EDGE + Math.max(0, Math.sign(lateral) * row.turnout);
-    if (distance >= edge + 10) return ground;
+    if (distance >= edge + 10) return ground + rockRelief(row, lateral, ground, edge);
     const shoulder = row.grade - 0.022 * (distance - ROAD_EDGE);
     const run = 2 + Math.min(8, 2.8 * Math.abs(shoulder - ground));
     return mix(shoulder, ground, smooth(edge, edge + run, distance));

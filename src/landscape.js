@@ -421,9 +421,12 @@ export function makeTerrainMaterial(reliefMap, turf, bedrock, tracks, cozy, cano
   const detail = low ? float(0) : crag.mul(exposed).add(grain.b.mul(near, 0.038),
     sod.g.mul(near, exposed.oneMinus(), 0.032), gravel.mul(shoulder, 0.03));
   const relief = cliffRelief.add(detail).mul(snow.mul(-0.95).add(1), cozy.mul(-0.32).add(1)).toVar();
-  const n = normalViewGeometry.normalize();
   const dx = positionView.dFdx();
   const dy = positionView.dFdy();
+  // On nearby cliffs, let the ledge planes catch light along their actual edges.
+  const plane = dx.cross(dy).normalize();
+  const facets = smoothstep(0.35, 0.78, nWorld.y.oneMinus()).mul(smoothstep(100, 480, zoom).oneMinus(), 0.59);
+  const n = mix(normalViewGeometry, plane.mul(dot(plane, normalViewGeometry).sign()), facets).normalize();
   const across = dy.cross(n);
   const along = n.cross(dx);
   const determinant = dot(dx, across);

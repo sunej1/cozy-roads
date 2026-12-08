@@ -198,6 +198,55 @@ test('mixed-detail mountain clusters share their actual drawn edges with each ot
   assert.deepEqual(northEdge(west, 7, 2), northEdge(mountainPage(world, 1, 0, 16), 0, 0));
 });
 
+test('cliff relief cuts and raises drawn terrain while preserving shores and ground contact', async () => {
+  const { BufferAttribute, BufferGeometry, Mesh, MeshBasicMaterial, Raycaster, Vector3 } = await import('three/webgpu');
+  const world = createWorld();
+  const id = 47;
+  const tile = buildTerrain(world, id);
+  assert.deepEqual(tile, buildTerrain(createWorld(), id));
+  const terrain = new Mesh(
+    new BufferGeometry()
+      .setAttribute('position', new BufferAttribute(tile.position, 3))
+      .setIndex(new BufferAttribute(tile.index, 1)),
+    new MeshBasicMaterial(),
+  );
+  const s = 6121.5;
+  for (const lateral of [-293, -242, -145, 2.2]) {
+    const x = world.centerX(s) + lateral;
+    const ray = new Raycaster(new Vector3(x, 1500, -s), new Vector3(0, -1, 0));
+    const [hit] = ray.intersectObject(terrain);
+    assert.ok(Math.abs(hit.point.y - tileSurface(tile, id, s, x)) < 0.001);
+  }
+
+  const cliffDeltas = [];
+  let protectedShore = 0;
+  for (const vertex of new Set(tile.index)) {
+    const lateral = tile.groundOffsets[vertex * 4];
+    const shore = tile.groundOffsets[vertex * 4 + 1];
+    const row = world.section(-tile.position[vertex * 3 + 2]);
+    const y = tile.position[vertex * 3 + 1];
+    if (Math.abs(lateral) <= Math.fround(ROAD_EDGE)) {
+      assert.equal(y, Math.fround(world.roadHeight(row.s, lateral)));
+    } else if (lateral < -30 && shore >= -38) {
+      assert.equal(y, Math.fround(world.naturalHeight(row, lateral)));
+      protectedShore++;
+    } else if (lateral < -220 && lateral > -360) {
+      cliffDeltas.push(y - world.naturalHeight(row, lateral));
+    }
+  }
+  assert.ok(protectedShore > 0);
+  assert.ok(cliffDeltas.some(y => y > 8) && cliffDeltas.some(y => y < -8));
+
+  const mid = mountainPage(world, 2, 5, 32);
+  const coarseDrawn = new Set(mid.lod.flatMap(levels => Array.from(levels[2])));
+  const displaced = [...coarseDrawn].filter(vertex => {
+    const row = world.section(-mid.position[vertex * 3 + 2]);
+    const lateral = mid.groundOffsets[vertex * 4];
+    return Math.abs(mid.position[vertex * 3 + 1] - world.naturalHeight(row, lateral)) > 8;
+  });
+  assert.ok(displaced.length > 20);
+});
+
 test('the outer skyline keeps an isolated summit between coarse grid samples', () => {
   const world = {
     section: s => ({s, x: 0, turnout: 0}),
