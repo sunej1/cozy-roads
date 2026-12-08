@@ -297,7 +297,7 @@ function applyQuality() {
   low = ui.quality.value === 'low';
   useCinematic = ui.quality.value === 'cinematic';
   if (useCinematic) {
-    cinematic ??= makeCinematic(renderer, scene, camera, landscape.sun);
+    cinematic ??= makeCinematic(renderer, scene, camera, landscape.sun, landscape.weather.transmission);
     resolutionBudget.reset();
     applyRenderScale();
   }

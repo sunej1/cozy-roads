@@ -3,12 +3,15 @@ import { Break, cameraPosition, color, dot, float, Fn, If, Loop, positionWorld, 
 import { randomFor } from './route.js';
 
 const SIZE = 32;
-const CELL = 16;
+const CELL = 32;
 const SPAN = SIZE * CELL;
+// Keep the entire march inside the linearly filtered, snapped terrain grid.
+const FOG_RANGE = SPAN / 2 - CELL * 2;
 
 export class Weather {
   constructor(scene) {
     this.fog = uniform(0);
+    this.transmission = float(1).toVar('fogTransmission');
     this.rain = uniform(0);
     this.beam = uniform(0);
     this.clock = uniform(0);
@@ -24,7 +27,7 @@ export class Weather {
       return { light, origin, side };
     });
     this.origin = uniform(new THREE.Vector2());
-    this.ground = new THREE.DataTexture(new Uint16Array(SIZE * SIZE), SIZE, SIZE, THREE.RedFormat, THREE.HalfFloatType);
+    this.ground = new THREE.DataTexture(new Uint16Array(SIZE * SIZE * 2), SIZE, SIZE, THREE.RGFormat, THREE.HalfFloatType);
     this.ground.minFilter = this.ground.magFilter = THREE.LinearFilter;
     this.ground.needsUpdate = true;
 
@@ -53,28 +56,36 @@ export class Weather {
   mist(base, airTint, volume) {
     return Fn(() => {
       const result = vec4(base).toVar();
+      const transmission = this.transmission;
+      transmission.assign(1);
       If(this.fog.greaterThan(0), () => {
         const ray = positionWorld.sub(cameraPosition).toVar();
-        const length = ray.length().min(220).toVar();
+        const length = ray.length().min(FOG_RANGE).toVar();
         const dir = ray.normalize().toVar();
-        const transmission = float(1).toVar();
         const inscatter = vec3(0).toVar();
         const near = float(0).toVar();
         const ambient = color('#c3d1df').mul(airTint).add(color('#303541'));
         // Keep intervals fixed along a sightline, clipping only the last one at the visible surface.
         Loop(32, ({ i }) => {
-          const far = float(i).add(1).div(32).pow(2).mul(220).min(length).toVar();
+          const far = float(i).add(1).div(32).pow(2).mul(FOG_RANGE).min(length).toVar();
           const p = cameraPosition.add(dir.mul(near.add(far).mul(0.5))).toVar();
-          const ground = texture(this.ground, p.xz.sub(this.origin).div(SPAN)).level(0).r;
-          const h = p.y.sub(ground).max(0).toVar();
-          const parcel = vec3(p.x.add(this.clock.mul(0.52)).mul(0.0027).add(0.36),
-            h.mul(0.042).add(0.22), p.z.add(this.clock.mul(0.23)).mul(0.0036).add(0.21));
+          const terrain = texture(this.ground, p.xz.sub(this.origin).div(SPAN)).level(0).rg.toVar();
+          const ground = terrain.r;
+          const h = p.y.sub(ground.max(16)).max(0).toVar();
+          // Advancing the elevation coordinate carries the billows down through successive contours.
+          const parcel = vec3(p.x.mul(0.0024).add(p.z.mul(0.0011), this.clock.mul(0.0018)),
+            h.mul(0.003).add(0.32), ground.add(this.clock.mul(2.1)).mul(0.007).add(p.z.mul(0.0009)));
           const bank = texture3D(volume, parcel).level(0).rg.toVar();
-          const wisps = texture3D(volume, parcel.mul(vec3(2.8, 0.81, 2.8)).add(vec3(0.67, 0.1, 0.41))).level(0).r;
-          const density = bank.r.mul(wisps.mul(0.8).add(0.36), 0.085)
-            .add(h.mul(-0.28).exp().mul(0.003));
+          const billow = bank.r.mul(0.6).add(bank.g.oneMinus().mul(0.65)).clamp(0, 1).toVar();
+          const contour = ground.add(this.clock.mul(1.6), h.mul(0.28)).mul(0.28)
+            .add(p.z.mul(0.055).sin().mul(1.4), billow.mul(2.7));
+          const spill = smoothstep(-0.45, 0.9, contour.sin()).mul(smoothstep(0.12, 0.62, terrain.g),
+            billow.mul(0.65).add(0.35)).toVar();
+          const ceiling = billow.mul(36).add(32);
+          const layer = smoothstep(ceiling, ceiling.add(20), h).oneMinus();
+          const density = layer.mul(spill.mul(0.065).add(0.028));
           const passed = far.sub(near).mul(density).negate().exp().toVar();
-          const lighting = ambient.mul(bank.g.mul(0.64).add(0.53)).toVar();
+          const lighting = ambient.mul(spill.mul(0.64).add(0.83)).toVar();
           If(this.beam.greaterThan(0), () => {
             for (const { origin } of this.headlights) {
               const offset = p.sub(origin).toVar();
@@ -126,10 +137,15 @@ export class Weather {
       const z = Math.floor(eye.z / CELL) * CELL - SPAN / 2;
       if (x !== this.origin.value.x || z !== this.origin.value.y || !this.groundReady) {
         this.origin.value.set(x, z);
+        const data = this.ground.image.data;
         for (let row = 0; row < SIZE; row++) {
           for (let col = 0; col < SIZE; col++) {
             const floor = height(-(z + (row + 0.5) * CELL), x + (col + 0.5) * CELL);
-            this.ground.image.data[row * SIZE + col] = THREE.DataUtils.toHalfFloat(floor);
+            const index = 2 * (row * SIZE + col);
+            data[index] = THREE.DataUtils.toHalfFloat(floor);
+            const dx = col ? floor - THREE.DataUtils.fromHalfFloat(data[index - 2]) : 0;
+            const dz = row ? floor - THREE.DataUtils.fromHalfFloat(data[index - 2 * SIZE]) : 0;
+            data[index + 1] = THREE.DataUtils.toHalfFloat(Math.hypot(dx, dz) / CELL);
           }
         }
         this.ground.needsUpdate = true;

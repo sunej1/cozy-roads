@@ -16,7 +16,14 @@ test('fog follows the local terrain and headlights, and rain can run independent
   weather.set(true, false);
   weather.update(0, camera, model, floor);
   const { x, y: z } = weather.origin.value;
-  assert.equal(DataUtils.fromHalfFloat(weather.ground.image.data[0]), floor(-(z + 8), x + 8));
+  assert.equal(DataUtils.fromHalfFloat(weather.ground.image.data[0]), floor(-(z + 16), x + 16));
+  const interior = 2 * (weather.ground.image.width + 2);
+  const nextColumn = weather.ground.image.data.slice(interior, interior + 2);
+  assert.ok(Math.abs(DataUtils.fromHalfFloat(nextColumn[1]) - Math.hypot(1 / 8, 1 / 16)) < 0.001);
+  camera.position.x += 32;
+  weather.update(1, camera, model, floor);
+  assert.deepEqual(weather.ground.image.data.slice(interior - 2, interior), nextColumn,
+    'terrain height and slope under a fog bank stay fixed across a grid shift');
   assert.deepEqual(weather.headlights.map(({light}) => light.position.toArray()), [[22, 2.65, -50.7], [22, 2.65, -49.3]]);
   for (const {light} of weather.headlights) {
     assert.ok(light.target.position.x > light.position.x);

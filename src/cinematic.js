@@ -1,5 +1,5 @@
 import { RenderPipeline } from 'three/webgpu';
-import { color, float, mrt, normalView, output, pass, uniform, velocity, vec4 } from 'three/tsl';
+import { color, float, mix, mrt, normalView, output, pass, uniform, velocity, vec4 } from 'three/tsl';
 import { bloom } from 'three/addons/tsl/display/BloomNode.js';
 import { godrays } from 'three/addons/tsl/display/GodraysNode.js';
 import { ssr } from 'three/addons/tsl/display/SSRNode.js';
@@ -7,15 +7,17 @@ import { sss } from 'three/addons/tsl/display/SSSNode.js';
 import { ssgi } from 'three/addons/tsl/display/SSGINode.js';
 import { taau } from 'three/addons/tsl/display/TAAUNode.js';
 
-export function makeCinematic(renderer, scene, camera, sun) {
+export function makeCinematic(renderer, scene, camera, sun, fogTransmission) {
   const beauty = pass(scene, camera, { samples: 0 });
   // Pack the reflection mask beside the normal so matte terrain skips the ray march.
   const gloss = uniform(0).onObjectUpdate(({ material }) => material.userData.waterReflection
     ?? ((material.metalness || 0) * Math.max(0, 1 - (material.roughness ?? 1))));
-  beauty.setMRT(mrt({ output, motion: velocity, normal: vec4(normalView, gloss) }));
+  // TAA uses only motion.xy, leaving room for the fog transmission from the same fragment.
+  beauty.setMRT(mrt({ output, motion: vec4(velocity, fogTransmission, 1), normal: vec4(normalView, gloss) }));
   const base = beauty.getTextureNode();
   const depth = beauty.getTextureNode('depth');
-  const resolve = taau(base, depth, beauty.getTextureNode('motion'), camera);
+  const motion = beauty.getTextureNode('motion');
+  const resolve = taau(base, depth, motion, camera);
   resolve.currentFrameWeight = 0.105;
 
   const normals = beauty.getTextureNode('normal');
@@ -51,7 +53,8 @@ export function makeCinematic(renderer, scene, camera, sun) {
   const indirect = bounce.getGINode().rgb.min(0.20).mul(0.36);
   const contact = bounce.getAONode().r.mul(0.47).add(0.53);
   const air = color('#ffdaa7').mul(sunbeams.r).mul(0.23);
-  const pipeline = new RenderPipeline(renderer, vec4(resolve.rgb.mul(contact, sunContact.r).add(indirect, air, highlight, reflection.rgb.mul(normals.a)), resolve.a));
+  const lit = resolve.rgb.mul(contact, sunContact.r).add(indirect, air, reflection.rgb.mul(normals.a));
+  const pipeline = new RenderPipeline(renderer, vec4(mix(resolve.rgb, lit, motion.z).add(highlight), resolve.a));
   return {
     render: () => pipeline.render(),
     setScale: scale => beauty.setResolutionScale(scale),
