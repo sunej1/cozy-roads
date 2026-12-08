@@ -1,33 +1,42 @@
 import * as THREE from 'three/webgpu';
 import { attribute, cameraViewMatrix, cameraWorldMatrix, color, float, Fn, Loop, mix, mx_noise_float, smoothstep, uv, vec3, vec4 } from 'three/tsl';
-import { clamp, randomFor, ROAD_EDGE } from './route.js';
+import { CHUNK_LENGTH, clamp, randomFor, ROAD_EDGE } from './route.js';
 
-const CELL = 8, RADIUS = 3, LEAVES = 64, PUFFS = 384;
-const autumnColors = ['#c16d20', '#e0a231', '#a84322', '#b38036', '#823f2a'];
+const PUFFS = 384;
+const LITTER_RANGE = 38;
 const pose = new THREE.Object3D();
 const tint = new THREE.Color();
+const up = new THREE.Vector3(0, 1, 0);
+const normal = new THREE.Vector3();
 
 function leafGeometry() {
+  // Trace one blade in the same 768 × 512 aspen spray atlas used by the crown.
+  const outline = [[186, 98], [190, 96], [195, 96], [199, 98], [203, 102], [207, 108],
+    [205, 112], [200, 114], [197, 122], [193, 114], [188, 111], [184, 105]];
+  const points = [...outline, [195, 105], [182, 94], [187, 98]];
+  const positions = [], uvs = [], indices = [];
+  for (const [i, [x, y]] of points.entries()) {
+    positions.push((x - 195) * 0.0048, i === outline.length ? 0.008 : 0, (y - 105) * 0.0048);
+    uvs.push((x + 0.5) / 768, 1 - (y + 0.5) / 512);
+  }
+  for (let i = 0; i < outline.length; i++) indices.push(i, outline.length, (i + 1) % outline.length);
+  indices.push(0, 13, 14);
   const geometry = new THREE.BufferGeometry();
-  // Fold the blade along its midrib; the pointed tip and stem stay visible edge-on.
-  geometry.setAttribute('position', new THREE.Float32BufferAttribute([
-    0,0,-0.10, -0.048,0.007,-0.045, -0.054,0.015,0.018, -0.029,0.017,0.065,
-    0,0.026,0.107, 0.033,0.009,0.059, 0.054,0.012,0.012, 0.047,0.005,-0.049,
-    0,0.024,0, -0.004,0,-0.135, 0.003,0,-0.098,
-  ], 3));
-  geometry.setIndex([0,1,8,1,2,8,2,3,8,3,4,8,4,5,8,5,6,8,6,7,8,7,0,8,0,9,10]);
+  geometry.setAttribute('position', new THREE.Float32BufferAttribute(positions, 3));
+  geometry.setAttribute('uv', new THREE.Float32BufferAttribute(uvs, 2));
+  geometry.setIndex(indices);
   geometry.computeVertexNormals();
   return geometry;
 }
 
 export class SeasonalGround {
-  constructor(scene, world, height) {
+  constructor(scene, world, height, aspenMap = null) {
     this.scene = scene;
     this.world = world;
     this.height = height;
     this.cells = new Map();
     this.geometry = leafGeometry();
-    this.material = new THREE.MeshStandardNodeMaterial({ roughness: 0.83, side: THREE.DoubleSide });
+    this.material = new THREE.MeshStandardNodeMaterial({ map: aspenMap, roughness: 0.91, side: THREE.DoubleSide });
     this.wheels = [];
     this.random = randomFor(world.seed ^ 0x5630a9);
     this.particles = [];
@@ -69,101 +78,148 @@ export class SeasonalGround {
     return this.height(-z, x) + 0.015;
   }
 
-  plant(cx, cz) {
-    const mesh = new THREE.InstancedMesh(this.geometry, this.material, LEAVES);
+  plant(x, z, breadth, crownTint, seed) {
+    const random = randomFor(seed);
+    const count = Math.round(420 * breadth * breadth);
+    const mesh = new THREE.InstancedMesh(this.geometry, this.material, count);
     const leaves = [];
-    const random = randomFor(this.world.seed ^ Math.imul(cx, 73856093) ^ Math.imul(cz, 19349663));
-    const patches = Array.from({ length: 8 }, () => [(cx + random()) * CELL, (cz + random()) * CELL]);
-    for (let i = 0; i < LEAVES; i++) {
-      const center = patches[i % patches.length];
-      const x = center[0] + (random() - 0.5) * 2.5, z = center[1] + (random() - 0.5) * 2.5;
-      const row = this.world.section(-z), verge = Math.abs(x - row.x) - ROAD_EDGE;
-      const density = (verge < -1.2 ? 0.36 : 0.87) * (0.35 + 0.65 * row.trees);
-      if (random() > density) continue;
-      const y = this.floor(x, z);
-      if (y < this.world.waterLevel(-z, x) + 0.06 || y > 335) continue;
-      const leaf = { x, y, z, yaw: random() * 6.28, scale: 0.78 + random() * 0.8,
-        vx: 0, vy: 0, vz: 0, tilt: 0, spin: 0, airborne: false };
+    const drift = Math.atan2(-0.54, 0.84) + (random() - 0.5) * 0.8;
+    const radius = 3.7 * breadth;
+    for (let i = 0; i < count; i++) {
+      // Most land inside the crown. A long, tapering windrow reaches the verge.
+      const angle = random() * Math.PI * 2, r = random() ** 0.67 * radius;
+      const carry = random() ** 4 * (2 + 2.1 * breadth);
+      const px = x + Math.cos(angle) * r + Math.cos(drift) * carry;
+      const pz = z + Math.sin(angle) * r + Math.sin(drift) * carry;
+      const y = this.floor(px, pz);
+      if (y < this.world.waterLevel(-pz, px) + 0.03) continue;
+      const leaf = { x: px, y, z: pz, yaw: random() * 2 * Math.PI, scale: 0.65 + random() * 0.65,
+        phase: random() * 2 * Math.PI, vx: 0, vy: 0, vz: 0, tilt: 0, spin: 0, airborne: false };
+      this.settle(leaf, y);
       this.place(mesh, leaves.length, leaf);
-      mesh.setColorAt(leaves.length, tint.set(autumnColors[Math.floor(random() * autumnColors.length)]));
+      mesh.setColorAt(leaves.length, tint.copy(crownTint).multiplyScalar(0.67 + random() * 0.32));
       leaves.push(leaf);
     }
     mesh.count = leaves.length;
     mesh.receiveShadow = true;
     mesh.frustumCulled = false;
     this.scene.add(mesh);
-    return { mesh, leaves, cx, cz };
+    return { mesh, leaves, x, z };
+  }
+
+  updateAspens(car, chunks, revision) {
+    const cx = Math.floor(car.x / 8), cz = Math.floor(-car.s / 8);
+    if (cx === this.cx && cz === this.cz && revision === this.revision) return;
+    this.cx = cx; this.cz = cz; this.revision = revision;
+    const keep = new Set();
+    const crownTint = new THREE.Color();
+    for (const [key, { aspens, id, band }] of chunks) {
+      if (car.s < id * CHUNK_LENGTH - LITTER_RANGE || car.s > (id + 1) * CHUNK_LENGTH + LITTER_RANGE) continue;
+      const m = aspens.instanceMatrix.array;
+      for (let i = 0; i < aspens.count; i++) {
+        const offset = i * 16, x = m[offset + 12], z = m[offset + 14];
+        if (Math.hypot(x - car.x, z + car.s) > LITTER_RANGE) continue;
+        const tree = key + '/' + i;
+        keep.add(tree);
+        if (this.cells.has(tree)) continue;
+        const breadth = Math.hypot(m[offset], m[offset + 1], m[offset + 2]);
+        aspens.getColorAt(i, crownTint);
+        const seed = this.world.seed ^ Math.imul(id + 17, 73856093) ^ Math.imul(band, 19349663) ^ Math.imul(i, 15731);
+        this.cells.set(tree, this.plant(x, z, breadth, crownTint, seed));
+      }
+    }
+    for (const [key, cell] of this.cells) {
+      if (keep.has(key)) continue;
+      this.scene.remove(cell.mesh);
+      cell.mesh.dispose();
+      this.cells.delete(key);
+    }
+  }
+
+  settle(leaf, y) {
+    leaf.airborne = false;
+    leaf.y = y;
+    leaf.tilt = 0;
+    leaf.slopeX = (y - this.floor(leaf.x + 0.12, leaf.z)) / 0.12;
+    leaf.slopeZ = (y - this.floor(leaf.x, leaf.z + 0.12)) / 0.12;
   }
 
   place(mesh, index, leaf) {
     pose.position.set(leaf.x, leaf.y, leaf.z);
-    pose.rotation.set(leaf.tilt, leaf.yaw, 0.28 * leaf.tilt, 'YXZ');
+    pose.quaternion.setFromUnitVectors(up, normal.set(leaf.slopeX, 1, leaf.slopeZ).normalize());
+    pose.rotateY(leaf.yaw);
+    pose.rotateX(leaf.tilt);
     pose.scale.setScalar(leaf.scale);
     pose.updateMatrix();
     mesh.setMatrixAt(index, pose.matrix);
   }
 
   leaves(root, tires, grounded, speed, dt) {
-    const cx = Math.floor(root.position.x / CELL), cz = Math.floor(root.position.z / CELL);
-    if (this.cx !== cx || this.cz !== cz) {
-      for (const [key, cell] of this.cells) {
-        if (Math.abs(cell.cx - cx) <= RADIUS && Math.abs(cell.cz - cz) <= RADIUS) continue;
-        this.scene.remove(cell.mesh);
-        cell.mesh.dispose();
-        this.cells.delete(key);
-      }
-      for (let j = cz - RADIUS; j <= cz + RADIUS; j++) for (let i = cx - RADIUS; i <= cx + RADIUS; i++) {
-        const key = i + ',' + j;
-        if (!this.cells.has(key)) this.cells.set(key, this.plant(i, j));
-      }
-      this.cx = cx;
-      this.cz = cz;
-    }
     root.updateWorldMatrix(true, false);
     const sweeps = [];
     for (const [i, tire] of tires.entries()) {
       const end = tire.pivot.position.clone().applyMatrix4(root.matrixWorld), start = this.wheels[i];
       this.wheels[i] = grounded ? end : undefined;
-      if (!grounded || !start || speed < 0.3) continue;
+      if (!grounded || !start || speed < 0.2 || dt <= 0) continue;
       const dx = end.x - start.x, dz = end.z - start.z, length = Math.hypot(dx, dz);
-      if (length > 0.002 && length < 7) sweeps.push({ start, dx, dz, length });
+      if (length < 0.002 || length > 7) continue;
+      const gain = Math.min(speed, length / dt, 32);
+      const width = tire.halfWidth;
+      sweeps.push({ start, tx: dx / length, tz: dz / length, length, width, gain,
+        reach: width + Math.min(1.35, gain ** 2 * 0.0024), side: Math.sign(tire.pivot.position.x) || 1 });
     }
     for (const cell of this.cells.values()) {
-      if (!cell.flying && (Math.abs(cell.cx - cx) > 1 || Math.abs(cell.cz - cz) > 1)) continue;
+      if (!cell.flying && (!sweeps.length || Math.hypot(cell.x - root.position.x, cell.z - root.position.z) > 22)) continue;
       cell.flying = false;
+      let changed = false;
       for (const [i, leaf] of cell.leaves.entries()) {
         if (!leaf.airborne) {
-          for (const { start, dx, dz, length } of sweeps) {
+          let best = 0, push, outward;
+          for (const sweep of sweeps) {
+            const { start, tx, tz, length, width, reach } = sweep;
             const rx = leaf.x - start.x, rz = leaf.z - start.z;
-            const t = clamp((rx * dx + rz * dz) / (length * length), 0, 1);
-            if (Math.hypot(rx - t * dx, rz - t * dz) > 0.47) continue;
-            const gain = Math.min(speed, 23);
-            const side = (Math.sign(rx * dz - rz * dx) || 1) * gain * (0.10 + this.random() * 0.08);
-            leaf.vx = (dx * gain * 0.14 + dz * side) / length;
-            leaf.vz = (dz * gain * 0.14 - dx * side) / length;
-            leaf.vy = 0.4 + gain * (0.07 + this.random() * 0.09);
-            leaf.spin = (this.random() - 0.5) * 18;
-            leaf.airborne = true;
-            break;
+            const along = clamp(rx * tx + rz * tz, 0, length);
+            const distance = Math.hypot(rx - along * tx, rz - along * tz);
+            if (distance >= reach || Math.abs(start.y - leaf.y) > 0.9) continue;
+            const impulse = distance < width ? 1 : 0.55 * (1 - (distance - width) / (reach - width));
+            if (impulse <= best) continue;
+            best = impulse; push = sweep;
+            outward = Math.sign(rx * tz - rz * tx) || sweep.side;
           }
+          if (!push) continue;
+          const force = best * push.gain;
+          const side = outward * force * (0.18 + 0.1 * Math.sin(leaf.phase));
+          leaf.vx = push.tx * force * 0.21 + push.tz * side;
+          leaf.vz = push.tz * force * 0.21 - push.tx * side;
+          leaf.vy = Math.min(3.6, force * (0.13 + 0.07 * Math.cos(leaf.phase)));
+          leaf.spin = outward * force * (0.7 + 0.25 * Math.sin(leaf.phase));
+          leaf.airborne = true;
         }
-        if (!leaf.airborne) continue;
-        leaf.vy -= dt * 4.2;
-        const drag = Math.exp(-1.35 * dt);
-        leaf.vx *= drag; leaf.vz *= drag;
-        leaf.x += (leaf.vx + 0.37 * Math.sin(leaf.tilt)) * dt;
-        leaf.z += leaf.vz * dt;
-        leaf.y += leaf.vy * dt;
-        leaf.yaw += dt * leaf.spin;
-        leaf.tilt += dt * (3.7 + 0.55 * leaf.spin);
-        const floor = this.floor(leaf.x, leaf.z);
-        if (leaf.vy < 0 && leaf.y <= floor) {
-          leaf.airborne = false; leaf.tilt = 0; leaf.y = floor;
+        // A thin tumbling blade presents more area to the air broadside than edge-on.
+        const steps = Math.max(1, Math.ceil(dt * 60)), h = dt / steps;
+        for (let j = 0; j < steps && leaf.airborne; j++) {
+          const drag = (0.9 + 2.1 * Math.abs(Math.cos(leaf.tilt))) / leaf.scale;
+          const damp = Math.exp(-drag * h);
+          leaf.vx = damp * (leaf.vx + Math.sin(leaf.phase) * 0.9 * h);
+          leaf.vz = damp * (leaf.vz + Math.cos(leaf.phase) * 0.65 * h);
+          leaf.vy -= (9.81 + drag * leaf.vy * Math.abs(leaf.vy)) * h;
+          leaf.x += leaf.vx * h; leaf.z += leaf.vz * h; leaf.y += leaf.vy * h;
+          leaf.phase += 8 * h; leaf.yaw += h * leaf.spin;
+          leaf.tilt += h * (leaf.spin * 0.48 + 4.2 * Math.sin(leaf.phase));
+          const floor = this.floor(leaf.x, leaf.z);
+          if (leaf.y <= floor && leaf.vy <= 0) {
+            const slide = Math.exp(-7 * h);
+            leaf.y = floor; leaf.vy = 0;
+            leaf.vx *= slide; leaf.vz *= slide; leaf.spin *= slide;
+            leaf.tilt *= slide;
+            if (Math.hypot(leaf.vx, leaf.vz) < 0.22) this.settle(leaf, floor);
+          }
         }
         cell.flying ||= leaf.airborne;
         this.place(cell.mesh, i, leaf);
-        cell.mesh.instanceMatrix.needsUpdate = true;
+        changed = true;
       }
+      if (changed) cell.mesh.instanceMatrix.needsUpdate = true;
     }
   }
 

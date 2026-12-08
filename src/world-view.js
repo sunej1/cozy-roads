@@ -391,21 +391,20 @@ export class WorldView {
     this.meadow = new Meadow(scene, world, (s,x) => this.surfaceHeight(s,x), assets.leafLevels, camera.position);
     this.cozy = uniform(1);
     this.winter = uniform(0);
-    this.autumn = uniform(0);
     this.meadowColor = uniform(new THREE.Color(0xffffff));
     this.sunDirection = uniform(SUN.clone());
     this.skyTint = uniform(new THREE.Color(0xffffff));
     this.airTint = uniform(new THREE.Color(0xffffff));
     this.night = uniform(0);
-    this.seasonalGround = new SeasonalGround(scene, world, (s,x) => this.surfaceHeight(s,x));
+    this.seasonalGround = new SeasonalGround(scene, world, (s,x) => this.surfaceHeight(s,x), assets.spray);
     this.snow = new SnowSurface(scene, world, (s,x) => this.surfaceHeight(s,x));
     aspenMaterial.maskNode = this.winter.lessThan(0.5).or(uv().x.greaterThan(0.73));
     const needles = texture(assets.canopy);
     const frost = smoothstep(0.12, 0.62, normalWorldGeometry.y.add(needles.g.mul(0.65))).mul(this.winter,0.79);
     coniferMaterial.colorNode = vec4(mixColor(needles.rgb, color('#d6e1e8'), frost),needles.a);
     const reliefMap = makeReliefTexture(assets.elevations);
-    this.terrainMaterial = makeTerrainMaterial(reliefMap, assets.turf, assets.bedrock, this.tracks, this.cozy, this.canopy.cover, this.winter, this.meadowColor, false, this.autumn);
-    this.lowTerrainMaterial = makeTerrainMaterial(reliefMap, assets.turf, assets.bedrock, this.tracks, this.cozy, this.canopy.cover, this.winter, this.meadowColor, true, this.autumn);
+    this.terrainMaterial = makeTerrainMaterial(reliefMap, assets.turf, assets.bedrock, this.tracks, this.cozy, this.canopy.cover, this.winter, this.meadowColor, false);
+    this.lowTerrainMaterial = makeTerrainMaterial(reliefMap, assets.turf, assets.bedrock, this.tracks, this.cozy, this.canopy.cover, this.winter, this.meadowColor, true);
     for (const material of [this.terrainMaterial, this.lowTerrainMaterial, bladeMaterial, grassMaterial, flowerMaterial, understoryMaterial]) {
       material.aoNode = material.aoNode ? material.aoNode.mul(this.canopy.ambient) : this.canopy.ambient;
     }
@@ -643,6 +642,7 @@ export class WorldView {
     }
 
     this.canopy.update(car, this.chunks, this.terrainRevision);
+    if (this.season === 'autumn') this.seasonalGround.updateAspens(car, this.chunks, this.terrainRevision);
     this.mountainLight.update(car, eager);
     this.horizon.update(car, low, this.terrainRevision, eager);
     this.treeline.update(car, low, eager);
@@ -699,7 +699,6 @@ export class WorldView {
     if (this.winter.value && !plants.winter) this.snow.clear();
     if (this.season !== season) this.seasonalGround.clear();
     this.season = season;
-    this.autumn.value = Number(season === 'autumn');
     this.winter.value = plants.winter;
     this.meadowColor.value.set(plants.meadow);
     aspenMaterial.color.set(plants.foliage);

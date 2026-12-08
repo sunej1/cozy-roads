@@ -8,7 +8,7 @@ const world = {
   seed: 17, section: () => ({ x: 0, trees: 1 }), centerX: () => 0,
   roadHeight: () => 1, waterLevel: () => -10, shoreDistance: () => -50,
 };
-const wheel = { pivot: new THREE.Object3D() };
+const wheel = { pivot: new THREE.Object3D(), halfWidth: 0.13 };
 
 test('snow contacts stamp block tread across tile seams and eject loose powder', () => {
   const scene = new THREE.Scene(), root = new THREE.Object3D();
@@ -43,23 +43,64 @@ test('snow contacts stamp block tread across tile seams and eject loose powder',
   assert.equal(ground.puffs.count, 0);
 });
 
-test('tires sweep through actual fallen leaves that tumble, land, and clear on season change', () => {
-  const scene = new THREE.Scene(), root = new THREE.Object3D();
-  const ground = new SeasonalGround(scene, world, () => 1);
-  ground.leaves(root, [wheel], true, 0, 0);
-  const leaf = ground.cells.get('0,0').leaves[0];
-  const startX = leaf.x;
-  root.position.set(leaf.x, 1.4, leaf.z - 0.3);
-  ground.leaves(root, [wheel], false, 12, 0.02);
-  ground.leaves(root, [wheel], true, 12, 0.02);
-  root.position.z += 0.4;
-  ground.leaves(root, [wheel], true, 12, 0.02);
-  assert.ok(leaf.airborne && leaf.y > ground.floor(leaf.x, leaf.z));
-  for (let i = 0; i < 100; i++) ground.leaves(root, [wheel], false, 0, 0.033);
-  assert.equal(leaf.airborne, false);
-  assert.notEqual(leaf.x, startX);
-  assert.equal(leaf.y, ground.floor(leaf.x, leaf.z));
+function aspenGrove() {
+  const aspens = new THREE.InstancedMesh(new THREE.BufferGeometry(), new THREE.MeshBasicMaterial(), 2);
+  aspens.setMatrixAt(0, new THREE.Matrix4().makeTranslation(13, 1, -15));
+  aspens.setMatrixAt(1, new THREE.Matrix4().makeTranslation(-105, 1, -25));
+  aspens.setColorAt(0, new THREE.Color(1.6, 0.96, 0.61));
+  aspens.setColorAt(1, new THREE.Color(1.4, 0.96, 0.61));
+  return new Map([['0:0', { id: 0, band: 0, aspens }]]);
+}
+
+test('litter follows the streamed aspen crowns, including their tint and size', () => {
+  const scene = new THREE.Scene(), ground = new SeasonalGround(scene, world, () => 1);
+  const chunks = aspenGrove();
+  const car = { x: 0, s: 15 };
+  ground.updateAspens(car, new Map(), 0);
+  assert.equal(ground.cells.size, 0);
+  ground.updateAspens(car, chunks, 1);
+  assert.equal(ground.cells.size, 1);
+  const { mesh, leaves } = ground.cells.get('0:0/0');
+  assert.equal(leaves.length, 420);
+  assert.ok(leaves.every(leaf => Math.hypot(leaf.x - 13, leaf.z + 15) < 8));
+  const tint = new THREE.Color();
+  mesh.getColorAt(0, tint);
+  assert.ok(Math.abs(tint.r / tint.g - 1.6 / 0.96) < 1e-6);
+  assert.ok(Math.abs(tint.b / tint.g - 0.61 / 0.96) < 1e-6);
+  ground.updateAspens({ x: -101, s: 20 }, chunks, 1);
+  assert.deepEqual([...ground.cells.keys()], ['0:0/1']);
+  ground.updateAspens(car, chunks, 2);
+  assert.deepEqual(ground.cells.get('0:0/0').leaves[0], leaves[0]);
   ground.clear();
   assert.equal(ground.cells.size, 0);
   assert.equal(scene.children.length, 1);
+});
+
+test('tire contact flicks leaves, a fast pass lifts nearby leaves, and loose leaves settle', () => {
+  function pass(speed, distance, reverse = false) {
+    const scene = new THREE.Scene(), root = new THREE.Object3D();
+    const ground = new SeasonalGround(scene, world, () => 1);
+    ground.updateAspens({ x: 0, s: 15 }, aspenGrove(), 1);
+    const cell = ground.cells.get('0:0/0'), leaf = cell.leaves[0];
+    cell.leaves.length = 1;
+    const startX = leaf.x;
+    const step = speed * 0.03 * (reverse ? -1 : 1);
+    root.position.set(leaf.x - distance, 1.34, leaf.z - step / 2);
+    ground.leaves(root, [wheel], true, speed, 0.03);
+    root.position.z += step;
+    ground.leaves(root, [wheel], true, speed, 0.03);
+    return { leaf, ground, root, startX };
+  }
+  assert.equal(pass(2, 0.45).leaf.airborne, false);
+  assert.equal(pass(14, 1.8).leaf.airborne, false);
+  const direct = pass(14, 0.09);
+  const wake = pass(14, 0.45);
+  const reversed = pass(14, 0.09, true);
+  assert.ok(direct.leaf.vy > wake.leaf.vy && wake.leaf.vy > 0);
+  assert.ok(direct.leaf.vx > 0 && reversed.leaf.vx > 0);
+  assert.ok(direct.leaf.vz > 0 && reversed.leaf.vz < 0);
+  for (let i = 0; i < 100; i++) direct.ground.leaves(direct.root, [wheel], false, 0, 0.033);
+  assert.equal(direct.leaf.airborne, false);
+  assert.ok(direct.leaf.x > direct.startX + 0.1);
+  assert.equal(direct.leaf.y, direct.ground.floor(direct.leaf.x, direct.leaf.z));
 });

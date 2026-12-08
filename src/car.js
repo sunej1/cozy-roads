@@ -28,7 +28,8 @@ function makeVehicle(root) {
     // The caliper steers and travels with the hub while the rotor spins inside it.
     for (const part of [...wheel.children]) if (part.name.startsWith('caliper')) pivot.add(part);
     root.add(pivot);
-    tires.push({ pivot, wheel, restY: pivot.position.y, front: wheel.name.startsWith('wheel_f') });
+    const bounds = new THREE.Box3().setFromObject(wheel, true);
+    tires.push({ pivot, wheel, halfWidth: (bounds.max.x - bounds.min.x) / 2, restY: pivot.position.y, front: wheel.name.startsWith('wheel_f') });
   }
   root.traverse((object) => {
     if (!object.isMesh) return;
