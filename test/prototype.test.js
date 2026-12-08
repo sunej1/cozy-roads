@@ -151,6 +151,27 @@ test('manual steering can leave the road, turn back and reverse', () => {
   assert.ok(car.speed < 0 && car.distance > beforeReverse);
 });
 
+test('handbrake stops either direction, holds on a slope and releases to gravity', () => {
+  const world = { centerX: () => 0, routePose: () => ({ length: 1, yaw: 0 }) };
+  for (const grade of [-0.25, 0.25]) {
+    const height = s => 200 + grade * s;
+    for (const speed of [-8, 16]) {
+      const car = { ...newCarState(world), speed };
+      const step = (input) => drive(car, 1 / 120, input, false, world, height, VEHICLES.wagon);
+      const held = { handbrake: true, throttle: speed > 0, brake: speed < 0 };
+      step(held);
+      assert.ok(Math.abs(car.speed) < Math.abs(speed) && car.speed * speed > 0);
+      for (let i = 0; i < 240; i++) step(held);
+      const stopped = car.s;
+      for (let i = 0; i < 120; i++) step(held);
+      assert.ok(car.speed === 0);
+      assert.equal(car.s, stopped);
+      step({});
+      assert.ok(car.speed * grade < 0);
+    }
+  }
+});
+
 test('vehicle response differs between pavement and steep trails', () => {
   const world = { centerX: () => 0, routePose: () => ({ length: 1, yaw: 0 }) };
   const flat = () => 0;

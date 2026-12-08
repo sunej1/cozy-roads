@@ -25,15 +25,17 @@ const graph = ui.graph.getContext('2d');
 const keyMap = new Map(Object.entries({
   KeyW: 'throttle', ArrowUp: 'throttle', KeyS: 'brake', ArrowDown: 'brake',
   KeyA: 'left', ArrowLeft: 'left', KeyD: 'right', ArrowRight: 'right',
+  Space: 'handbrake',
 }));
 const flightKeys = new Map([...keyMap, ...Object.entries({
   ArrowUp: 'lookUp', ArrowDown: 'lookDown', ArrowLeft: 'lookLeft', ArrowRight: 'lookRight',
+  Space: 'up', ControlLeft: 'down', ControlRight: 'down', ShiftLeft: 'fast', ShiftRight: 'fast',
   KeyE: 'up', KeyQ: 'down',
 })]);
 const keyboard = new Set();
 const pointers = new Map();
 const input = { throttle: false, brake: false, left: false, right: false, up: false, down: false,
-  lookUp: false, lookDown: false, lookLeft: false, lookRight: false };
+  handbrake: false, fast: false, lookUp: false, lookDown: false, lookLeft: false, lookRight: false };
 let touchLookPointer = null;
 let lookX = null, lookY = 0;
 let lookYaw = 0, lookPitch = 0, lastLookTime = 0;
@@ -91,16 +93,22 @@ function resetTime() {
   nextUi = 0;
 }
 
-function setMode(next) {
-  recoveryMessageUntil = 0;
-  mode = next;
-  if ((next !== 'driving' || freecam) && document.pointerLockElement === canvas) document.exitPointerLock();
-  needsRender = true;
-  resetTime();
+function clearInput() {
   keyboard.clear();
   pointers.clear();
   touchLookPointer = null;
   lookX = null;
+  readInput();
+}
+
+function setMode(next) {
+  recoveryMessageUntil = 0;
+  mode = next;
+  if (next !== 'driving' && document.pointerLockElement === canvas) document.exitPointerLock();
+  needsRender = true;
+  resetTime();
+  clearInput();
+  if (mode === 'driving') canvas.focus({ preventScroll: true });
   lookYaw = lookPitch = 0;
   ui.intro.hidden = isMoving();
   ui.pause.hidden = !isMoving();
@@ -228,7 +236,7 @@ function poseScene(blend) {
   model.shadowStrength.value = 0.53 / (1 + lift * 3);
   driverEye.value.copy(model.root.position);
   driverEye.value.y += 0.88;
-  model.brake(!freecam && mode === 'driving' && input.brake && car.speed >= 0);
+  model.brake(!freecam && mode === 'driving' && (input.handbrake || (input.brake && car.speed >= 0)));
   model.root.rotation.set(pitch, -heading, roll + bodyLean);
   for (const { pivot, wheel, front, restY } of model.tires) {
     pivot.position.y = restY - extension;
@@ -507,7 +515,7 @@ function finishBenchmark(cancelMessage) {
   setMode(run.saved.mode);
   landscape.update(freecam ?? car, low, true);
   poseScene(1);
-  ui.benchmark.focus();
+  if (mode !== 'driving') ui.benchmark.focus();
 }
 
 function exportResult() {
@@ -523,7 +531,7 @@ function exportResult() {
 function advance(seconds) {
   accumulator += seconds;
   readInput();
-  if (input.throttle || input.brake || input.left || input.right) automatic = false;
+  if (input.throttle || input.brake || input.handbrake || input.left || input.right) automatic = false;
   while (accumulator + 1e-9 >= STEP) {
     Object.assign(previousPose, car);
     previousPose.wheelTurn = wheelTurn;
@@ -632,6 +640,9 @@ function bindControls() {
     location.assign(next);
   });
   ui.freecam.addEventListener('click', toggleFreecam);
+  for (const target of [ui.start, ui.auto, ui.restart, ui.freecam, canvas]) {
+    target.addEventListener('click', captureMouse);
+  }
   ui.pause.addEventListener('click', pauseDrive);
   ui.quality.addEventListener('change', applyQuality);
   for (const control of [ui.season, ui.time, ui.fog, ui.rain]) control.addEventListener('change', () => applyClimate(true));
@@ -657,18 +668,14 @@ function bindControls() {
       if (isMoving()) pauseDrive();
       else if (mode === 'paused') resume();
     }
-    if (mode !== 'driving' || event.altKey || event.ctrlKey || event.metaKey) return;
+    if (mode !== 'driving' || event.altKey || event.metaKey || (event.ctrlKey && !freecam)) return;
+    if (event.code === 'Space' && event.target.closest?.('button, a')) return;
     if (event.target instanceof HTMLSelectElement || !(freecam ? flightKeys : keyMap).has(event.code)) return;
     event.preventDefault();
     keyboard.add(event.code);
   });
   document.addEventListener('keyup', event => keyboard.delete(event.code));
-  window.addEventListener('blur', () => {
-    keyboard.clear();
-    pointers.clear();
-    touchLookPointer = null;
-    lookX = null;
-  });
+  window.addEventListener('blur', clearInput);
   document.addEventListener('visibilitychange', () => {
     if (!document.hidden) return;
     if (benchmark) finishBenchmark('Benchmark cancelled because the tab was hidden.');
@@ -679,7 +686,33 @@ function bindControls() {
     lookX = event.clientX;
     lookY = event.clientY;
   }
-  document.addEventListener('pointerlockchange', () => { lookX = null; });
+  const mouseHints = document.querySelectorAll('.mouse-hint');
+  function mouseHint(message) {
+    for (const hint of mouseHints) hint.textContent = message;
+  }
+  function captureFailed() {
+    mouseHint('Mouse capture unavailable · Click scenery to retry');
+  }
+  async function captureMouse(event) {
+    const mouse = event.pointerType ? event.pointerType === 'mouse'
+      : event.detail > 0 && matchMedia('(pointer: fine)').matches;
+    if (!mouse || mode !== 'driving' || document.pointerLockElement === canvas) return;
+    try {
+      await canvas.requestPointerLock();
+    } catch {
+      captureFailed();
+    }
+  }
+  document.addEventListener('pointerlockerror', captureFailed);
+  let wasLocked = false;
+  document.addEventListener('pointerlockchange', () => {
+    lookX = null;
+    const locked = document.pointerLockElement === canvas;
+    if (locked && mode !== 'driving') document.exitPointerLock();
+    if (wasLocked && !locked && mode === 'driving') pauseDrive();
+    wasLocked = locked;
+    mouseHint(locked ? 'Esc to pause' : 'Click scenery to capture mouse');
+  });
   canvas.addEventListener('pointerenter', event => {
     if (event.pointerType === 'mouse' && touchLookPointer === null) trackPointer(event);
   });
@@ -687,11 +720,7 @@ function bindControls() {
     if (event.pointerType === 'mouse' && touchLookPointer === null) lookX = null;
   });
   canvas.addEventListener('pointerdown', event => {
-    if (mode !== 'driving' || touchLookPointer !== null || event.button !== 0) return;
-    if (!freecam && event.pointerType === 'mouse') {
-      canvas.requestPointerLock?.()?.catch(() => {});
-      return;
-    }
+    if (mode !== 'driving' || touchLookPointer !== null || event.button !== 0 || event.pointerType === 'mouse') return;
     touchLookPointer = event.pointerId;
     trackPointer(event);
     canvas.setPointerCapture(event.pointerId);
@@ -703,7 +732,6 @@ function bindControls() {
     const dx = locked ? event.movementX : lookX === null ? 0 : event.clientX - lookX;
     const dy = locked ? event.movementY : lookX === null ? 0 : event.clientY - lookY;
     if (freecam) {
-      if (event.pointerId !== touchLookPointer) return;
       const sensitivity = Math.PI / canvas.clientWidth * 1.5;
       freecam.heading += dx * sensitivity;
       freecam.pitch = clamp(freecam.pitch - dy * sensitivity, -1.54, 1.54);

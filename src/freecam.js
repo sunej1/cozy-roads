@@ -6,7 +6,7 @@ export function moveFreecam(view, input, dt, height, waterLevel) {
   const forward = input.throttle - input.brake;
   const right = input.right - input.left;
   const up = input.up - input.down;
-  const step = 48 * dt / Math.max(1, Math.hypot(forward, right, up));
+  const step = (input.fast ? 144 : 48) * dt / Math.max(1, Math.hypot(forward, right, up));
   const sin = Math.sin(view.heading), cos = Math.cos(view.heading);
   view.x += (forward * sin + right * cos) * step;
   view.s += (forward * cos - right * sin) * step;

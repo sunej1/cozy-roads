@@ -11,9 +11,11 @@ npm ci
 npm run dev
 ```
 
-Open the local URL printed by Vite. Use **W** to accelerate, **A/D** to steer, and **S** to brake. Hold **S** from a stop to reverse. The arrow keys and touch controls do the same. Move the mouse to orbit around the car, or swipe on a touchscreen. Click the scenery for continuous 360° mouse turns. Press **Esc** to release the cursor. The view stays where you leave it while parked. While driving, including in reverse or on auto-drive, it eases forward after three seconds without look input. **Esc** pauses the drive. Manual steering works on and off the road. Gravity changes your speed on slopes. The suspension absorbs small crests. A fast drop can still lift all four tires, and steering takes effect again at contact. Choosing **Auto-drive** from a pause brings the car back to the road at its current point along the route.
+Open the local URL printed by Vite. Use **W** to accelerate, **A/D** to steer, and **S** to brake. Hold **S** from a stop to reverse. The arrow keys and touch controls do the same. Hold **Space** for the handbrake. It slows the car in either direction and holds it on a hill until released.
 
-Choose **Freecam** to park the car and explore. Fly with **WASD**, descend with **Q**, and climb with **E**. Use the arrow keys or drag the scenery to look around. Touchscreens have flight and height buttons. **Esc** pauses flight. Choose **Return to car** to continue driving from the same spot.
+Starting or resuming with the mouse requests cursor capture. Move the mouse to orbit the car continuously, or swipe on a touchscreen. **Esc** pauses and releases the cursor for the menus. If capture is unavailable, mouse movement still turns the camera inside the scene. Click the scenery to retry. The view stays where you leave it while parked. While driving, including in reverse or on auto-drive, it eases forward after three seconds without look input. Manual steering works on and off the road. Gravity changes your speed on slopes. The suspension absorbs small crests. A fast drop can still lift all four tires, and steering takes effect again at contact. Choosing **Auto-drive** from a pause brings the car back to the road at its current point along the route.
+
+Choose **Freecam** to park the car and explore. Fly with **WASD**, rise with **Space**, descend with **Ctrl**, and hold **Shift** to fly three times faster. **E/Q** also move up/down. Move the mouse or use the arrow keys to look around. Touchscreens have flight and height buttons and swipe to look. **Esc** pauses flight. Choose **Return to car** to continue driving from the same spot.
 
 ## Explore a world
 

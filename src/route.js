@@ -122,8 +122,9 @@ function manualStep(car, dt, input, world, vehicle, ground, snowDepth) {
     const engine = (input.throttle ? pull : 0) - (input.brake ? (reverse ? pull * 0.56 : 13) : 0);
     const slope = GRAVITY * ground.grade / Math.hypot(1, ground.grade);
     const resistance = 0.30 + 0.62 * packed + speed * (0.064 + roughness * (1.1 - vehicle.roughGrip) * 0.16);
-    const driven = car.speed + (engine - slope) * dt;
-    car.speed = Math.sign(driven) * Math.max(0, Math.abs(driven) - resistance * dt);
+    const driven = car.speed + ((input.handbrake ? 0 : engine) - slope) * dt;
+    const braking = resistance + (input.handbrake ? 14 : 0);
+    car.speed = Math.sign(driven) * Math.max(0, Math.abs(driven) - braking * dt);
     if (input.throttle && !input.brake && driven < 0 && speed < 0.1) car.speed = 0;
     if (input.brake && !input.throttle && ((!reverse && driven < 0) || (reverse && driven > 0))) car.speed = 0;
     const brakingLimit = speed - 4 * dt;

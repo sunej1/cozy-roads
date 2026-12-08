@@ -92,7 +92,7 @@ button:focus-visible, select:focus-visible { outline: 2px solid var(--accent); o
 .route { flex: 0 1 258px; min-width: 120px; }
 .route-label { display: flex; justify-content: space-between; align-items: baseline; gap: 10px; margin-bottom: 8px; font-weight: 600; }
 .route-label output { color: var(--muted); white-space: nowrap; font: .83rem ui-monospace, monospace; }
-.keys { gap: 18px; font-size: .83rem; color: #e2e8df; }
+.keys { flex-wrap: wrap; justify-content: center; gap: 4px 18px; font-size: .83rem; color: #e2e8df; }
 .keys span { gap: 4px; white-space: nowrap; }
 kbd {
   display: inline-grid;

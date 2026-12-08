@@ -10,7 +10,7 @@
   </head>
   <body data-look="cozy">
     <main id="game">
-      <canvas id="view" aria-label="The Open Road driving scene"></canvas>
+      <canvas id="view" tabindex="-1" aria-label="The Open Road driving scene"></canvas>
       <div class="vignette" aria-hidden="true"></div>
       <header class="top">
         <div class="brand">
@@ -103,7 +103,7 @@
 
       <footer class="bottom">
         <div id="flight-hint" hidden>
-          <span class="flight-keyboard">WASD to fly · Q/E down/up · Arrow keys or drag to look</span>
+          <span class="flight-keyboard">WASD to fly · Space up · Ctrl down · Shift faster · Mouse or arrows to look · <span class="mouse-hint">Click scenery to capture mouse</span></span>
           <span class="flight-swipe">Drag the scenery to look around</span>
         </div>
         <div class="route">
@@ -113,7 +113,8 @@
         <div class="keys" aria-label="Driving controls">
           <span><kbd>W</kbd><kbd>S</kbd> Drive / brake / reverse</span>
           <span><kbd>A</kbd><kbd>D</kbd> Steer</span>
-          <span>Move mouse to orbit · Click for free rotation</span>
+          <span><kbd>Space</kbd> Handbrake</span>
+          <span>Mouse to orbit · <span class="mouse-hint">Click scenery to capture mouse</span></span>
         </div>
         <div class="speed" aria-label="Vehicle speed">
           <span id="reverse" aria-label="Reverse gear" hidden>R</span><output id="speed">00</output><span>km/h</span>
