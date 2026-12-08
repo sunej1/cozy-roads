@@ -50,13 +50,12 @@ test('a completed gust leaves loose litter and bed blades at their downwind posi
   const woods = { ...world, section: s => ({ s }), aspenWoodsCenter: () => 16 };
   const ground = new SeasonalGround(new THREE.Scene(), woods, () => 1);
   const root = new THREE.Object3D(), car = { x: 8, s: 16, heading: 0, speed: 0 };
-  const cell = ground.plant(8, -16, 1, new THREE.Color(), 23);
+  const cell = ground.plant(3, -16, 1, new THREE.Color(), 23);
   cell.active = new Set();
   ground.cells.set('tree', cell);
   const bed = ground.plantBed(2, 2);
   ground.beds.set('bed', bed);
   const poses = () => [cell.mesh, bed].map(mesh => Array.from(mesh.instanceMatrix.array.slice(12, 15)));
-  const before = poses();
   const starts = [cell.mesh, bed].map(m => m.instanceMatrix.array.slice());
   ground.gustWait = 0;
   do {
@@ -64,23 +63,25 @@ test('a completed gust leaves loose litter and bed blades at their downwind posi
     ground.leaves(root, [], true, 0, 1 / 30);
   } while (ground.gust);
   const landed = poses();
-  for (let i = 0; i < landed.length; i++) {
-    assert.ok(landed[i][0] > before[i][0] + 0.5 && landed[i][2] < before[i][2] - 0.3);
-  }
   assert.ok(Math.abs(cell.leaves[0].x - landed[0][0]) < 1e-5);
   for (let i = 0; i < 30; i++) {
     ground.woodsGust(car, 1 / 30);
     ground.leaves(root, [], true, 0, 1 / 30);
   }
   assert.deepEqual(poses(), landed);
+  const lane = [], woodsFloor = [];
   for (const [k, mesh] of [cell.mesh, bed].entries()) {
-    let pinned = 0;
     for (let i = 0; i < mesh.count; i++) {
-      const j = 16 * i + 12;
-      if (starts[k][j] === mesh.instanceMatrix.array[j]) pinned++;
+      const j = 16 * i + 12, x = starts[k][j];
+      const moved = mesh.instanceMatrix.array[j] > x + 0.1;
+      if (moved) assert.ok(mesh.instanceMatrix.array[j + 2] < starts[k][j + 2]);
+      if (Math.abs(x) < 5.4) lane.push(moved);
+      if (Math.abs(x) > 15.4) woodsFloor.push(moved);
     }
-    assert.ok(pinned > 0.18 * mesh.count && pinned < 0.28 * mesh.count);
   }
+  const fraction = group => group.filter(Boolean).length / group.length;
+  assert.ok(fraction(lane) > 0.20 && fraction(lane) < 0.47);
+  assert.ok(fraction(woodsFloor) > 0.70 && fraction(woodsFloor) < 0.84);
 });
 
 test('snow contacts stamp block tread across tile seams and eject loose powder', () => {
@@ -261,22 +262,31 @@ test('the body wake lifts centerline leaves behind the bumper in either directio
     const ground = new SeasonalGround(new THREE.Scene(), world, () => 1);
     const cell = ground.plant(0, 0, 1, new THREE.Color(), 17);
     cell.active = new Set();
-    cell.mesh.count = cell.leaves.length = 1;
-    const leaf = cell.leaves[0];
-    leaf.x = leaf.z = 0; leaf.y = ground.floor(0, 0);
-    ground.place(cell.mesh, 0, leaf);
+    cell.mesh.count = cell.leaves.length = 48;
+    const heights = [], turns = [], starts = [];
+    for (const [i, leaf] of cell.leaves.entries()) {
+      leaf.x = (i % 3 - 1) * 0.75;
+      leaf.z = 0;
+      leaf.y = ground.floor(leaf.x, 0);
+      starts[i] = leaf.x;
+      heights[i] = turns[i] = 0;
+      ground.place(cell.mesh, i, leaf);
+    }
     ground.cells.set('lane', cell);
     const root = new THREE.Object3D();
-    let heightBehind = 0, turn = 0;
     for (let i = 0; i < 300; i++) {
       root.position.set(0, 1, sign * (i * 14 / 60 - 3));
       ground.leaves(root, tires, true, 14, 1 / 60);
-      if ((root.position.z - leaf.z) * sign > 2.1) {
-        heightBehind = Math.max(heightBehind, leaf.y - ground.floor(leaf.x, leaf.z));
-        turn = Math.max(turn, Math.abs(leaf.tilt));
+      for (const [j, leaf] of cell.leaves.entries()) {
+        if ((root.position.z - leaf.z) * sign < 2.1) continue;
+        heights[j] = Math.max(heights[j], leaf.y - ground.floor(leaf.x, leaf.z));
+        turns[j] = Math.max(turns[j], Math.abs(leaf.tilt));
       }
     }
-    assert.ok(heightBehind > 0.6 && turn > 0.8, `height ${heightBehind}, rotation ${turn}, direction ${sign}`);
-    assert.equal(leaf.airborne, false);
+    const centerKick = heights.some((h, i) => starts[i] === 0 && h > 0.2 && turns[i] > 0.4);
+    assert.ok(centerKick);
+    assert.ok(heights.filter(h => h < 0.45).length > heights.length / 2);
+    assert.ok(Math.max(...heights) > 0.4 && Math.max(...heights) < 1.8, String(Math.max(...heights)));
+    assert.ok(cell.leaves.every(leaf => !leaf.airborne));
   }
 });
