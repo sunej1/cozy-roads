@@ -264,9 +264,14 @@ export function makePuddles(clock) {
   const ripple = texture(mineralNoise, positionWorld.xz.mul(0.64).add(clock.mul(vec2(0.045, -0.072)))).gb.sub(0.5);
   const reflected = mirror.sample(screenUV.flipX().add(ripple.mul(0.0024)).clamp(0.002, 0.998));
   const grazing = dot(cameraPosition.sub(positionWorld).normalize(), normalWorldGeometry).abs().oneMinus();
+  // Ben Houston's wet asphalt demo keeps the darkened road grain under a separate reflection.
+  // https://threejs.org/examples/webgpu_materials_retroreflection.html
+  const reflectance = mix(0.02, 0.36, grazing.pow(5));
+  // The water absorbs 12% of the light that would otherwise reach the ground.
+  const opacity = mix(0.12, 1, reflectance);
   const material = new THREE.MeshBasicNodeMaterial({ transparent: true, depthWrite: false, alphaTest: 0.01 });
-  material.colorNode = reflected.rgb;
-  material.opacityNode = pools.mul(grazing.pow(3).mul(0.51).add(0.40));
+  material.colorNode = reflected.rgb.mul(reflectance.div(opacity));
+  material.opacityNode = pools.mul(opacity);
   material.visible = false;
   return { material, mirror };
 }
