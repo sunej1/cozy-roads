@@ -287,8 +287,8 @@ function applyClimate(persist) {
     url.searchParams.set('time', ui.time.value);
     history.replaceState(history.state, '', url);
     landscape.update(car, low, true);
-    landscape.animate(performance.now()/1000,camera,car);
     poseScene(1);
+    landscape.animate(performance.now() / 1000, camera, car, model);
   }
   needsRender = true;
 }
@@ -541,7 +541,7 @@ function frame(now) {
       groundEffects.updatePowder(camera, dt);
       landscape.snow.update(car.x,-car.s);
     } else landscape.tracks.update(now / 1000, model.root, model.tires, onGrass);
-    landscape.animate(now / 1000, camera, car);
+    landscape.animate(now / 1000, camera, car, model);
     if (useCinematic) {
       if (isMoving() && resolutionBudget.observe(delta)) applyRenderScale();
       cinematic.render();
@@ -699,7 +699,7 @@ async function initialize() {
   mode = 'ready';
   poseScene(1);
   await renderer.compileAsync(scene, camera);
-  landscape.animate(performance.now() / 1000, camera, car);
+  landscape.animate(performance.now() / 1000, camera, car, model);
   // Initialize the shadow map and PBR lookups before the depth-dependent effects.
   renderer.render(scene, camera);
   if (useCinematic) cinematic.render();

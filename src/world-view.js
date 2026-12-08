@@ -432,8 +432,6 @@ export class WorldView {
     this.markingMaterial.roughnessNode = this.weather.rain.mul(-0.62).add(0.91);
     this.rockMaterial = makeBoulderMaterial(assets.bedrock);
     this.rockModels = assets.rocks;
-    this.headlight = new THREE.SpotLight(0xffdfa6, 1450, 85, 0.42, 0.64, 1.85);
-    scene.add(this.headlight, this.headlight.target);
     this.sky = makeSky();
 
     scene.environmentIntensity = 0.48;
@@ -482,8 +480,8 @@ export class WorldView {
     this.sun.shadow.normalBias = 0.068;
     this.sun.shadow.bias = -0.00022;
     this.sun.shadow.radius = 2.12;
-    scene.fogNode = this.weather.mist(scene.fogNode, this.airTint);
-    this.sky.material.colorNode = this.weather.mist(this.sky.material.colorNode, this.airTint);
+    scene.fogNode = this.weather.mist(scene.fogNode, this.airTint, this.clouds.volume);
+    this.sky.material.colorNode = this.weather.mist(this.sky.material.colorNode, this.airTint, this.clouds.volume);
     scene.add(this.sky, this.water.anchor, this.skyLight, this.lowSun, this.sun, this.sun.target);
   }
 
@@ -687,7 +685,7 @@ export class WorldView {
       this.night.value = Number(time === 'night');
       this.mountainLight.invalidate();
     }
-    this.headlight.visible = time === 'night' || time === 'dusk';
+    this.weather.setHeadlights(time === 'night' || time === 'dusk');
     this.water.causticDay.value = Number(time !== 'night');
     this.timeOfDay = time;
     this.skyLight.color.set(this.cozy.value ? '#e6d7ee' : '#c2d9f6').lerp(this.skyTint.value,0.35);
@@ -731,15 +729,8 @@ export class WorldView {
     }
   }
 
-  animate(time, camera, car) {
-    if (this.headlight.visible) {
-      const fx = Math.sin(car.heading), fs = Math.cos(car.heading);
-      const y = this.surfaceHeight(car.s,car.x) + (car.clearance || 0);
-      this.headlight.position.set(car.x+fx*2,y+0.91,-car.s-fs*2);
-      const ahead = this.surfaceHeight(car.s+fs*18,car.x+fx*18);
-      this.headlight.target.position.set(car.x+fx*24,y+(ahead-y)*1.33-0.12,-car.s-fs*24);
-    }
-    this.weather.update(time, camera, this.headlight, (s, x) => this.surfaceHeight(s, x));
+  animate(time, camera, car, model) {
+    this.weather.update(time, camera, model, (s, x) => this.surfaceHeight(s, x));
     this.sky.position.copy(camera.position);
     this.water.clock.value = time;
     this.clouds.clock.value = time;

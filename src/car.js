@@ -35,7 +35,8 @@ function makeVehicle(root) {
     object.castShadow = object.receiveShadow = true;
     if (object.material.name === 'RearLamps' || object.material.name === 'Light_Red') brakeLamp = object.material;
   });
-  const { x: width, z: length } = new THREE.Box3().setFromObject(root, true).getSize(new THREE.Vector3());
+  const bounds = new THREE.Box3().setFromObject(root, true);
+  const { x: width, y: height, z: length } = bounds.getSize(new THREE.Vector3());
   const shadowMaterial = new THREE.MeshBasicNodeMaterial({ transparent: true, depthWrite: false, fog: false });
   const distance = uv().sub(0.5).abs().mul(2);
   shadowMaterial.colorNode = vec3(0.019, 0.025, 0.021);
@@ -47,6 +48,7 @@ function makeVehicle(root) {
   root.rotation.order = 'YXZ';
   return {
     root,
+    lampMount: new THREE.Vector3(width * 0.36, bounds.min.y + height * 0.48, bounds.min.z + 0.17),
     tires,
     contactShadow: shadow,
     shadowStrength,

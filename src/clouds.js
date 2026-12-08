@@ -78,5 +78,5 @@ export function cloudLayer(sky, sun, field, rain) {
   mask.needsUpdate = true;
   const projected = positionWorld.xz.add(sunlight.xz.mul(float(bottom).sub(positionWorld.y).div(sunlight.y.max(0.10))));
   const shadow = texture(mask, projected.add(vec2(clock.mul(3.8), clock.mul(1.3))).mul(vec2(CLOUD_SCALE_X, CLOUD_SCALE_Z))).r;
-  return { clock, shadow: shadow.mul(rain.oneMinus()) };
+  return { clock, shadow: shadow.mul(rain.oneMinus()), volume: noise };
 }
