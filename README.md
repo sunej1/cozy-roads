@@ -13,6 +13,8 @@ npm run dev
 
 Open the local URL printed by Vite. Use **W** to accelerate, **A/D** to steer, and **S** to brake. Hold **S** from a stop to reverse. The arrow keys and touch controls do the same. Move the mouse to orbit around the car, or swipe on a touchscreen. Click the scenery for continuous 360° mouse turns. Press **Esc** to release the cursor. The view stays where you leave it while parked. While driving, including in reverse or on auto-drive, it eases forward after three seconds without look input. **Esc** pauses the drive. Manual steering works on and off the road. Gravity changes your speed on slopes. The suspension absorbs small crests. A fast drop can still lift all four tires, and steering takes effect again at contact. Choosing **Auto-drive** from a pause brings the car back to the road at its current point along the route.
 
+Choose **Freecam** to park the car and explore. Fly with **WASD**, descend with **Q**, and climb with **E**. Use the arrow keys or drag the scenery to look around. Touchscreens have flight and height buttons. **Esc** pauses flight. Choose **Return to car** to continue driving from the same spot.
+
 ## Explore a world
 
 The default seed is `83472`. Choose **New world** from the start or pause screen to generate another seed. Share or reload the resulting URL to reproduce its road and scenery. You can also enter a seed directly, for example `?seed=275`. Ordinary visits and **Restart** pick a random road position. Resume keeps your position, and the trip meter starts at zero for each new drive. Add `start` in metres to replay a particular departure, such as `?seed=83472&start=6050` for a fjord.

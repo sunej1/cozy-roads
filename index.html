@@ -21,6 +21,7 @@
           <span>Cozy Roads</span>
         </div>
         <div class="toolbar">
+          <button id="freecam" hidden type="button" class="hud-button">Freecam</button>
           <button id="pause" hidden type="button" class="hud-button">Pause</button>
           <button id="performance-toggle" type="button" class="hud-button" aria-label="Performance" aria-expanded="false" aria-controls="performance">
             <svg width="16" height="16" viewBox="0 0 16 16" fill="none" aria-hidden="true">
@@ -101,6 +102,10 @@
       </section>
 
       <footer class="bottom">
+        <div id="flight-hint" hidden>
+          <span class="flight-keyboard">WASD to fly · Q/E down/up · Arrow keys or drag to look</span>
+          <span class="flight-swipe">Drag the scenery to look around</span>
+        </div>
         <div class="route">
           <div class="route-label"><span id="biome">Lakeshore</span><output id="distance">0.00 km</output></div>
           <span id="surface">Pavement</span>
@@ -118,6 +123,18 @@
       <div id="touch" class="touch" hidden aria-label="Touch driving controls">
         <div><button type="button" data-key="left" aria-label="Steer left">←</button><button type="button" data-key="right" aria-label="Steer right">→</button></div>
         <div><button type="button" data-key="brake">Brake / reverse</button><button type="button" data-key="throttle">Drive</button></div>
+      </div>
+      <div id="flight-touch" class="touch" hidden aria-label="Touch freecam controls">
+        <div>
+          <button type="button" data-key="left" aria-label="Fly left">←</button>
+          <button type="button" data-key="right" aria-label="Fly right">→</button>
+          <button type="button" data-key="brake" aria-label="Fly backwards">Back</button>
+          <button type="button" data-key="throttle" aria-label="Fly forward">Fwd</button>
+        </div>
+        <div>
+          <button type="button" data-key="down">Down</button>
+          <button type="button" data-key="up">Up</button>
+        </div>
       </div>
     </main>
     <script type="module" src="/src/main.js"></script>

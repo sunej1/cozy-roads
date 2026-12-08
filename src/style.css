@@ -205,3 +205,17 @@ body[data-look="cozy"] .text-button { background-color: #353a33ce; }
 @media (max-height: 520px) {
   .intro { top: 65px; bottom: 62px; overflow-y: auto; }
 }
+
+.flying .bottom > :not(#flight-hint), .flight-swipe { display: none; }
+#flight-hint { font-size: .9rem; text-shadow: 0 1px 4px #101918; }
+@media (pointer: coarse) {
+  .flight-keyboard { display: none; }
+  .flight-swipe { display: inline; }
+  #flight-touch { bottom: 60px; }
+  #flight-touch div { gap: 4px; }
+  #flight-touch button { min-width: 42px; padding-inline: 6px; }
+}
+@media (max-width: 520px) {
+  .top:has(#pause:not([hidden])) .brand span { display: none; }
+  #performance-toggle span { display: none; }
+}

@@ -3,6 +3,7 @@ import './style.css';
 import { loadLandscapeAssets } from './assets.js';
 import { loadVehicles } from './car.js';
 import { daylight, seasons } from './climate.js';
+import { moveFreecam } from './freecam.js';
 import { driverEye } from './forest.js';
 import { woodsDensity } from './aspen-woods.js';
 import { WorldView } from './world-view.js';
@@ -18,16 +19,21 @@ let world;
 const ui = Object.fromEntries([
   'intro', 'intro-title', 'intro-description', 'start', 'auto', 'restart', 'new-world', 'pause', 'vehicle', 'vehicle-description',
   'performance-toggle', 'performance', 'quality', 'look', 'season', 'time', 'fog', 'rain', 'resolution', 'fps', 'median', 'p95',
-  'graph', 'benchmark-status', 'benchmark', 'export', 'distance', 'biome', 'surface', 'seed', 'reverse', 'speed', 'touch',
+  'freecam', 'flight-touch', 'flight-hint', 'graph', 'benchmark-status', 'benchmark', 'export', 'distance', 'biome', 'surface', 'seed', 'reverse', 'speed', 'touch',
 ].map(id => [id, element(id)]));
 const graph = ui.graph.getContext('2d');
 const keyMap = new Map(Object.entries({
   KeyW: 'throttle', ArrowUp: 'throttle', KeyS: 'brake', ArrowDown: 'brake',
   KeyA: 'left', ArrowLeft: 'left', KeyD: 'right', ArrowRight: 'right',
 }));
+const flightKeys = new Map([...keyMap, ...Object.entries({
+  ArrowUp: 'lookUp', ArrowDown: 'lookDown', ArrowLeft: 'lookLeft', ArrowRight: 'lookRight',
+  KeyE: 'up', KeyQ: 'down',
+})]);
 const keyboard = new Set();
 const pointers = new Map();
-const input = { throttle: false, brake: false, left: false, right: false };
+const input = { throttle: false, brake: false, left: false, right: false, up: false, down: false,
+  lookUp: false, lookDown: false, lookLeft: false, lookRight: false };
 let touchLookPointer = null;
 let lookX = null, lookY = 0;
 let lookYaw = 0, lookPitch = 0, lastLookTime = 0;
@@ -49,6 +55,7 @@ let selectedVehicle = vehicleId(new URLSearchParams(location.search).get('car'))
 let models;
 let mode = 'loading';
 let automatic = false;
+let freecam = null;
 let low = false;
 let benchmark = null;
 let result = null;
@@ -86,7 +93,7 @@ function resetTime() {
 function setMode(next) {
   recoveryMessageUntil = 0;
   mode = next;
-  if (next !== 'driving' && document.pointerLockElement === canvas) document.exitPointerLock();
+  if ((next !== 'driving' || freecam) && document.pointerLockElement === canvas) document.exitPointerLock();
   needsRender = true;
   resetTime();
   keyboard.clear();
@@ -97,12 +104,17 @@ function setMode(next) {
   ui.intro.hidden = isMoving();
   ui.pause.hidden = !isMoving();
   ui.pause.textContent = mode === 'benchmark' ? 'Cancel run' : 'Pause';
-  ui.touch.hidden = mode !== 'driving';
+  ui.freecam.hidden = mode === 'benchmark';
+  ui.freecam.textContent = freecam ? 'Return to car' : 'Freecam';
+  ui.touch.hidden = mode !== 'driving' || !!freecam;
+  ui['flight-touch'].hidden = mode !== 'driving' || !freecam;
+  ui['flight-hint'].hidden = mode !== 'driving' || !freecam;
+  document.body.classList.toggle('flying', !!freecam);
   ui['benchmark'].disabled = mode === 'benchmark';
   ui.quality.disabled = mode === 'benchmark';
   ui.start.disabled = false;
   ui.auto.disabled = false;
-  ui.auto.hidden = false;
+  ui.auto.hidden = !!freecam;
   ui.restart.hidden = mode !== 'paused';
   ui['new-world'].disabled = false;
   ui.vehicle.disabled = false;
@@ -113,15 +125,16 @@ function setMode(next) {
     ui.start.textContent = 'Start drive';
     ui.auto.textContent = 'Auto-drive';
   } else if (mode === 'paused') {
-    ui['intro-title'].textContent = 'Drive paused';
-    ui['intro-description'].textContent = automatic ? 'Auto-drive will pick up where you left off.' : 'WASD or arrow keys to drive.';
-    ui.start.textContent = 'Resume drive';
+    ui['intro-title'].textContent = freecam ? 'Freecam paused' : 'Drive paused';
+    ui['intro-description'].textContent = freecam ? 'Your car is parked where you left it.' : automatic ? 'Auto-drive will pick up where you left off.' : 'WASD or arrow keys to drive.';
+    ui.start.textContent = freecam ? 'Resume freecam' : 'Resume drive';
     ui.auto.textContent = automatic ? 'Drive manually' : 'Auto-drive';
   }
   updateHud();
 }
 
 function startDrive(useAuto, restart = false) {
+  freecam = null;
   if (restart) {
     car = newCarState(world, spawnStation(location.search));
     landscape.tracks.clear();
@@ -136,6 +149,24 @@ function startDrive(useAuto, restart = false) {
   poseScene(1);
 }
 
+function toggleFreecam() {
+  if (freecam) {
+    freecam = null;
+    landscape.update(car, low, true);
+  } else {
+    freecam = { x: camera.position.x, s: -camera.position.z, y: camera.position.y,
+      heading: -camera.rotation.y, pitch: camera.rotation.x, speed: 0 };
+    car.speed = 0;
+  }
+  setMode('driving');
+  poseScene(1);
+}
+
+function resume() {
+  if (freecam) setMode('driving');
+  else startDrive(mode === 'paused' && automatic);
+}
+
 function pauseDrive() {
   if (mode === 'benchmark') {
     finishBenchmark('Benchmark cancelled.');
@@ -147,9 +178,9 @@ function pauseDrive() {
 
 function readInput() {
   for (const key of inputKeys) input[key] = false;
-  for (const key of keyboard) input[keyMap.get(key)] = true;
+  const keys = freecam ? flightKeys : keyMap;
+  for (const key of keyboard) input[keys.get(key)] = true;
   for (const key of pointers.values()) input[key] = true;
-  if (input.throttle || input.brake || input.left || input.right) automatic = false;
 }
 
 function chooseVehicle(value, persist = true) {
@@ -165,6 +196,7 @@ function chooseVehicle(value, persist = true) {
     url.searchParams.set('car', id);
     history.replaceState(history.state, '', url);
     car.speed = 0;
+    if (freecam) freecam.parkedGround = null;
     wheelTurn = 0;
     poseScene(1);
     updateHud();
@@ -181,7 +213,9 @@ function poseScene(blend) {
   const vehicle = VEHICLES[selectedVehicle];
   const forwardX = Math.sin(heading);
   const forwardS = Math.cos(heading);
-  const ground = groundPose(s, x, heading, height, vehicle, world.waterLevel(s, x));
+  // Keep the parked chassis on its original surface after its terrain tile unloads.
+  const ground = freecam?.parkedGround ?? groundPose(s, x, heading, height, vehicle, world.waterLevel(s, x));
+  if (freecam) freecam.parkedGround = ground;
   const lift = mix(previousPose.clearance ?? 0, car.clearance, alpha);
   const extension = mix(previousPose.extension ?? 0, car.extension, alpha);
   const pitch = mix(previousPose.pitch ?? ground.pitch, car.pitch ?? ground.pitch, alpha);
@@ -193,12 +227,19 @@ function poseScene(blend) {
   model.shadowStrength.value = 0.53 / (1 + lift * 3);
   driverEye.value.copy(model.root.position);
   driverEye.value.y += 0.88;
-  model.brake(mode === 'driving' && input.brake && car.speed >= 0);
+  model.brake(!freecam && mode === 'driving' && input.brake && car.speed >= 0);
   model.root.rotation.set(pitch, -heading, roll + bodyLean);
   for (const { pivot, wheel, front, restY } of model.tires) {
     pivot.position.y = restY - extension;
     pivot.rotation.y = front ? -car.steering * 0.38 : 0;
     wheel.rotation.x = -mix(previousPose.wheelTurn ?? wheelTurn, wheelTurn, alpha);
+  }
+
+  if (freecam) {
+    camera.position.set(freecam.x, freecam.y, -freecam.s);
+    camera.rotation.set(freecam.pitch, -freecam.heading, 0, 'YXZ');
+    driverEye.value.copy(camera.position);
+    return;
   }
 
   const y = model.root.position.y;
@@ -277,6 +318,7 @@ function applyLook() {
 
 function applyClimate(persist) {
   landscape.weather.set(ui.fog.value === 'on', ui.rain.value === 'on');
+  if (freecam && landscape.season !== ui.season.value) freecam.parkedGround = null;
   landscape.setClimate(ui.season.value, ui.time.value);
   if (persist) {
     const url = new URL(location.href);
@@ -287,9 +329,9 @@ function applyClimate(persist) {
     url.searchParams.set('season', ui.season.value);
     url.searchParams.set('time', ui.time.value);
     history.replaceState(history.state, '', url);
-    landscape.update(car, low, true);
+    landscape.update(freecam ?? car, low, true);
     poseScene(1);
-    landscape.animate(performance.now() / 1000, camera, car, model);
+    landscape.animate(performance.now() / 1000, camera, freecam ?? car, model);
   }
   needsRender = true;
 }
@@ -304,7 +346,7 @@ function applyQuality() {
   }
   landscape.setQuality(low);
   resize();
-  landscape.update(car, low, !isMoving());
+  landscape.update(freecam ?? car, low, !isMoving());
   resetTime();
 }
 
@@ -392,7 +434,7 @@ function updateHud() {
 function startBenchmark() {
   if (benchmark || !renderer) return;
   benchmark = {
-    saved: { car, mode, automatic, wheelTurn, snowpack: landscape.snow.pack, level: resolutionBudget.level },
+    saved: { car, freecam, mode, automatic, wheelTurn, snowpack: landscape.snow.pack, level: resolutionBudget.level },
     quality: ui.quality.value,
     width: drawingBuffer.x,
     height: drawingBuffer.y,
@@ -410,6 +452,7 @@ function startBenchmark() {
   landscape.tracks.clear();
   landscape.snow.clear();
   landscape.seasonalGround.clear();
+  freecam = null;
   car = { ...newCarState(world), speed: TOUR_SPEED };
   wheelTurn = 0;
   automatic = true;
@@ -452,7 +495,7 @@ function finishBenchmark(cancelMessage) {
   } else {
     ui['benchmark-status'].textContent = cancelMessage;
   }
-  ({ car, automatic, wheelTurn } = run.saved);
+  ({ car, freecam, automatic, wheelTurn } = run.saved);
   landscape.snow.clear();
   landscape.seasonalGround.clear();
   landscape.snow.pack = run.saved.snowpack;
@@ -461,7 +504,7 @@ function finishBenchmark(cancelMessage) {
     applyRenderScale();
   }
   setMode(run.saved.mode);
-  landscape.update(car, low, true);
+  landscape.update(freecam ?? car, low, true);
   poseScene(1);
   ui.benchmark.focus();
 }
@@ -479,6 +522,7 @@ function exportResult() {
 function advance(seconds) {
   accumulator += seconds;
   readInput();
+  if (input.throttle || input.brake || input.left || input.right) automatic = false;
   while (accumulator + 1e-9 >= STEP) {
     Object.assign(previousPose, car);
     previousPose.wheelTurn = wheelTurn;
@@ -517,6 +561,11 @@ function frame(now) {
       benchmark.maxScale = Math.max(benchmark.maxScale, scale);
       if (elapsed >= BENCHMARK_SECONDS) finishBenchmark();
     }
+  } else if (freecam && mode === 'driving') {
+    if (delta > 0) recent.add(delta);
+    readInput();
+    moveFreecam(freecam, input, Math.min(delta / 1000, 0.13), height, world.waterLevel);
+    landscape.update(freecam, low);
   } else if (mode === 'driving' && delta > 0) {
     recent.add(delta);
     advance(Math.min(delta / 1000, 0.13));
@@ -534,19 +583,20 @@ function frame(now) {
     poseScene(1 - Math.exp(-11 * Math.min(delta / 1000, 0.13)));
     const onGrass = car.clearance < 0.025 && Math.abs(model.root.position.x - world.centerX(-model.root.position.z)) > ROAD_EDGE - 1.1;
     const groundEffects = landscape.seasonalGround;
-    const grounded = isMoving() && car.clearance < 0.025;
+    const grounded = !freecam && isMoving() && car.clearance < 0.025;
     const dt = isMoving() ? Math.min(delta / 1000, 0.13) : 0;
+    const focus = freecam ?? car;
     if (landscape.season === 'autumn') {
-      const gust = groundEffects.woodsGust(car, dt);
+      const gust = groundEffects.woodsGust(focus, dt);
       groundEffects.leaves(model.root, model.tires, grounded, Math.abs(car.speed), dt, gust);
     }
     if (landscape.winter.value) {
       landscape.snow.contact(model.root, model.tires, grounded, (point, tx, tz, amount, side) =>
         groundEffects.powder(point, tx, tz, amount, side, Math.abs(car.speed)));
       groundEffects.updatePowder(camera, dt);
-      landscape.snow.update(car.x,-car.s);
-    } else landscape.tracks.update(now / 1000, model.root, model.tires, onGrass);
-    landscape.animate(now / 1000, camera, car, model);
+      landscape.snow.update(focus.x, -focus.s);
+    } else landscape.tracks.update(now / 1000, model.root, model.tires, !freecam && onGrass);
+    landscape.animate(now / 1000, camera, focus, model);
     if (useCinematic) {
       if (isMoving() && resolutionBudget.observe(delta)) applyRenderScale();
       cinematic.render();
@@ -564,7 +614,7 @@ function frame(now) {
 }
 
 function bindControls() {
-  ui.start.addEventListener('click', () => startDrive(mode === 'paused' && automatic));
+  ui.start.addEventListener('click', resume);
   ui.auto.addEventListener('click', () => startDrive(!(mode === 'paused' && automatic)));
   ui.restart.addEventListener('click', () => startDrive(false, true));
   ui.vehicle.addEventListener('change', () => chooseVehicle(ui.vehicle.value));
@@ -575,6 +625,7 @@ function bindControls() {
     next.searchParams.delete('start');
     location.assign(next);
   });
+  ui.freecam.addEventListener('click', toggleFreecam);
   ui.pause.addEventListener('click', pauseDrive);
   ui.quality.addEventListener('change', applyQuality);
   for (const control of [ui.season, ui.time, ui.fog, ui.rain]) control.addEventListener('change', () => applyClimate(true));
@@ -598,10 +649,10 @@ function bindControls() {
   document.addEventListener('keydown', event => {
     if (event.code === 'Escape' && !event.repeat) {
       if (isMoving()) pauseDrive();
-      else if (mode === 'paused') startDrive(automatic);
+      else if (mode === 'paused') resume();
     }
     if (mode !== 'driving' || event.altKey || event.ctrlKey || event.metaKey) return;
-    if (event.target instanceof HTMLSelectElement || !keyMap.has(event.code)) return;
+    if (event.target instanceof HTMLSelectElement || !(freecam ? flightKeys : keyMap).has(event.code)) return;
     event.preventDefault();
     keyboard.add(event.code);
   });
@@ -631,7 +682,7 @@ function bindControls() {
   });
   canvas.addEventListener('pointerdown', event => {
     if (mode !== 'driving' || touchLookPointer !== null || event.button !== 0) return;
-    if (event.pointerType === 'mouse') {
+    if (!freecam && event.pointerType === 'mouse') {
       canvas.requestPointerLock?.()?.catch(() => {});
       return;
     }
@@ -645,7 +696,12 @@ function bindControls() {
     const locked = document.pointerLockElement === canvas;
     const dx = locked ? event.movementX : lookX === null ? 0 : event.clientX - lookX;
     const dy = locked ? event.movementY : lookX === null ? 0 : event.clientY - lookY;
-    if (dx || dy) {
+    if (freecam) {
+      if (event.pointerId !== touchLookPointer) return;
+      const sensitivity = Math.PI / canvas.clientWidth * 1.5;
+      freecam.heading += dx * sensitivity;
+      freecam.pitch = clamp(freecam.pitch - dy * sensitivity, -1.54, 1.54);
+    } else if (dx || dy) {
       const sensitivity = (mouse ? 1 : -1) * Math.PI / canvas.clientWidth;
       const yaw = lookYaw + dx * sensitivity * (locked ? 1 : 2.5);
       lookYaw = Math.atan2(Math.sin(yaw), Math.cos(yaw));
@@ -660,7 +716,7 @@ function bindControls() {
     lookX = null;
     lastLookTime = performance.now();
   });
-  for (const button of ui.touch.querySelectorAll('button')) {
+  for (const button of document.querySelectorAll('.touch button')) {
     button.addEventListener('pointerdown', event => {
       event.preventDefault();
       button.setPointerCapture(event.pointerId);
