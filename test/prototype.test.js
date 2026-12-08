@@ -6,7 +6,7 @@ import { bandBounds, buildTerrain, buildWater, terrainBand, tileSurface, TERRAIN
 import { createWorld as seededWorld, DEFAULT_SEED, parseSeed, REGION_LENGTH } from '../src/world.js';
 import { carveBedrock } from '../src/highlands.js';
 import { updateOutcrops } from '../src/outcrops.js';
-import { WorldView, puddleGeometry } from '../src/world-view.js';
+import { WorldView, puddleGeometry, roadGeometry } from '../src/world-view.js';
 import { mountainPage } from '../src/horizon.js';
 import { VEHICLES, vehicleId } from '../src/vehicles.js';
 import { RecentFrames, ResolutionBudget, summarize } from '../src/timing.js';
@@ -63,6 +63,21 @@ test('the seed fixes the road, all terrain types recur, and lakes close off the 
   assert.ok(world.sampleTerrain(start, 0) > 0);
   assert.ok(world.sampleTerrain(start, start.lakes[0].lateral - 400) > 1);
   assert.ok(world.sampleTerrain(world.section(350), start.lakes[0].lateral) > 1);
+});
+
+test('lane wear meets across road chunks and sealant ends inside each strip', () => {
+  const world = createWorld(83472);
+  for (const id of [-1, 0, 26, 27]) {
+    const a = roadGeometry(world, id).attributes;
+    const b = roadGeometry(world, id + 1).attributes;
+    const columns = new Set(a.roadOffset.array).size;
+    for (let col = 0; col < columns; col++) {
+      const last = a.roadWear.count - columns + col;
+      assert.equal(a.roadWear.getX(last), b.roadWear.getX(col));
+      assert.equal(a.roadWear.getY(last), b.roadWear.getY(col));
+      assert.ok(a.roadWear.getZ(last) > 1 && b.roadWear.getZ(col) < -1);
+    }
+  }
 });
 
 test('puddle surfaces meet across chunks and follow the pavement and both gravel shoulders', () => {

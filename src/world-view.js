@@ -15,7 +15,7 @@ import { Treeline, timberline } from './treeline.js';
 import { Meadow, MEADOW_DETAIL_LAYER } from './meadow.js';
 import * as THREE from 'three/webgpu';
 import { mergeGeometries } from 'three/addons/utils/BufferGeometryUtils.js';
-import { CHUNK_LENGTH, mix, noise, randomFor, restrictedPassing, ROAD_EDGE, smooth } from './route.js';
+import { CHUNK_LENGTH, mix, noise, randomFor, LANE_CENTER, restrictedPassing, ROAD_EDGE, smooth } from './route.js';
 import { atmosphere, makePuddles, makeSky, makeReliefTexture, makeTerrainMaterial, makeBoulderMaterial, makeWater, skyEnvironment, SUN } from './landscape.js';
 import { applyMeadowWind, deciduousTree, aspenMaterial, coniferMaterial, grassMaterial, bladeMaterial, flowerMaterial, understory, understoryMaterial } from './forest.js';
 import { bandBounds, buildTerrain, buildWater, terrainBand, TERRAIN_STEP as STEP, tileSurface } from './terrain.js';
@@ -59,6 +59,32 @@ function strip(world, columns, start, end, step, sample) {
   const shape = geometry(position, colors, index);
   if (uv.length) shape.setAttribute('uv', new THREE.Float32BufferAttribute(uv, 2));
   shape.setAttribute('roadOffset', new THREE.Float32BufferAttribute(offsets, 1));
+  return shape;
+}
+
+export function roadGeometry(world, id) {
+  const start = id * CHUNK_LENGTH;
+  const random = randomFor(world.seed ^ Math.imul(id, 0x45d9f3b));
+  const repairStation = start + mix(14, CHUNK_LENGTH - 14, random());
+  const repairCenter = mix(-3, 3, random());
+  const repairSpan = mix(1, 3.7, random());
+  const repairSlope = mix(-1.2, 1.2, random());
+  const repairWidth = random() < 0.68 ? mix(0.027, 0.051, random()) : 0;
+  const wear = [];
+  const shape = strip(world, roadColumns, start, start + CHUNK_LENGTH, STEP, (s, lateral) => {
+    const mottling = noise(lateral * 0.95 + 1, s / 4);
+    const roadDust = 0.16 * smooth(2.9, ROAD_EDGE, Math.abs(lateral));
+    mineral.copy(asphalt).multiplyScalar(0.88 + mottling * 0.24 + roadDust);
+
+    // Absolute station keeps both paths continuous when the next road strip streams in.
+    const wander = (noise(Math.sign(lateral) * 9, s / 13) - 0.5) * 0.48;
+    const polish = mix(0.14, 1, smooth(0.16, 0.81, noise(lateral * 0.85, s / 17)));
+    const dx = lateral - repairCenter;
+    const seam = dx * repairSlope + (noise(lateral * 1.7, repairStation) - 0.5) * 0.85;
+    wear.push(wander, polish, s - repairStation - seam, repairWidth * (1 - Math.abs(dx) / repairSpan));
+    return { y: world.roadHeight(s, lateral) + 0.03, color: mineral };
+  });
+  shape.setAttribute('roadWear', new THREE.Float32BufferAttribute(wear, 4));
   return shape;
 }
 
@@ -481,9 +507,24 @@ export class WorldView {
       normalScale: new THREE.Vector2(0.58, 0.58), roughnessMap: assets.rough, roughness: 0.97,
     });
     const pavement = texture(assets.pavement);
-    // Preserve the aggregate detail while weathering the brown binder toward grey.
-    this.roadMaterial.colorNode = mixColor(vec3(luminance(pavement.rgb)), pavement.rgb, 0.21).mul(1.53, attribute('color','vec3'));
-    const wetEdge = varying(smoothstep(2.1, ROAD_EDGE, attribute('roadOffset', 'float').abs()));
+    const lateral = attribute('roadOffset', 'float');
+    const wear = attribute('roadWear', 'vec4');
+    const grain = texture(assets.rough).g;
+    const wheelDistance = lateral.sub(wear.x).abs().sub(LANE_CENTER).abs().sub(0.81).abs();
+    const tracks = smoothstep(0.10, wear.y.mul(0.29).add(0.46), wheelDistance).oneMinus()
+      .mul(wear.y);
+
+    // The signed distance crosses zero only at the repair. Taper both ends and filter the narrow seal at distance.
+    const kink = lateral.mul(1.24).add(positionWorld.z.mul(0.023)).fract().sub(0.5).abs().mul(0.31);
+    const distance = wear.z.add(kink, grain.sub(0.87).mul(0.36));
+    const footprint = distance.fwidth().max(0.008);
+    const width = wear.w.max(0);
+    const seal = smoothstep(width, width.add(footprint), distance.abs()).oneMinus()
+      .mul(width.mul(2).div(footprint).min(1));
+
+    const binder = mixColor(vec3(luminance(pavement.rgb)), pavement.rgb, 0.21).mul(1.53, attribute('color', 'vec3'));
+    this.roadMaterial.colorNode = binder.mul(tracks.mul(-0.48).add(1), seal.mul(-0.58).add(1));
+    const wetEdge = varying(smoothstep(2.1, ROAD_EDGE, lateral.abs()));
     const frostAtEdge = wetEdge.pow(4)
       .mul(smoothstep(0.42, 0.68, texture(assets.rough, positionWorld.xz.div(3.5)).r), this.winter, 0.58);
     this.roadMaterial.colorNode = mixColor(this.roadMaterial.colorNode, color('#c2cbd0'), frostAtEdge);
@@ -491,7 +532,8 @@ export class WorldView {
     const puddles = smoothstep(0.28, 0.69, texture(assets.rough, positionWorld.xz.div(17)).g);
     const wet = this.weather.rain.mul(this.winter.oneMinus(), puddles.mul(0.52).add(edgeWet, 0.24).min(1));
     this.roadMaterial.colorNode = this.roadMaterial.colorNode.mul(wet.mul(-0.55).add(1));
-    this.roadMaterial.roughnessNode = mixColor(texture(assets.rough).g.mul(0.97), 0.075, wet);
+    const dryRoughness = mixColor(grain.mul(0.97, tracks.mul(-0.14).add(1)), 0.54, seal);
+    this.roadMaterial.roughnessNode = mixColor(dryRoughness, 0.075, wet);
     const paintGrain = texture(assets.pavement, positionWorld.xz.div(5.8)).r;
     this.markingMaterial = new THREE.MeshStandardNodeMaterial({ vertexColors: true, roughness: 0.91 });
     this.markingMaterial.colorNode = vec3(smoothstep(0.017, 0.085, paintGrain).mul(0.45).add(0.51));
@@ -574,13 +616,7 @@ export class WorldView {
     for (const mesh of detail) chunk.add(mesh);
     let pools;
     if (band === 0) {
-      const road = new THREE.Mesh(strip(world, roadColumns, start, end, STEP, (s, lateral) => {
-        const mottling = noise(lateral * 0.95 + 1, s / 4);
-        const roadDust = 0.16 * smooth(2.9, ROAD_EDGE, Math.abs(lateral));
-        const traffic = 0.12 * (1 - smooth(0.15, 1.1, Math.abs(Math.abs(Math.abs(lateral) - 2.15) - 0.8)));
-        mineral.copy(asphalt).multiplyScalar(0.88 + mottling * 0.24 + roadDust - traffic);
-        return { y: world.roadHeight(s, lateral) + 0.03, color: mineral };
-      }), this.roadMaterial);
+      const road = new THREE.Mesh(roadGeometry(world, id), this.roadMaterial);
       pools = new THREE.Mesh(puddleGeometry(world, tile, id), this.puddles.material);
       const lines = new THREE.Mesh(markings(world, start, end), this.markingMaterial);
       road.receiveShadow = lines.receiveShadow = true;
