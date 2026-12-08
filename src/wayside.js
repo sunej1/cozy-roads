@@ -2,7 +2,6 @@ import * as THREE from 'three/webgpu';
 import { mergeGeometries } from 'three/addons/utils/BufferGeometryUtils.js';
 import { CHUNK_LENGTH, noise, randomFor, roadBend, ROAD_EDGE } from './route.js';
 import { tileSurface } from './terrain.js';
-import { erodedOverlook } from './eroded-overlook.js';
 
 const timber = new THREE.MeshStandardMaterial({ vertexColors: true, roughness: 0.96 });
 const rushMaterial = new THREE.MeshStandardMaterial({ vertexColors: true, roughness: 0.93, side: THREE.DoubleSide });
@@ -107,8 +106,6 @@ export function wayside(world, tile, id, rock, rockMaterial) {
   }
   const lake = world.biomeAt((start + end) / 2).lake;
   if (lake) {
-    const shelter = erodedOverlook(world, tile, id, lake);
-    if (shelter) result.push(shelter);
     for (const ds of [-10, -4.5, 0, 4.5, 10]) {
       const s = lake.overlook + ds;
       if (s < start || s >= end) continue;

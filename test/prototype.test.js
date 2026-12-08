@@ -627,8 +627,8 @@ test('fjords have a deep tidal trough, a winding outlet, a widening sound and sl
   }
 });
 
-test('overlooks provide a dry gravel apron and one set of fixtures across tile boundaries', async () => {
-  const { BoxGeometry, MeshBasicMaterial, Raycaster, Vector3 } = await import('three/webgpu');
+test('overlooks provide a dry gravel apron and one set of furniture across tile boundaries', async () => {
+  const { BoxGeometry, MeshBasicMaterial } = await import('three/webgpu');
   const { wayside } = await import('../src/wayside.js');
   const rock = new BoxGeometry(), material = new MeshBasicMaterial();
   for (const seed of [0, DEFAULT_SEED, 4294967295]) {
@@ -639,41 +639,12 @@ test('overlooks provide a dry gravel apron and one set of fixtures across tile b
       assert.equal(world.turnoutWidth(s), 12 * lake.side);
       for (const d of [-49, 49]) assert.equal(Math.abs(world.turnoutWidth(s + d)), 0);
       const counts = {};
-      for (let id = Math.floor((s - 25) / CHUNK_LENGTH); id <= Math.floor((s + 25) / CHUNK_LENGTH); id++) {
+      for (let id = Math.floor((s - 12) / CHUNK_LENGTH); id <= Math.floor((s + 12) / CHUNK_LENGTH); id++) {
         const tile = buildTerrain(world, id);
         const fixtures = wayside(world, tile, id, rock, material);
         const rebuilt = wayside(world, tile, id, rock, material);
-        assert.deepEqual(fixtures.map(mesh => mesh.name), rebuilt.map(mesh => mesh.name));
-        for (const [index, mesh] of fixtures.entries()) {
-          if (mesh.name === 'Eroded stone shelter') {
-            counts[mesh.name] = (counts[mesh.name] ?? 0) + 1;
-            const { position, shelterVisibility } = mesh.geometry.attributes;
-            const { attributes } = rebuilt[index].geometry;
-            assert.deepEqual(position.array, attributes.position.array);
-            assert.deepEqual(shelterVisibility.array, attributes.shelterVisibility.array);
-            assert.ok(mesh.material.isMeshStandardNodeMaterial && mesh.material.aoNode && mesh.receiveShadow);
-            assert.ok(shelterVisibility.array.every(value => value > 0 && value <= 1));
-            const roof = [], underside = [];
-            for (let vertex = 0; vertex < position.count; vertex++) {
-              const x = mesh.position.x + position.getX(vertex);
-              const station = -mesh.position.z - position.getZ(vertex);
-              assert.ok(station >= id * CHUNK_LENGTH && station < (id + 1) * CHUNK_LENGTH);
-              assert.ok((x - world.centerX(station)) * lake.side > ROAD_EDGE + Math.abs(world.turnoutWidth(station)) + 3);
-              if (Math.abs(position.getZ(vertex)) > 2) continue;
-              const normalY = mesh.geometry.attributes.normal.getY(vertex);
-              if (normalY > 0.7 && position.getY(vertex) > 3) roof.push(shelterVisibility.getX(vertex));
-              if (normalY < -0.7 && position.getY(vertex) > 2) underside.push(shelterVisibility.getX(vertex));
-            }
-            const average = values => values.reduce((sum, value) => sum + value, 0) / values.length;
-            assert.ok(average(roof) > average(underside) + 0.16);
-            mesh.updateMatrixWorld();
-            const eye = mesh.position.clone().add(new Vector3(1.6 * lake.side, 1.55, 0));
-            const floor = new Raycaster(eye, new Vector3(0, -1, 0)).intersectObject(mesh)[0];
-            const ceiling = new Raycaster(eye, new Vector3(0, 1, 0)).intersectObject(mesh)[0];
-            assert.ok(floor && ceiling && floor.distance + ceiling.distance > 2.4, 'the roof overhangs an open recess');
-            continue;
-          }
-          assert.deepEqual(mesh.instanceMatrix.array, rebuilt[index].instanceMatrix.array);
+        assert.deepEqual(fixtures.map(mesh => mesh.instanceMatrix.array), rebuilt.map(mesh => mesh.instanceMatrix.array));
+        for (const mesh of fixtures) {
           counts[mesh.name] = (counts[mesh.name] ?? 0) + mesh.count;
           for (let i = 0; i < mesh.count; i++) {
             const [x, y, z] = mesh.instanceMatrix.array.slice(16 * i + 12, 16 * i + 15);
@@ -692,7 +663,6 @@ test('overlooks provide a dry gravel apron and one set of fixtures across tile b
       }
       assert.equal(counts['Overlook bench'], 1);
       assert.equal(counts['Parking stops'], 4);
-      assert.equal(counts['Eroded stone shelter'], 1);
       const h = (s, x) => world.terrainHeight(s, x - world.centerX(s));
       const x = world.centerX(s) + 11 * lake.side;
       assert.equal(surfaceAt({s, x}, world, h), 'Gravel');
