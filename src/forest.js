@@ -1,5 +1,5 @@
 import * as THREE from 'three/webgpu';
-import { cameraPosition, dot, float, Fn, If, interleavedGradientNoise, screenCoordinate, normalViewGeometry, positionWorld, referenceAttribute, smoothstep, uniform, positionGeometry, positionLocal, time, vec3 } from 'three/tsl';
+import { cameraPosition, dot, float, Fn, If, interleavedGradientNoise, modelWorldMatrix, normalLocal, normalViewGeometry, positionGeometry, positionLocal, positionWorld, referenceAttribute, screenCoordinate, smoothstep, time, uniform, vec2, vec3 } from 'three/tsl';
 import { mergeGeometries } from 'three/addons/utils/BufferGeometryUtils.js';
 import { randomFor } from './route.js';
 
@@ -48,32 +48,53 @@ for (const material of [coniferMaterial, aspenMaterial]) {
   })();
 }
 
-function windBend(height, amplitude) {
-  const space = positionLocal.x.mul(0.068).add(positionLocal.z.mul(0.11));
-  const gust = space.add(time.mul(1.8)).sin().add(space.mul(2.1).add(time.mul(3.1)).sin().mul(0.24));
-  const bend = positionGeometry.y.div(height).clamp(0, 1).pow(2).mul(gust).mul(amplitude);
-  return positionLocal.add(vec3(bend, bend.mul(0.08), bend.mul(0.54)));
+const plantMatrix = referenceAttribute('instanceMatrix', 'mat4');
+const plantRoot = plantMatrix.element(3);
+const plantUp = plantMatrix.element(1).xyz;
+const windDirection = vec2(0.84, -0.54);
+const windLean = vec3(windDirection.x, -0.12, windDirection.y);
+
+function windBend(height, amplitude, lag = 0) {
+  const point = modelWorldMatrix.mul(plantRoot).xz.toVar();
+  const across = dot(point, vec2(0.54, 0.84)).toVar();
+  const clock = time.sub(lag);
+  // Crest lines travel at roughly 8 m/s and bow across the meadow.
+  const phase = dot(point, windDirection).mul(0.11).sub(clock.mul(0.88))
+    .add(across.mul(0.08).sin().mul(0.58));
+  const front = smoothstep(0.26, 0.94, phase.cos());
+  const strength = across.mul(0.11).add(clock.mul(0.29)).sin().mul(0.18).add(0.78);
+  const size = plantUp.length().toVar();
+  const gust = windLean.mul(front.mul(strength).add(0.04), amplitude, size).toVar();
+  const tip = positionGeometry.y.div(height).clamp(0, 1).toVar();
+
+  // Transform the instanced normal by the inverse transpose of the bend.
+  const slope = tip.mul(tip.oneMinus(), 6 / height).div(size.mul(size));
+  const gradient = plantUp.mul(slope).toVar();
+  normalLocal.subAssign(gradient.mul(dot(gust, normalLocal).div(dot(gradient, gust).add(1))));
+  return gust.mul(smoothstep(0, 1, tip));
 }
-coniferMaterial.positionNode = windBend(8.2, 0.24);
-aspenMaterial.positionNode = windBend(6.6, 0.31);
+coniferMaterial.positionNode = Fn(() => positionLocal.add(windBend(8.2, 0.42, 0.85)))();
+aspenMaterial.positionNode = Fn(() => positionLocal.add(windBend(6.6, 0.51, 0.6)))();
+understoryMaterial.positionNode = Fn(() => positionLocal.add(windBend(0.78, 0.12, 0.22)))();
 
 export const meadowCenter = uniform(new THREE.Vector2());
 export const meadowRange = uniform(new THREE.Vector2(24, 56));
 export const bladeRange = uniform(new THREE.Vector2(15, 31));
-const tuftMatrix = referenceAttribute('instanceMatrix', 'mat4');
-const tuftRoot = tuftMatrix.element(3).xyz;
 export function applyMeadowWind(tracks, canopy) {
-  const up = tuftMatrix.element(1).xyz;
-  const light = smoothstep(0.14, 0.83, canopy.coverAt(tuftRoot.xz)).mul(-0.92).add(1);
+  const root = plantRoot.xyz;
+  const light = smoothstep(0.14, 0.83, canopy.coverAt(root.xz)).mul(-0.92).add(1);
   for (const [material, range] of [[grassMaterial, meadowRange], [bladeMaterial, bladeRange], [flowerMaterial, meadowRange]]) {
-    const scale = smoothstep(range.x, range.y, tuftRoot.xz.sub(meadowCenter).length()).oneMinus();
-    const tip = positionGeometry.y.max(0).mul(tracks.pressure(positionLocal.xz));
-    const pressed = windBend(0.5, 0.065).sub(up.mul(tip.mul(0.86))).add(vec3(tip.mul(0.22), 0, tip.mul(0.24)));
-    material.positionNode = tuftRoot.add(pressed.sub(tuftRoot).mul(scale, light));
+    material.positionNode = Fn(() => {
+      const scale = smoothstep(range.x, range.y, root.xz.sub(meadowCenter).length()).oneMinus().mul(light).toVar();
+      const pressure = tracks.pressure(positionLocal.xz).toVar();
+      const tip = positionGeometry.y.max(0).mul(pressure).toVar();
+      const pressed = positionLocal.sub(root).sub(plantUp.mul(tip.mul(0.86)))
+        .add(vec3(tip.mul(0.22), 0, tip.mul(0.24)));
+      const sway = windBend(0.5, scale.mul(pressure.mul(-0.78).add(1), 0.20));
+      return root.add(pressed.mul(scale), sway);
+    })();
   }
 }
-
-understoryMaterial.positionNode = windBend(0.61, 0.12);
 
 export function aspen() {
   const random = randomFor(612);
