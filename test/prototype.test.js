@@ -2,10 +2,9 @@ import assert from 'node:assert/strict';
 import test from 'node:test';
 import { readFileSync } from 'node:fs';
 import { CHUNK_LENGTH, drive, newCarState, spawnStation, roadBend, restrictedPassing, ROAD_EDGE, LANE_CENTER, surfaceAt, TOUR_SPEED } from '../src/route.js';
-import { bandBounds, buildTerrain, buildWater, terrainBand, tileSurface, TERRAIN_COLUMNS } from '../src/terrain.js';
+import { bandBounds, bandColumns, TERRAIN_STEP, buildTerrain, buildWater, terrainBand, tileSurface, TERRAIN_COLUMNS } from '../src/terrain.js';
 import { createWorld as seededWorld, DEFAULT_SEED, parseSeed, REGION_LENGTH } from '../src/world.js';
 import { carveBedrock } from '../src/highlands.js';
-import { updateOutcrops } from '../src/outcrops.js';
 import { WorldView, puddleGeometry } from '../src/world-view.js';
 import { mountainPage } from '../src/horizon.js';
 import { VEHICLES, vehicleId } from '../src/vehicles.js';
@@ -92,10 +91,11 @@ test('terrain tiles match across boundaries regardless of build order', () => {
     const next = buildTerrain(world, index + 1);
     const tile = buildTerrain(world, index);
     const stride = TERRAIN_COLUMNS.length * 3;
-    assert.deepEqual(tile.position.slice(-stride), next.position.slice(0, stride));
-    assert.deepEqual(tile.normal.slice(-stride), next.normal.slice(0, stride));
+    const lastRow = CHUNK_LENGTH / TERRAIN_STEP;
+    assert.deepEqual(tile.position.slice(lastRow * stride, (lastRow + 1) * stride), next.position.slice(0, stride));
+    assert.deepEqual(tile.normal.slice(lastRow * stride, (lastRow + 1) * stride), next.normal.slice(0, stride));
     const uvStride = TERRAIN_COLUMNS.length * 4;
-    assert.deepEqual(tile.relief.slice(-uvStride), next.relief.slice(0, uvStride));
+    assert.deepEqual(tile.relief.slice(lastRow * uvStride, (lastRow + 1) * uvStride), next.relief.slice(0, uvStride));
     assert.deepEqual(tile, buildTerrain(createWorld(), index));
   }
   const lake = buildWater(world, 0);
@@ -122,13 +122,13 @@ test('terrain bands stitch across the lateral grid and stream away from the road
   assert.equal(terrainBand(-960), -1);
   for (const [left, right] of [[-2, -1], [-1, 0], [0, 1], [1, 2]]) {
     assert.equal(bandBounds(left)[1], bandBounds(right)[0]);
-    const outerRows = CHUNK_LENGTH / 4 + 1;
+    const outerRows = CHUNK_LENGTH / TERRAIN_STEP + 1;
     const west = buildTerrain(world, 2, left);
     const east = buildTerrain(world, 2, right);
     for (const attribute of ['position', 'relief', 'normal']) {
       const width = attribute === 'relief' ? 4 : 3;
-      const westStride = west[attribute].length / outerRows;
-      const eastStride = east[attribute].length / outerRows;
+      const westStride = bandColumns(left).length * width;
+      const eastStride = bandColumns(right).length * width;
       for (let row = 0; row < outerRows; row++) {
         const last = (row + 1) * westStride;
         const first = row * eastStride;
@@ -219,7 +219,7 @@ test('mixed-detail mountain clusters share their actual drawn edges with each ot
   assert.equal(boundary.length, CHUNK_LENGTH / 4 + 1);
   const driving = buildTerrain(world, -8 + strip, 1);
   for (let i = 0; i < boundary.length; i++) {
-    const k = (i * driving.position.length) / boundary.length;
+    const k = i * bandColumns(1).length * 3;
     assert.deepEqual(Array.from(driving.position.slice(k, k + 3)), boundary[i]);
   }
   for (const level of [0, 1, 2]) {
@@ -264,7 +264,7 @@ test('cliff relief cuts and raises drawn terrain while preserving shores and gro
 
   const cliffDeltas = [];
   let protectedShore = 0;
-  for (const vertex of new Set(tile.index)) {
+  for (let vertex = 0; vertex < TERRAIN_COLUMNS.length * (CHUNK_LENGTH / TERRAIN_STEP + 1); vertex++) {
     const lateral = tile.groundOffsets[vertex * 4];
     const shore = tile.groundOffsets[vertex * 4 + 1];
     const row = world.section(-tile.position[vertex * 3 + 2]);
@@ -291,50 +291,52 @@ test('cliff relief cuts and raises drawn terrain while preserving shores and gro
   assert.ok(displaced.length > 20);
 });
 
-test('streamed cliff chips stay grounded, clear the shoreline and support wheels on their actual faces', async () => {
-  const { Group, Matrix4, MeshBasicMaterial, Raycaster, Vector3 } = await import('three/webgpu');
-  const world = createWorld(), id = 47, band = 0, column = -2;
-  const tile = buildTerrain(world, id, band), material = new MeshBasicMaterial();
-  const entry = { id, band, tile, outcrops: new Map(), chunk: new Group() };
-  const view = { world, chunks: new Map([[id + ':' + band, entry]]) };
-  const height = (s, x) => WorldView.prototype.surfaceHeight.call(view, s, x);
-  const stream = current => updateOutcrops(world, entry, current, column, 1, material);
-  stream(id);
-  assert.equal(entry.outcrops.size, 3);
-  const { mesh } = entry.outcrops.get(column);
-  assert.ok(mesh.count > 0 && mesh.count <= 8 * 8 * 5);
-  const matrices = mesh.instanceMatrix.array.slice();
-  const vertex = new Vector3(), matrix = new Matrix4();
+test('cliff joints cut continuous faces into the driving mesh and wheels follow both sides', async () => {
+  const { BufferAttribute, BufferGeometry, Mesh, MeshBasicMaterial, Raycaster, Vector3 } = await import('three/webgpu');
+  const world = createWorld(), id = 47, tile = buildTerrain(world, id);
+  const view = { world, chunks: new Map([[id + ':0', { tile }]]) };
+  const baseCount = (CHUNK_LENGTH / TERRAIN_STEP + 1) * TERRAIN_COLUMNS.length;
+  const originalIndices = tile.splits.length * 3;
+  const mesh = new Mesh(new BufferGeometry().setAttribute('position', new BufferAttribute(tile.position, 3))
+    .setIndex(new BufferAttribute(tile.index, 1)), new MeshBasicMaterial());
   const ray = new Raycaster(new Vector3(), new Vector3(0, -1, 0));
-  let supported = 0;
-  for (let i = 0; i < mesh.count; i++) {
-    mesh.getMatrixAt(i, matrix);
-    const positions = mesh.geometry.attributes.position;
-    for (let j = 0; j < positions.count; j++) {
-      vertex.fromBufferAttribute(positions, j).applyMatrix4(matrix);
-      const s = -vertex.z, row = world.section(s), lateral = vertex.x - row.x;
-      const ground = tileSurface(tile, id, s, vertex.x);
-      assert.ok(Math.abs(lateral) > ROAD_EDGE + Math.abs(row.turnout));
-      assert.ok(world.shoreDistance(row, lateral) < 0 && vertex.y > (row.water?.level ?? 0));
-      assert.ok(vertex.y - ground <= 1.251);
-      if (positions.getY(j) < -0.54) assert.ok(vertex.y < ground);
+  const added = new Set(), position = mesh.geometry.attributes.position;
+  const points = [new Vector3(), new Vector3(), new Vector3()];
+  let checked = 0;
+  for (let i = 0; i < tile.splits.length; i++) {
+    if (!tile.splits[i]) continue;
+    const at = originalIndices + (tile.splits[i] - 1) * 6;
+    for (const k of [3 * i, at, at + 3]) {
+      for (let j = 0; j < 3; j++) {
+        const vertex = tile.index[k + j];
+        if (vertex >= baseCount) added.add(vertex);
+        points[j].fromBufferAttribute(position, vertex);
+      }
+      if (i % 23) continue;
+      const p = points[0].clone().add(points[1]).add(points[2]).divideScalar(3);
+      ray.ray.origin.set(p.x, p.y + 10, p.z);
+      const [hit] = ray.intersectObject(mesh);
+      const contact = WorldView.prototype.surfaceHeight.call(view, -p.z, p.x);
+      assert.ok(hit && Math.abs(hit.point.y - contact) < 0.002);
+      checked++;
     }
-    // Probe inside a cap triangle, including any overlapping higher chip in its cluster.
-    const cap = new Vector3();
-    for (let j = 39; j < 42; j++) cap.add(vertex.fromBufferAttribute(positions, j));
-    cap.divideScalar(3).applyMatrix4(matrix);
-    ray.ray.origin.set(cap.x, cap.y + 10, cap.z);
-    const [hit] = ray.intersectObject(mesh);
-    const ground = tileSurface(tile, id, -cap.z, cap.x);
-    assert.ok(hit && Math.abs(height(-cap.z, cap.x) - Math.max(ground, hit.point.y)) < 0.001);
-    if (hit.point.y > ground + 0.1) supported++;
   }
-  assert.ok(supported > 5);
-  stream(id + 4);
-  assert.equal(entry.outcrops.size, 0);
-  assert.equal(entry.chunk.children.length, 0);
-  stream(id);
-  assert.deepEqual(entry.outcrops.get(column).mesh.instanceMatrix.array, matrices);
+  const survey = { ...tile, splits: null };
+  let deepest = 0;
+  for (const vertex of added) {
+    const x = position.getX(vertex), s = -position.getZ(vertex);
+    const cut = tileSurface(survey, id, s, x) - position.getY(vertex);
+    assert.ok(cut >= -0.002 && cut <= 1.842);
+    deepest = Math.max(deepest, cut);
+    if (cut > 0.002) {
+      const row = world.section(s), lateral = x - row.x;
+      assert.ok(Math.abs(lateral) > ROAD_EDGE + Math.abs(row.turnout));
+      assert.ok(world.shoreDistance(row, lateral) < -38);
+    }
+  }
+  assert.ok(deepest > 1 && checked > 30 && added.size > 100);
+  assert.ok(tile.index.length <= originalIndices * 3);
+  assert.equal(added.size, position.count - baseCount);
 });
 
 test('the outer skyline keeps an isolated summit between coarse grid samples', () => {
@@ -612,7 +614,8 @@ test('driving tiles and mountain pages carry finite signed distances to the road
   for (const mesh of [buildTerrain(world, 0), buildTerrain(world, 6), mountainPage(world, 0, 0, 32)]) {
     assert.equal(mesh.groundOffsets.length, mesh.position.length / 3 * 4);
     let wet = 0, dry = 0;
-    for (let i = 0; i < mesh.groundOffsets.length / 4; i++) {
+    const surveyVertices = mesh.splits ? TERRAIN_COLUMNS.length * (CHUNK_LENGTH / TERRAIN_STEP + 1) : mesh.position.length / 3;
+    for (let i = 0; i < surveyVertices; i++) {
       const row = world.section(-mesh.position[i * 3 + 2]);
       const offset = mesh.groundOffsets[i * 4], shore = mesh.groundOffsets[i * 4 + 1];
       assert.ok(Math.abs(mesh.groundOffsets[i * 4 + 2] - (row.water?.level ?? 0)) < 0.001);

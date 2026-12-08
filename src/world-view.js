@@ -8,7 +8,6 @@ import { Weather } from './weather.js';
 import { SnowSurface } from './snow.js';
 import { SeasonalGround } from './seasonal-ground.js';
 import { daylight, seasons } from './climate.js';
-import { updateOutcrops, outcropHeight } from './outcrops.js';
 import { Horizon, horizonRange } from './horizon.js';
 import { wayside } from './wayside.js';
 import { Treeline, timberline } from './treeline.js';
@@ -198,6 +197,8 @@ function scatter(world, tile, chunkId, band, start, scans, conifer, rockMaterial
     return batch;
   });
 
+  // A narrow rock joint can move a root without reseeding the rest of the forest.
+  const survey = tile.splits ? { ...tile, splits: null } : tile;
   for (let i = 0; i < trees.count; i++) {
     const s = start + random() * CHUNK_LENGTH;
     const row = world.section(s);
@@ -206,19 +207,19 @@ function scatter(world, tile, chunkId, band, start, scans, conifer, rockMaterial
     const lateral = band === 0
       ? (random() < 0.5 ? -1 : 1) * (nearRoad ? 10.5 + random() ** mix(1.68, 2.42, woodland) * 436 : mix(410, right, random()))
       : mix(left, right, random());
-    const y = tileSurface(tile, chunkId, s, row.x + lateral, band);
+    const y = tileSurface(survey, chunkId, s, row.x + lateral, band);
     const clearing = noise(lateral / 38 + world.seed % 83, s / 57);
     const shore = world.shoreDistance(row, lateral);
     const lookOut = row.turnout * Math.sign(lateral) > 2 && Math.abs(lateral) < 48;
-    const grade = Math.hypot(tileSurface(tile, chunkId, s, row.x + lateral + 2, band) - y,
-      tileSurface(tile, chunkId, s + 2, row.x + lateral, band) - y) / 2;
+    const grade = Math.hypot(tileSurface(survey, chunkId, s, row.x + lateral + 2, band) - y,
+      tileSurface(survey, chunkId, s + 2, row.x + lateral, band) - y) / 2;
     const treeline = timberline(row, noise((row.x + lateral) / 125 + world.seed % 997, s / 152));
     const alpineCover = 1 - smooth(treeline - 125, treeline, y);
     const scoured = smooth(-34, -1, shore) * (1 - smooth(2, 9, y - (row.water?.level ?? 0)))
       * Math.abs(row.water?.flow ?? 0);
     if (lookOut || grade > 0.98 + clearing * 0.24 || y < 3 || shore > -2 || random() > alpineCover * (1 - 0.82 * scoured) * (0.15 + row.trees * .87) * (0.35 + clearing * 1.10)) continue;
     const scale = (0.65 + random() ** 1.5 * 1.27) * (1 - 0.36 * smooth(63, 151, y)) * (1 + woodland * 0.24);
-    dummy.position.set(row.x + lateral, y - 0.26, -s);
+    dummy.position.set(row.x + lateral, tileSurface(tile, chunkId, s, row.x + lateral, band) - 0.26, -s);
     dummy.rotation.set((random() - 0.5) * 0.17, random() * Math.PI * 2, (random() - 0.5) * 0.11);
     const breadth = scale * (0.74 + random() * 0.36);
     dummy.scale.set(breadth, scale, breadth);
@@ -588,7 +589,7 @@ export class WorldView {
     trees.castShadow = rocks.castShadow = true;
     trees.receiveShadow = rocks.receiveShadow = shrubs.receiveShadow = true;
     chunk.add(trees, ...broadleaves, rocks, nearStones, ...scanned, shrubs);
-    this.chunks.set(id + ':' + band, { id, band, tile, chunk, groundMesh, outcrops: new Map(), pools, detail, trees, broadleaves, rocks, nearStones, scanned, shrubs, treeCount: trees.count });
+    this.chunks.set(id + ':' + band, { id, band, tile, chunk, groundMesh, pools, detail, trees, broadleaves, rocks, nearStones, scanned, shrubs, treeCount: trees.count });
     this.scene.add(chunk);
     this.terrainRevision++;
   }
@@ -599,9 +600,7 @@ export class WorldView {
     const band = terrainBand(lateral);
     const chunk = this.chunks.get(id + ':' + band);
     if (!chunk) return this.world.terrainHeight(s, lateral);
-    const ground = tileSurface(chunk.tile, id, s, x, band);
-    const patch = chunk.outcrops.get(Math.floor(x / CHUNK_LENGTH));
-    return patch ? outcropHeight(patch, id, s, x, ground) : ground;
+    return tileSurface(chunk.tile, id, s, x, band);
   }
 
   updateWater(first, last, current) {
@@ -707,10 +706,6 @@ export class WorldView {
       }
     }
 
-    const column = Math.floor(car.x / CHUNK_LENGTH);
-    for (const entry of this.chunks.values()) {
-      updateOutcrops(this.world, entry, current, column, low ? 1 : 2, this.rockMaterial);
-    }
     this.canopy.update(car, this.chunks, this.terrainRevision);
     if (this.season === 'autumn') this.seasonalGround.updateAspens(car, this.chunks, this.terrainRevision);
     this.mountainLight.update(car, eager);
