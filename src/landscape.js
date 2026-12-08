@@ -12,7 +12,7 @@ import { SUN_DIRECTION } from './cloud-field.js';
 
 export const SUN = new THREE.Vector3(...SUN_DIRECTION).normalize();
 
-export function atmosphere(scene, visibilityAt, skyRadiance) {
+export function atmosphere(scene, visibilityAt, skyRadiance, enabled) {
   const far = uniform(13280);
   const ray = positionWorld.sub(cameraPosition);
   const distance = ray.length();
@@ -35,7 +35,7 @@ export function atmosphere(scene, visibilityAt, skyRadiance) {
   const skyLuma = luminance(haze);
   const airlight = mix(vec3(skyLuma), haze, 0.5).mul(vec3(0.60, 0.74, 0.95), shade)
     .div(skyLuma.mul(0.58).add(1)).mul(aerial.mul(0.75).add(0.35));
-  scene.fogNode = fog(mix(airlight, haze, cover), mix(aerial, 1, cover));
+  scene.fogNode = fog(mix(airlight, haze, cover), mix(aerial.mul(enabled), 1, cover));
   return far;
 }
 

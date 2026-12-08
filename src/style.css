@@ -175,7 +175,7 @@ kbd {
 .garage select { min-width: 148px; margin-bottom: 0.4rem; }
 .garage #vehicle-description { margin: 0.15rem 0 0; color: var(--muted); font-size: 0.9rem; }
 #surface { color: var(--muted); font-size: 0.79rem; }
-#reverse { color: var(--accent); font-weight: 650; }
+#reverse, #parking { color: var(--accent); font-weight: 650; }
 
 .garage select + label { margin-left: .8rem; }
 .garage #look { min-width: 6rem; }

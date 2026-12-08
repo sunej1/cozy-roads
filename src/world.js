@@ -142,21 +142,34 @@ export function createWorld(seed = DEFAULT_SEED, elevations) {
     const divide = 1 - smooth(0, 265, toDivide);
     if (toDivide <= 8) return { lakes, fjord, datum, divide, pass, water: null };
 
-    const source = smooth(8, Math.min(90, shoreGap * 0.4), toDivide);
+    // Leave a dry, rising hollow upstream of each spring. The stream and its bed
+    // must not fade independently inside the mountain.
+    const springRun = Math.min(90, head * 0.22);
+    const fromSpring = toDivide - springRun;
+    const source = smooth(0, 32, fromSpring);
     const current = smooth(-36, 24, fromShore);
     const meander = Math.sin(s / 126 + lake.phase) * 18 + Math.sin(s / 53 + lake.phase) * 7;
-    const center = mix(lakeX, lake.side * (61 + meander), smooth(-16, 185, fromShore));
+    let center = mix(lakeX, lake.side * (61 + meander), smooth(-16, 185, fromShore));
+    if (pass) {
+      const saddle = pass.weight * pass.notch;
+      center = mix(center, saddle + lake.side * (112 + meander), smooth(0.18, 0.88, pass.weight));
+    }
     const catchment = clamp(toDivide / Math.max(1, shoreGap * 0.5), 0, 1);
-    const width = (17 + 4 * Math.sin(s / 94 + lake.phase)) * source * mix(0.67, 1, Math.sqrt(catchment));
+    const bankWidth = (17 + 4 * Math.sin(s / 94 + lake.phase)) * mix(0.67, 1, Math.sqrt(catchment));
+    const width = bankWidth * Math.sqrt(source);
+    const level = datum + (pass ? pass.lift * 0.80 * smooth(0.26, 0.94, pass.weight) : 0);
+    const spring = fromSpring < 32 ? { center, width: bankWidth, level,
+      cut: smooth(8, springRun, toDivide), fromSpring } : null;
+    if (fromSpring <= 0) return { lakes, fjord, divide, datum, pass, spring, water: null };
     const riffle = smooth(0.45, 0.74, noise(s / 53 + lake.phase, key + 61)) * current * source;
     const left = Math.min(openWidth > 0 ? lakeX - openWidth : Infinity, center - width);
     const right = Math.max(openWidth > 0 ? lakeX + openWidth : -Infinity, center + width);
     // Positive curvature puts the inside of the bend on the positive-X bank.
     const curve = valleyX(s - 16) + valleyX(s + 16) - 2 * valleyX(s)
       - lake.side * (0.29 * Math.sin(s / 126 + lake.phase) + 0.63 * Math.sin(s / 53 + lake.phase));
-    return { lakes, fjord, divide, datum, pass, water: {
-      basin: lake.s, center, width, left, right, source, riffle, valleyAccess: source * smooth(130, 325, fromShore), bend: clamp(curve, -1, 1) * smooth(90, 185, fromShore),
-      level: datum + (pass ? pass.lift * 0.80 * smooth(0.26, 0.94, pass.weight) : 0),
+    return { lakes, fjord, divide, datum, pass, spring, water: {
+      side: lake.side, basin: lake.s, center, width, left, right, source, riffle, valleyAccess: source * smooth(130, 325, fromShore), bend: clamp(curve, -1, 1) * smooth(90, 185, fromShore),
+      level,
       flow: Math.sign(t) * current, lake: openWidth > 0,
     } };
   }
@@ -164,7 +177,7 @@ export function createWorld(seed = DEFAULT_SEED, elevations) {
   function waterLevel(s, x) {
     const lateral = x - valleyX(s);
     const { water } = drainage(s);
-    return water && lateral >= water.left - 10 && lateral <= water.right + 10 ? water.level : 0;
+    return water && lateral >= water.left - 10 * water.source && lateral <= water.right + 10 * water.source ? water.level : 0;
   }
 
   // A range separates two drainage basins. Its saddle has room for a sustained
@@ -193,7 +206,7 @@ export function createWorld(seed = DEFAULT_SEED, elevations) {
     const moraine = noise(key + 76, s / 370);
     const floor = basin.datum + 3.4 + 4.8 * moraine
       + basin.divide * (1.8 + hills * 0.055) * (0.65 + 0.5 * moraine);
-    const side = Math.sign(basin.water?.center ?? 0) * (basin.water?.source ?? 0);
+    const side = (basin.water?.side ?? 0) * (basin.water?.source ?? 0);
     const crossfall = (1 - 0.92 * valley) * ((noise(key + 12, s / 360) - 0.5) * 0.07
       - side * (0.036 + 0.105 * smooth(8, 50, hills)));
     return {
@@ -215,7 +228,7 @@ export function createWorld(seed = DEFAULT_SEED, elevations) {
     let offset = (noise(key - 49, s / 180) - 0.5) * 17;
     if (land.pass) offset = mix(offset, land.pass.notch, land.pass.weight);
     if (land.water) {
-      const side = Math.sign(land.water.center);
+      const side = land.water.side;
       const nearBank = side > 0 ? land.water.left : -land.water.right;
       if (land.fjord) {
         const coast = land.fjord.weight * (1 - smooth(0.64, 0.98, Math.abs(land.fjord.t)));
@@ -275,6 +288,7 @@ export function createWorld(seed = DEFAULT_SEED, elevations) {
     const shift = row.axis - row.x;
     for (const lake of row.lakes) lake.lateral += shift;
     if (row.fjord) row.fjord.center += shift;
+    if (row.spring) row.spring.center += shift;
     if (row.water) {
       row.water.center += shift;
       row.water.left += shift;
@@ -303,23 +317,33 @@ export function createWorld(seed = DEFAULT_SEED, elevations) {
   }
 
   function bankHeight(row, lateral, base) {
-    const shore = shoreDistance(row, lateral);
+    const spring = row.spring;
+    const shore = spring ? spring.width - Math.abs(lateral - spring.center) : shoreDistance(row, lateral);
     const tidal = row.fjord?.weight ?? 0;
     // Give high headlands a long footslope instead of dropping the whole massif at the waterline.
     const water = row.water;
     const bar = water ? water.bend * clamp((lateral - water.center) / Math.max(1, water.width), -1, 1) : 0;
     const coastReach = smooth(420, 1500, Math.abs(lateral + row.x - row.axis));
-    const bankRun = 42 - 16 * (water?.valleyAccess ?? 0) + 14 * bar * smooth(-18, -2, shore) + Math.abs(water?.flow ?? 0) * Math.min(31, Math.max(0, base - (water?.level ?? 0)))
+    let bankRun = 42 - 16 * (water?.valleyAccess ?? 0) + 14 * bar * smooth(-18, -2, shore) + Math.abs(water?.flow ?? 0) * Math.min(31, Math.max(0, base - (water?.level ?? 0)))
       + (row.pass?.weight ?? 0) * Math.min(185, 0.48 * Math.max(0, base - (water?.level ?? 0)))
       + tidal * Math.min(66 + 380 * coastReach, Math.max(0, base) * (0.32 + 0.9 * coastReach));
+    if (row.pass && (water || spring)) {
+      const channel = spring ?? water;
+      const saddle = row.axis - row.x + row.pass.weight * row.pass.notch;
+      if ((lateral - channel.center) * (saddle - channel.center) > 0)
+        bankRun = Math.min(bankRun, Math.max(24, Math.abs(saddle - channel.center) - channel.width - 40));
+    }
     if (shore < -bankRun) return base;
-    const level = row.water?.level ?? 0;
+    const level = water?.level ?? spring?.level ?? 0;
     const depth = (25 + 78 * tidal) * smooth(0, 92 - 31 * tidal, shore) + 1.05 * smooth(0, 9, shore);
     const beach = smooth(0, bankRun, -shore);
     const barCrest = smooth(0.27, 0.82, bar) * smooth(-2, 2, shore) * (1 - smooth(3, 10, shore));
     const bedDepth = depth * (1 - 0.76 * bar) * (1 - 0.43 * (water?.riffle ?? 0));
     const bank = level + barCrest * 0.64 + Math.max(1.5, base - level) * beach - bedDepth;
-    return mix(base, bank, smooth(0, 0.92, water?.source ?? 1));
+    if (!spring) return bank;
+    // The upstream lip rises out of the water and blends back into uncut ground.
+    const lip = 1 - smooth(-12, 4, spring.fromSpring);
+    return mix(base, bank + (bedDepth + 0.45) * lip, spring.cut);
   }
 
   function naturalHeight(row, lateral) {

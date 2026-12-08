@@ -11,7 +11,7 @@ npm ci
 npm run dev
 ```
 
-Open the local URL printed by Vite. Use **W** to accelerate, **A/D** to steer, and **S** to brake. Hold **S** from a stop to reverse. The arrow keys and touch controls do the same. Hold **Space** for the handbrake. It slows the car in either direction and holds it on a hill until released.
+Open the local URL printed by Vite. Use **W** to accelerate, **A/D** to steer, and **S** to brake. Hold **S** from a stop to reverse. The arrow keys and touch controls do the same. Hold **Space** for the handbrake. It slows the car in either direction. At a stop, tap Space to park on a grade. Press Space again or drive away to release it.
 
 Starting or resuming with the mouse requests cursor capture. Move the mouse to orbit the car continuously, or swipe on a touchscreen. **Esc** pauses and releases the cursor for the menus. If capture is unavailable, mouse movement still turns the camera inside the scene. Click the scenery to retry. The view stays where you leave it while parked. While driving, including in reverse or on auto-drive, it eases forward after three seconds without look input. Manual steering works on and off the road. Gravity changes your speed on slopes. The suspension absorbs small crests. A fast drop can still lift all four tires, and steering takes effect again at contact. Choosing **Auto-drive** from a pause brings the car back to the road at its current point along the route.
 

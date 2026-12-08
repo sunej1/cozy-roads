@@ -19,7 +19,7 @@ test('the replay enters two-sided mixed woods with open pavement and bounded, re
   assert.equal(woodsDensity(0, world.aspenWoodsCenter(0)), 0);
   assert.equal(woodsDensity(center + 128, center), 1);
   assert.ok(woodsDensity(center - 190, center) > 0);
-  assert.equal(woodsDensity(center + 203, center), 0);
+  assert.equal(woodsDensity(center + 325, center), 0);
   const id = 3, tile = buildTerrain(world, id, 0);
   const broadleaves = ['aspen', 'oak', 'maple'].map(species => {
     const mesh = new THREE.InstancedMesh(deciduousTree(species), new THREE.MeshBasicMaterial(), WOODS_TREES);
@@ -28,7 +28,7 @@ test('the replay enters two-sided mixed woods with open pavement and bounded, re
     return mesh;
   });
   plantAspenWoods(world, tile, id, broadleaves, center);
-  let left = 0, right = 0;
+  let left = 0, right = 0, interior = 0;
   for (const mesh of broadleaves) {
     assert.ok(mesh.count >= 12, mesh.name);
     const far = deciduousTree(mesh.name, true);
@@ -38,10 +38,12 @@ test('the replay enters two-sided mixed woods with open pavement and bounded, re
     for (let i = 0; i < mesh.count; i++) {
       const x = poses[16 * i + 12], s = -poses[16 * i + 14], offset = x - world.centerX(s);
       assert.ok(Math.abs(offset) > ROAD_EDGE + 3.1);
+      if (Math.abs(offset) > 80) interior++;
       if (offset < 0) left++; else right++;
     }
   }
   assert.ok(left >= 32 && right >= 32);
+  assert.ok(interior > 30);
   const ground = new SeasonalGround(new THREE.Scene(), world, (s, x) => tileSurface(tile, id, s, x, 0));
   ground.updateAspens(car, new Map([['3:0', { id, band: 0, broadleaves }]]), 1);
   const cells = [...ground.cells.values()], litter = cells.flatMap(c => c.leaves);

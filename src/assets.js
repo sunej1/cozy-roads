@@ -4,6 +4,8 @@ import { GLTFLoader } from 'three/addons/loaders/GLTFLoader.js';
 import meadowClumps from '../assets/meadow-clumps.webp';
 import meadowLeaves from '../assets/meadow-leaves.glb?url';
 import meadowFloor from '../assets/meadow-floor.webp';
+import oakBark from '../assets/oak-bark.webp';
+import mapleBark from '../assets/maple-bark.webp';
 import aspenSpray from '../assets/aspen-spray.webp';
 import looseLeaf from '../assets/loose-leaf.webp';
 import aspenDuff from '../assets/aspen-duff.webp';
@@ -47,6 +49,8 @@ export async function loadLandscapeAssets() {
     bedrock,
     spray,
     leaf,
+    oak,
+    maple,
     duff,
   ] = await Promise.all([
     load(asphaltColor, true),
@@ -63,6 +67,8 @@ export async function loadLandscapeAssets() {
     load(rockAndGravel),
     load(aspenSpray, true),
     load(looseLeaf, true),
+    load(oakBark, true),
+    load(mapleBark, true),
     load(aspenDuff, true),
   ]);
   const rocks = [];
@@ -94,6 +100,8 @@ export async function loadLandscapeAssets() {
     bedrock,
     spray,
     leaf,
+    oak,
+    maple,
     duff,
     conifer: fir.scene.getObjectByName('Canopy').geometry,
     distantConifer: fir.scene.getObjectByName('Silhouette').geometry,

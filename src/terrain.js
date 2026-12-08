@@ -80,7 +80,8 @@ export function buildWater(world, id) {
     const current = water.flow / Math.hypot(1, across);
     // Cover the enclosing terrain triangles at the shore. Clipping at the
     // analytic bank can expose a dry strip below the rendered waterline.
-    const left = water.left - 10, right = water.right + 10;
+    const margin = 10 * water.source;
+    const left = water.left - margin, right = water.right + margin;
     // Low quality estimates the reflected skyline from the land on each bank.
     const bankReach = water.lake ? 155 : 28;
     const west = water.left - bankReach, east = water.right + bankReach;

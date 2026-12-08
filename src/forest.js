@@ -1,5 +1,5 @@
 import * as THREE from 'three/webgpu';
-import { cameraPosition, dot, float, Fn, If, interleavedGradientNoise, materialColor, modelWorldMatrix, normalLocal, normalViewGeometry, positionGeometry, positionLocal, positionWorld, referenceAttribute, screenCoordinate, smoothstep, time, uniform, varyingProperty, vec2, vec3, vec4 } from 'three/tsl';
+import { cameraPosition, dot, float, Fn, If, interleavedGradientNoise, materialColor, modelWorldMatrix, normalLocal, normalViewGeometry, positionGeometry, positionLocal, positionWorld, referenceAttribute, screenCoordinate, smoothstep, time, uniform, uv, varyingProperty, vec2, vec3, vec4 } from 'three/tsl';
 import { mergeGeometries } from 'three/addons/utils/BufferGeometryUtils.js';
 import { randomFor } from './route.js';
 
@@ -19,7 +19,7 @@ export const understoryMaterial = new THREE.MeshStandardNodeMaterial({
 });
 
 export const aspenMaterial = new THREE.MeshStandardNodeMaterial({
-  roughness: 0.93, alphaTest: 0.36, side: THREE.DoubleSide, vertexColors: true,
+  roughness: 0.93, alphaTest: 0.36, side: THREE.DoubleSide,
 });
 export const flowerMaterial = new THREE.MeshStandardNodeMaterial({
   roughness: 0.93, side: THREE.DoubleSide, vertexColors: true,
@@ -52,7 +52,7 @@ for (const material of [coniferMaterial, aspenMaterial]) {
 const plantMatrix = referenceAttribute('instanceMatrix', 'mat4');
 const plantRoot = plantMatrix.element(3);
 const plantUp = plantMatrix.element(1).xyz;
-export const CROWN_SWAY = 1.1;
+export const CROWN_SWAY = 0.55;
 export const prevailingWind = new THREE.Vector2(0.84, -0.54).normalize();
 const windDirection = vec2(prevailingWind.x, prevailingWind.y);
 const windLean = vec3(windDirection.x, -0.12, windDirection.y);
@@ -94,12 +94,14 @@ function windBend(height, amplitude, force) {
   normalLocal.subAssign(gradient.mul(dot(gust, normalLocal).div(dot(gradient, gust).add(1))));
   return gust.mul(smoothstep(0, 1, tip));
 }
-coniferMaterial.positionNode = Fn(() => positionLocal.add(windBend(8.2, 0.42, woodsGust(0.85))))();
+// The fir atlas contains entire trees. Keep its photographed stems fixed.
+coniferMaterial.positionNode = positionLocal;
 aspenMaterial.positionNode = Fn(() => {
-  const crown = smoothstep(0, 3, positionGeometry.y);
+  const foliage = uv().x.lessThan(0.73).select(smoothstep(0, 0.8, uv().y), 0);
+  const crown = smoothstep(0, 3, positionGeometry.y).mul(foliage);
   const flutter = time.mul(7).add(positionGeometry.y.mul(1.8)).sin().mul(0.17).add(0.83);
   const shake = woodsWind.zw.mul(crown, CROWN_SWAY, flutter);
-  return positionLocal.add(windBend(6.6, 0.51, woodsGust(0.6)), vec3(shake.x, 0, shake.y));
+  return positionLocal.add(windBend(6.6, foliage.mul(0.51), woodsGust(0.6)), vec3(shake.x, 0, shake.y));
 })();
 understoryMaterial.positionNode = Fn(() => positionLocal.add(windBend(0.78, 0.12, woodsGust(0.22))))();
 
@@ -170,7 +172,7 @@ export function deciduousTree(species, distant = false) {
         normal.setXYZ(i, radial.x, radial.y, radial.z);
         radial.multiplyScalar(radii[ring]).add(center);
         position.setXYZ(i, radial.x, radial.y, radial.z);
-        uv.setXY(i, (oak ? 1.77 : 0.77) + 0.20 * side / sides, center.y * 0.48);
+        uv.setXY(i, (oak ? 1.77 : maple ? 2.77 : 0.77) + 0.20 * side / sides, center.y * 0.48);
       }
     }
     parts.push(tube);
@@ -222,16 +224,6 @@ export function deciduousTree(species, distant = false) {
     }
   }
   const geometry = mergeGeometries(parts);
-  const uv = geometry.getAttribute('uv'), colors = [];
-  for (let i = 0; i < uv.count; i++) {
-    if (uv.getX(i) < 0.73 || species === 'aspen') colors.push(1, 1, 1);
-    else if (oak) {
-      // Longitudinal dark furrows wrap the oak's thick stem and scaffold limbs.
-      const ridge = 0.35 + 0.033 * Math.cos((uv.getX(i) - 0.77) * 30 * Math.PI);
-      colors.push(ridge, ridge * 0.79, ridge * 0.65);
-    } else colors.push(0.53, 0.41, 0.33);
-  }
-  geometry.setAttribute('color', new THREE.Float32BufferAttribute(colors, 3));
   geometry.userData.crownCenters = crownCenters;
   const points = geometry.getAttribute('position');
   let radius = 0;

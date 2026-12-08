@@ -1,7 +1,7 @@
 import * as THREE from 'three/webgpu';
-import { Fn, Loop, attribute, cameraFar, cameraNear, cameraPosition, diffuseColor, dot, float, mx_noise_float, normalLocal, perspectiveDepthToViewZ, positionGeometry, positionLocal, positionView, positionWorld, referenceAttribute, smoothstep, uniform, uv, vec2, vec3 } from 'three/tsl';
+import { Fn, Loop, attribute, cameraFar, cameraNear, cameraPosition, diffuseColor, dot, float, mx_noise_float, normalLocal, perspectiveDepthToViewZ, positionGeometry, positionLocal, positionView, positionWorld, reference, referenceAttribute, smoothstep, uniform, uv, vec2, vec3 } from 'three/tsl';
 import { CHUNK_LENGTH, clamp, randomFor, ROAD_EDGE, smooth } from './route.js';
-import { woodsDensity, woodsFloor } from './aspen-woods.js';
+import { woodsDensity, woodsFloor, WOODS_OUTER_WIDTH } from './aspen-woods.js';
 import { CROWN_SWAY, prevailingWind, woodsWind } from './forest.js';
 
 const PUFFS = 384;
@@ -61,20 +61,25 @@ export class SeasonalGround {
     // A small warm component passes through backlit blades, using the same lights and shadows as the face.
     this.material.thicknessColorNode = diffuseColor.rgb.mul(vec3(0.14, 0.10, 0.055));
     this.leafTime = uniform(0);
+    this.windTravel = uniform(0);
     this.material.positionNode = Fn(() => {
       const matrix = referenceAttribute('instanceMatrix', 'mat4');
       const root = matrix.element(3).xyz;
       const axis = matrix.element(0).xyz.normalize().toVar();
       const surface = matrix.element(1).xyz.normalize().toVar();
       const stem = root.sub(matrix.element(2).xyz.mul(0.075));
-      const air = vec3(woodsWind.z, 0, woodsWind.w);
       const strength = dot(woodsWind.zw, vec2(windX, windZ));
       const beat = dot(root.xz, vec2(2.3, 1.7)).add(this.leafTime.mul(6)).sin().mul(0.5).add(0.5).toVar();
       // A rigid turn about the stem keeps the blade and its curled edges the same size.
       const sine = strength.mul(beat.mul(0.6).add(0.28)).negate().toVar();
       const cosine = sine.mul(sine).oneMinus().max(0).sqrt().toVar();
       const turn = v => v.mul(cosine).add(axis.cross(v).mul(sine), axis.mul(dot(axis, v), cosine.oneMinus()));
-      const drift = air.sub(surface.mul(dot(air, surface))).mul(beat.mul(0.17).add(0.17));
+      // The wind integral holds its value between gusts. Each batch tracks how much
+      // of that travel is already in its physical positions.
+      const pending = this.windTravel.sub(reference('userData.windOrigin', 'float'));
+      const slip = matrix.element(2).xyz.length().mul(37).sin().mul(0.38).add(0.65);
+      const climb = surface.x.mul(windX).add(surface.z.mul(windZ)).negate().div(surface.y.max(0.25)).clamp(-1, 1);
+      const drift = vec3(windX, climb, windZ).mul(pending, slip);
       normalLocal.assign(turn(normalLocal));
       return stem.add(turn(positionLocal.sub(stem)), drift);
     })();
@@ -129,6 +134,7 @@ export class SeasonalGround {
     const random = randomFor(seed);
     const count = Math.round(420 * breadth * breadth);
     const mesh = new THREE.InstancedMesh(this.geometry, this.material, count + 2 * CROWN_RELEASE);
+    mesh.userData.windOrigin = this.windTravel.value;
     const leaves = [];
     const drift = windAngle + (random() - 0.5) * 0.8;
     const windX = Math.cos(drift), windZ = Math.sin(drift);
@@ -178,7 +184,7 @@ export class SeasonalGround {
           const seed = this.world.seed ^ Math.imul(id + 17, 73856093) ^ Math.imul(band, 19349663) ^ Math.imul(i, 15731) ^ Math.imul(species, 73571);
           const inWoods = woodsDensity(-z, this.world.aspenWoodsCenter?.(-z)) > 0.08;
           const lateral = x - this.world.centerX(-z);
-          const cell = inWoods && Math.abs(lateral) < 40
+          const cell = inWoods && Math.abs(lateral) < WOODS_OUTER_WIDTH
             ? this.plantWoodsLitter(x, z, lateral, breadth, m[offset + 13], m[offset + 5], crownTint, seed)
             : this.plant(x, z, breadth, crownTint, seed);
           cell.active = new Set();
@@ -210,6 +216,7 @@ export class SeasonalGround {
     const edgeCount = roadside ? 96 : 0;
     const count = roadCount + pileCount * 5 + edgeCount;
     const mesh = new THREE.InstancedMesh(this.geometry, this.material, count + 2 * CROWN_RELEASE);
+    mesh.userData.windOrigin = this.windTravel.value;
     mesh.boundingSphere = new THREE.Sphere(new THREE.Vector3(x, base, z), 0);
     const leaves = [];
     for (let i = 0; i < roadCount + pileCount + edgeCount; i++) {
@@ -268,6 +275,7 @@ export class SeasonalGround {
       if (Math.hypot(blade.slopeX, blade.slopeZ) > 1.25) continue;
       if (!mesh) {
         mesh = new THREE.InstancedMesh(this.bedGeometry, this.material, drifts * BLADES_PER_DRIFT);
+        mesh.userData.windOrigin = this.windTravel.value;
         mesh.receiveShadow = true;
         mesh.boundingSphere = new THREE.Sphere(new THREE.Vector3((cx + 0.5) * BED_SIZE, y, -(cs + 0.5) * BED_SIZE), 0);
       }
@@ -304,7 +312,7 @@ export class SeasonalGround {
       const road = this.world.centerX(s);
       for (let cx = Math.floor((eye.x - BED_RANGE) / BED_SIZE); cx <= Math.floor((eye.x + BED_RANGE) / BED_SIZE); cx++) {
         const x = (cx + 0.5) * BED_SIZE;
-        if (Math.abs(x - road) > 54 || Math.hypot(x - eye.x, s + eye.z) >= BED_RANGE
+        if (Math.abs(x - road) > WOODS_OUTER_WIDTH + BED_SIZE || Math.hypot(x - eye.x, s + eye.z) >= BED_RANGE
             || Math.abs(eye.y - this.height(s, x)) > BED_RANGE + BED_SIZE) continue;
         const key = cx + ':' + cs;
         keep.add(key);
@@ -338,6 +346,7 @@ export class SeasonalGround {
     g.age += dt;
     const phase = g.age / g.duration;
     const strength = smooth(0, 0.28, phase) * (1 - smooth(0.62, 1, phase));
+    this.windTravel.value += strength * dt * 0.88;
     // Four small lifts pass through the streamed scenery as the same wind rises and fades.
     if (g.burst < 4 && phase >= 0.15 + 0.18 * g.burst && phase < 1) {
       const ahead = 14 + Math.min(12, Math.abs(car.speed) * 0.52);
@@ -420,6 +429,26 @@ export class SeasonalGround {
     bounds.radius = Math.max(bounds.radius, bounds.center.distanceTo(pose.position) + 0.85);
   }
 
+  settleWind(mesh, leaves) {
+    const distance = this.windTravel.value - mesh.userData.windOrigin;
+    if (!(distance > 0)) return;
+    const m = mesh.instanceMatrix.array;
+    const count = leaves ? leaves.length : mesh.userData.fullCount;
+    for (let i = 0; i < count; i++) {
+      const k = i * 16, leaf = leaves?.[i];
+      const scale = leaf?.scale ?? Math.hypot(m[k + 8], m[k + 9], m[k + 10]);
+      const step = distance * (0.65 + 0.38 * Math.sin(scale * 37));
+      const x = m[k + 12], z = m[k + 14];
+      const px = x + windX * step, pz = z + windZ * step;
+      const rise = leaf?.airborne ? 0 : this.floor(px, pz) - this.floor(x, z);
+      m[k + 12] = px; m[k + 13] += rise; m[k + 14] = pz;
+      if (leaf) { leaf.x = px; leaf.z = pz; leaf.y += rise; }
+    }
+    mesh.boundingSphere.radius += distance * 1.6;
+    mesh.userData.windOrigin = this.windTravel.value;
+    mesh.instanceMatrix.needsUpdate = true;
+  }
+
   leaves(root, tires, grounded, speed, dt) {
     this.leafTime.value += dt;
     root.updateWorldMatrix(true, false);
@@ -435,10 +464,23 @@ export class SeasonalGround {
       sweeps.push({ start, tx: dx / length, tz: dz / length, length, width, gain,
         reach: width + Math.min(1.35, gain ** 2 * 0.0024), side: Math.sign(tire.pivot.position.x) || 1 });
     }
+    // Reconcile one old batch of each kind per frame; wheels need exact contact immediately.
+    const threshold = this.gust ? 0.45 : 0;
+    let oldestCell, oldestBed;
+    for (const cell of this.cells.values()) {
+      if (!oldestCell || cell.mesh.userData.windOrigin < oldestCell.mesh.userData.windOrigin) oldestCell = cell;
+    }
+    for (const mesh of this.beds.values()) {
+      if (mesh && (!oldestBed || mesh.userData.windOrigin < oldestBed.userData.windOrigin)) oldestBed = mesh;
+    }
+    if (oldestBed && this.windTravel.value - oldestBed.userData.windOrigin > threshold) this.settleWind(oldestBed);
+    if (oldestCell && this.windTravel.value - oldestCell.mesh.userData.windOrigin > threshold)
+      this.settleWind(oldestCell.mesh, oldestCell.leaves);
     for (const cell of this.cells.values()) {
       const swept = sweeps.some(({ start, length, reach }) =>
         Math.hypot(cell.x - start.x, cell.z - start.z) <= cell.mesh.boundingSphere.radius + length + reach);
       if (!swept && !cell.active.size) continue;
+      if (swept) this.settleWind(cell.mesh, cell.leaves);
       let changed = false;
       for (const i of swept ? cell.leaves.keys() : cell.active) {
         const leaf = cell.leaves[i];
@@ -540,6 +582,7 @@ export class SeasonalGround {
     this.gust = this.gustWait = this.gustRandom = null;
     woodsWind.value.setScalar(0);
     this.leafTime.value = 0;
+    this.windTravel.value = 0;
     for (const { mesh } of this.cells.values()) {
       this.scene.remove(mesh);
       mesh.dispose();

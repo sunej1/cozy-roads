@@ -43,6 +43,7 @@ test('rain hides the sun before capturing the sky and preserves the chosen time'
   const texture = new Texture();
   const assets = {
     canopy: texture, turf: texture, bedrock: texture, pavement: texture, normal: texture, rough: texture,
+    oak: texture, maple: texture,
     elevations: new Uint16Array(RELIEF_SIZE ** 2),
     clouds: gunzipSync(readFileSync(new URL('../assets/cloud-field.bin', import.meta.url))),
   };

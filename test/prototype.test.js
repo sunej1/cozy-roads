@@ -166,6 +166,13 @@ test('handbrake stops either direction, holds on a slope and releases to gravity
       for (let i = 0; i < 120; i++) step(held);
       assert.ok(car.speed === 0);
       assert.equal(car.s, stopped);
+      car.parkedBrake = true;
+      for (let i = 0; i < 120; i++) step({});
+      assert.equal(car.s, stopped);
+      assert.equal(Math.abs(car.speed), 0);
+      step({ throttle: true });
+      assert.equal(car.parkedBrake, false);
+      car.speed = 0;
       step({});
       assert.ok(car.speed * grade < 0);
     }
@@ -491,13 +498,14 @@ test('wildflower colonies recur across signed cell boundaries amid open meadow a
   const world = { seed: 17, centerX: () => -1000, turnoutWidth: () => 0, section: () => ({ x: -1000 }) };
   const meadow = new Meadow(new Scene(), world, () => 40);
   for (const low of [false, true]) {
-    let empty = 0, peak = 0, crosses = false;
+    let empty = 0, mixed = 0, peak = 0, crosses = false;
     const species = new Set();
     for (let s = -5; s <= 5; s++) {
       let previous = new Set();
       for (let x = -5; x <= 5; x++) {
         const cell = meadow.plant(x, s, low), right = new Set();
         if (!cell.flowers.length) empty++;
+        if (cell.flowers.length === 3) mixed++;
         for (const group of cell.flowers) {
           const name = group.geometry.name;
           species.add(name);
@@ -517,8 +525,8 @@ test('wildflower colonies recur across signed cell boundaries amid open meadow a
         meadow.remove(cell);
       }
     }
-    assert.deepEqual([...species].sort(), ['Arnica latifolia', 'Lupinus latifolius']);
-    assert.ok(empty > 60 && peak >= (low ? 20 : 65) && crosses);
+    assert.deepEqual([...species].sort(), ['Anaphalis margaritacea', 'Arnica latifolia', 'Lupinus latifolius']);
+    assert.ok(mixed > 5 && empty > 15 && peak >= (low ? 15 : 50) && crosses);
   }
 });
 
@@ -807,6 +815,27 @@ test('seeded rivers run downhill into lakes on either side of a divide and keep 
       else right++;
     }
     assert.ok(left > 500 && right > 500 && mouths >= 8);
+  }
+});
+
+test('spring water clears the rendered terrain up to its head in mountain passes', () => {
+  const world = createWorld(DEFAULT_SEED);
+  for (const center of [-5600, 2780]) {
+    let wet = 0, dry = 0;
+    for (let id = Math.floor((center - 160) / CHUNK_LENGTH); id <= Math.floor((center + 160) / CHUNK_LENGTH); id++) {
+      const tile = buildTerrain(world, id, 0);
+      for (let s = id * CHUNK_LENGTH; s < (id + 1) * CHUNK_LENGTH; s += 2) {
+        const row = world.section(s);
+        if (!row.water) { dry++; continue; }
+        if (row.water.source < 0.06) continue;
+        for (const fraction of [-0.25, 0, 0.25]) {
+          const x = row.x + row.water.center + fraction * row.water.width;
+          assert.ok(tileSurface(tile, id, s, x, 0) < row.water.level, 'buried river at ' + s);
+        }
+        wet++;
+      }
+    }
+    assert.ok(wet > 30 && dry > 30);
   }
 });
 

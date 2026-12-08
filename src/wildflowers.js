@@ -1,6 +1,6 @@
 import * as THREE from 'three/webgpu';
 
-// Field characters follow the Burke Herbarium accounts for Lupinus latifolius and Arnica latifolia.
+// Field characters follow the Burke Herbarium accounts for lupine, arnica, and pearly everlasting.
 export function wildflower(kind) {
   const positions = [], colors = [], indices = [];
   const green = '#4b793d', leaf = '#69944f';
@@ -66,6 +66,26 @@ export function wildflower(kind) {
         pea(y + 0.008 * Math.sin(a + row), a, r);
       }
     }
+  } else if (kind === 'everlasting') {
+    // Pearly everlasting has narrow silvery leaves and a cluster of papery white heads.
+    stalk(0, 0, 0, 0, 0.64, 0, 0.006);
+    for (let j = 0; j < 8; j++) {
+      blade(0, 0.09 + j * 0.049, 0, j * 2.4, 0.10 - j * 0.004, 0.033, 0.012, '#7e9179', '#b7c3a9');
+    }
+    for (let head = 0; head < 11; head++) {
+      const a = head * 2.4, spread = 0.023 * Math.sqrt(head);
+      const x = spread * Math.cos(a), z = spread * Math.sin(a), y = 0.66 - spread * 0.32;
+      stalk(0, 0.53, 0, x, y, z, 0.0028);
+      const first = positions.length / 3;
+      vertex(x, y + 0.011, z, '#edc77e');
+      vertex(x, y - 0.010, z, '#ada48a');
+      for (let j = 0; j < 7; j++) {
+        const angle = j * Math.PI * 2 / 7;
+        vertex(x + 0.015 * Math.cos(angle), y + 0.007, z + 0.015 * Math.sin(angle), '#fff9e8');
+        const k = first + 2 + j, next = first + 2 + (j + 1) % 7;
+        indices.push(first, next, k, first + 1, k, next);
+      }
+    }
   } else {
     stalk(0, 0, 0, 0, 0.55, 0, 0.006);
     for (let row = 0; row < 3; row++) {
@@ -90,7 +110,7 @@ export function wildflower(kind) {
     }
   }
   const geometry = new THREE.BufferGeometry();
-  geometry.name = kind === 'lupine' ? 'Lupinus latifolius' : 'Arnica latifolia';
+  geometry.name = kind === 'lupine' ? 'Lupinus latifolius' : kind === 'arnica' ? 'Arnica latifolia' : 'Anaphalis margaritacea';
   geometry.setAttribute('position', new THREE.Float32BufferAttribute(positions, 3));
   geometry.setAttribute('color', new THREE.Float32BufferAttribute(colors, 3));
   geometry.setIndex(indices);

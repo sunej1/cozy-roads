@@ -1,7 +1,7 @@
-import { attribute, cameraPosition, color, diffuseColor, dot, instanceColor, luminance, materialColor, normalWorldGeometry, mix as mixColor, positionWorld, shadow, smoothstep, texture, uniform, uv, varying, vec3, vec4 } from 'three/tsl';
+import { attribute, bumpMap, cameraPosition, color, diffuseColor, dot, instanceColor, luminance, materialColor, normalWorldGeometry, mix as mixColor, normalViewGeometry, positionWorld, shadow, smoothstep, texture, uniform, uv, varying, vec2, vec3, vec4 } from 'three/tsl';
 import { mountainLight } from './mountain-light.js';
 import { canopyShade } from './canopy-shade.js';
-import { plantAspenWoods, WOODS_TREES, WOODS_CORE, WOODS_EDGE, woodsFloor, woodsDensity } from './aspen-woods.js';
+import { plantAspenWoods, WOODS_TREES, WOODS_CORE, WOODS_EDGE, WOODS_INNER_WIDTH, WOODS_OUTER_WIDTH, woodsFloor } from './aspen-woods.js';
 import { GrassTracks } from './grass-tracks.js';
 import { cloudLayer } from './clouds.js';
 import { Weather } from './weather.js';
@@ -227,7 +227,7 @@ function scatter(world, tile, chunkId, band, start, scans, conifer, rockMaterial
     const damp = (1 - smooth(4, 43, -shore)) * (1 - smooth(2, 17, y - (row.water?.level ?? 0)));
     const grove = noise((row.x + lateral) / 44 + 79, s / 51 + 11)
       + damp * 0.19 - smooth(0.33, 0.81, grade) * 0.32 - smooth(65, 130, y) * 0.32;
-    if (inWoods && Math.abs(lateral) < 38 && clearing < woodsDensity(s, center)) continue;
+    if (inWoods && clearing < woodsFloor(s, center, lateral)) continue;
     if (aspens.count < aspens.instanceMatrix.count && grove > 0.60) {
       aspens.setMatrixAt(aspens.count, dummy.matrix);
       aspens.setColorAt(aspens.count++, treeTint.setRGB(1.25 + grove * 0.37, 0.96, 0.61));
@@ -444,12 +444,15 @@ export class WorldView {
     const woodsTint = instanceColor.r.greaterThanEqual(1.65).select(
       mixColor(instanceColor.max(0.01).reciprocal(), vec3(1), fallTint), vec3(1));
     const bark = uv().x.greaterThan(0.73);
-    // Oak uses the next repeat of the bark strip for winding, longitudinal fissures.
-    const grain = uv().x.mul(410).add(uv().y.mul(4.6).add(uv().x.mul(57)).sin().mul(1.8),
-      uv().y.mul(11).add(uv().x.mul(87)).sin().mul(0.48));
-    const fissure = smoothstep(0.42, 0.94, grain.cos()).mul(-0.25).add(1);
-    const barkTint = texture(assets.spray).rgb.mul(uv().x.greaterThan(1).select(fissure, 1));
-    aspenMaterial.colorNode = vec4(bark.select(barkTint, materialColor.rgb).mul(woodsTint), materialColor.a);
+    // The three UV ranges identify stem species; local cylinder UVs wrap a full bark scan.
+    const barkUV = vec2(uv().x.sub(0.77).mul(5), uv().y.mul(0.86));
+    const oakBark = texture(assets.oak, barkUV), mapleBark = texture(assets.maple, barkUV);
+    const isMaple = uv().x.greaterThan(2), isAspen = uv().x.lessThan(1);
+    const scanned = isMaple.select(mapleBark.rgb, oakBark.rgb);
+    const pale = texture(assets.spray).rgb.mul(luminance(mapleBark.rgb).mul(0.45).add(0.83));
+    aspenMaterial.colorNode = vec4(bark.select(isAspen.select(pale, scanned), materialColor.rgb).mul(woodsTint), materialColor.a);
+    aspenMaterial.normalNode = bark.select(isMaple.or(isAspen).select(
+      bumpMap(mapleBark, 0.034), bumpMap(oakBark, 0.065)), normalViewGeometry);
     const needles = texture(assets.canopy);
     const frost = smoothstep(0.12, 0.62, normalWorldGeometry.y.add(needles.g.mul(0.65))).mul(this.winter,0.79);
     coniferMaterial.colorNode = vec4(mixColor(needles.rgb, color('#d6e1e8'), frost),needles.a);
@@ -457,7 +460,7 @@ export class WorldView {
     const offsets = attribute('groundOffsets', 'vec4');
     const duff = texture(assets.duff, positionWorld.xz.div(2.35));
     const woods = smoothstep(WOODS_CORE, WOODS_EDGE, positionWorld.z.add(this.woodsCenter).abs()).oneMinus();
-    const floorCover = woods.mul(this.autumn, smoothstep(28, 48, offsets.x.abs()).oneMinus(),
+    const floorCover = woods.mul(this.autumn, smoothstep(WOODS_INNER_WIDTH, WOODS_OUTER_WIDTH, offsets.x.abs()).oneMinus(),
       smoothstep(-2, 0.5, offsets.y).oneMinus(), smoothstep(0.53, 0.82, normalWorldGeometry.y));
     // Close to the eye, curled blades overlap on humus. The texture carries the bed into the distance.
     const duffAlpha = duff.a.mul(smoothstep(4, 21, positionWorld.sub(cameraPosition).length()).mul(0.82).add(0.18));
@@ -522,7 +525,8 @@ export class WorldView {
     scene.environment = this.skyProbe.texture;
     this.mountainLight = mountainLight(world, this.sunDirection.value);
     const sunlight = this.mountainLight.visibility.mul(this.clouds.shadow);
-    this.far = atmosphere(scene, this.mountainLight.visibilityAt, this.skyProbe.sample);
+    this.haze = uniform(1);
+    this.far = atmosphere(scene, this.mountainLight.visibilityAt, this.skyProbe.sample, this.haze);
     const backlight = dot(positionWorld.sub(cameraPosition).normalize(), this.sunDirection).max(0).pow(3);
     for (const material of [grassMaterial, bladeMaterial, flowerMaterial, aspenMaterial]) {
       material.emissiveNode = diffuseColor.rgb.mul(backlight.mul(sunlight, 0.53).add(0.19).mul(this.airTint));

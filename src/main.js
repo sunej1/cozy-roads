@@ -18,8 +18,8 @@ const canvas = element('view');
 let world;
 const ui = Object.fromEntries([
   'intro', 'intro-title', 'intro-description', 'start', 'auto', 'restart', 'new-world', 'pause', 'vehicle', 'vehicle-description',
-  'performance-toggle', 'performance', 'quality', 'look', 'season', 'time', 'fog', 'rain', 'resolution', 'fps', 'median', 'p95',
-  'freecam', 'flight-touch', 'flight-hint', 'graph', 'benchmark-status', 'benchmark', 'export', 'distance', 'biome', 'surface', 'seed', 'reverse', 'speed', 'touch',
+  'performance-toggle', 'performance', 'quality', 'look', 'season', 'time', 'haze', 'fog', 'rain', 'resolution', 'fps', 'median', 'p95',
+  'freecam', 'flight-touch', 'flight-hint', 'graph', 'benchmark-status', 'benchmark', 'export', 'distance', 'biome', 'surface', 'seed', 'reverse', 'parking', 'speed', 'touch',
 ].map(id => [id, element(id)]));
 const graph = ui.graph.getContext('2d');
 const keyMap = new Map(Object.entries({
@@ -151,7 +151,7 @@ function startDrive(useAuto, restart = false) {
     landscape.seasonalGround.clear();
     wheelTurn = 0;
   }
-  if (useAuto) joinRoad(car, world);
+  if (useAuto) { car.parkedBrake = false; joinRoad(car, world); }
   landscape.update(car, low, true);
   automatic = useAuto;
   setMode('driving');
@@ -240,7 +240,7 @@ function poseScene(blend) {
   model.shadowStrength.value = 0.53 / (1 + lift * 3);
   driverEye.value.copy(model.root.position);
   driverEye.value.y += 0.88;
-  model.brake(!freecam && mode === 'driving' && (input.handbrake || (input.brake && car.speed >= 0)));
+  model.brake(!freecam && mode === 'driving' && (car.parkedBrake || input.handbrake || (input.brake && car.speed >= 0)));
   model.root.rotation.set(pitch, -heading, roll + bodyLean);
   for (const { pivot, wheel, front, restY } of model.tires) {
     pivot.position.y = restY - extension;
@@ -330,6 +330,7 @@ function applyLook() {
 }
 
 function applyClimate(persist) {
+  landscape.haze.value = Number(ui.haze.value !== 'off');
   landscape.weather.set(ui.fog.value === 'on', ui.rain.value === 'on');
   if (freecam && landscape.season !== ui.season.value) freecam.parkedGround = null;
   landscape.setClimate(ui.season.value, ui.time.value);
@@ -339,6 +340,8 @@ function applyClimate(persist) {
       if (ui[key].value === 'on') url.searchParams.set(key, 'on');
       else url.searchParams.delete(key);
     }
+    if (ui.haze.value === 'off') url.searchParams.set('haze', 'off');
+    else url.searchParams.delete('haze');
     url.searchParams.set('season', ui.season.value);
     url.searchParams.set('time', ui.time.value);
     history.replaceState(history.state, '', url);
@@ -430,6 +433,7 @@ function updateHud() {
   ui.surface.textContent = performance.now() < recoveryMessageUntil ? 'Deep water · Back on road'
     : depth > 0.025 ? (depth < 0.16 ? 'Packed snow' : 'Fresh snow') : surface;
   ui.reverse.hidden = car.speed >= -0.15;
+  ui.parking.hidden = !car.parkedBrake || !!freecam;
   ui.speed.textContent = String(Math.round(Math.abs(car.speed) * 3.6)).padStart(2, '0');
   if (ui.performance.hidden) return;
 
@@ -652,7 +656,7 @@ function bindControls() {
   }
   ui.pause.addEventListener('click', pauseDrive);
   ui.quality.addEventListener('change', applyQuality);
-  for (const control of [ui.season, ui.time, ui.fog, ui.rain]) control.addEventListener('change', () => applyClimate(true));
+  for (const control of [ui.season, ui.time, ui.haze, ui.fog, ui.rain]) control.addEventListener('change', () => applyClimate(true));
   ui.look.addEventListener('change', () => {
     applyLook();
     try { localStorage.setItem('cozy-roads-look', ui.look.value); } catch {}
@@ -679,6 +683,10 @@ function bindControls() {
     if (event.code === 'Space' && event.target.closest?.('button, a')) return;
     if (event.target instanceof HTMLSelectElement || !(freecam ? flightKeys : keyMap).has(event.code)) return;
     event.preventDefault();
+    if (!freecam && event.code === 'Space' && !event.repeat && Math.abs(car.speed) < 0.15 && !car.clearance) {
+      car.parkedBrake = !car.parkedBrake;
+      automatic = false;
+    }
     keyboard.add(event.code);
   });
   document.addEventListener('keyup', event => keyboard.delete(event.code));
@@ -736,14 +744,14 @@ function bindControls() {
     const mouse = event.pointerType === 'mouse' && touchLookPointer === null;
     if (mode !== 'driving' || (!mouse && event.pointerId !== touchLookPointer)) return;
     const locked = document.pointerLockElement === canvas;
-    const dx = locked ? -event.movementX : lookX === null ? 0 : lookX - event.clientX;
-    const dy = locked ? -event.movementY : lookX === null ? 0 : lookY - event.clientY;
+    const dx = locked ? event.movementX : lookX === null ? 0 : event.clientX - lookX;
+    const dy = locked ? event.movementY : lookX === null ? 0 : event.clientY - lookY;
     if (freecam) {
       const sensitivity = Math.PI / canvas.clientWidth * 1.5;
       freecam.heading += dx * sensitivity;
       freecam.pitch = clamp(freecam.pitch - dy * sensitivity, -1.54, 1.54);
     } else if (dx || dy) {
-      const sensitivity = (mouse ? 1 : -1) * Math.PI / canvas.clientWidth;
+      const sensitivity = (mouse ? -1 : 1) * Math.PI / canvas.clientWidth;
       const yaw = lookYaw + dx * sensitivity * (locked ? 1 : 2.5);
       lookYaw = Math.atan2(Math.sin(yaw), Math.cos(yaw));
       lookPitch = clamp(lookPitch - dy * sensitivity, -0.35, 1.15);
@@ -791,6 +799,7 @@ async function initialize() {
   ui.seed.textContent = 'World seed ' + world.seed;
   try { if (localStorage.getItem('cozy-roads-look') === 'classic') ui.look.value = 'classic'; } catch {}
   const query = new URLSearchParams(location.search);
+  ui.haze.value = query.get('haze') === 'off' ? 'off' : 'on';
   if (Object.hasOwn(seasons, query.get('season'))) ui.season.value = query.get('season');
   if (Object.hasOwn(daylight, query.get('time'))) ui.time.value = query.get('time');
   for (const key of ['fog', 'rain']) ui[key].value = query.get(key) === 'on' ? 'on' : 'off';

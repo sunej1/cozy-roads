@@ -46,6 +46,34 @@ test('streamed bed blades follow the bank, share the gust material and thin into
   assert.equal(scene.children.length, 0);
 });
 
+test('a completed gust leaves loose litter and bed blades at their downwind positions', () => {
+  const woods = { ...world, section: s => ({ s }), aspenWoodsCenter: () => 16 };
+  const ground = new SeasonalGround(new THREE.Scene(), woods, () => 1);
+  const root = new THREE.Object3D(), car = { x: 8, s: 16, heading: 0, speed: 0 };
+  const cell = ground.plant(8, -16, 1, new THREE.Color(), 23);
+  cell.active = new Set();
+  ground.cells.set('tree', cell);
+  const bed = ground.plantBed(2, 2);
+  ground.beds.set('bed', bed);
+  const poses = () => [cell.mesh, bed].map(mesh => Array.from(mesh.instanceMatrix.array.slice(12, 15)));
+  const before = poses();
+  ground.gustWait = 0;
+  do {
+    ground.woodsGust(car, 1 / 30);
+    ground.leaves(root, [], true, 0, 1 / 30);
+  } while (ground.gust);
+  const landed = poses();
+  for (let i = 0; i < landed.length; i++) {
+    assert.ok(landed[i][0] > before[i][0] + 0.5 && landed[i][2] < before[i][2] - 0.3);
+  }
+  assert.ok(Math.abs(cell.leaves[0].x - landed[0][0]) < 1e-5);
+  for (let i = 0; i < 30; i++) {
+    ground.woodsGust(car, 1 / 30);
+    ground.leaves(root, [], true, 0, 1 / 30);
+  }
+  assert.deepEqual(poses(), landed);
+});
+
 test('snow contacts stamp block tread across tile seams and eject loose powder', () => {
   const scene = new THREE.Scene(), root = new THREE.Object3D();
   const snow = new SnowSurface(scene, world, () => 1);

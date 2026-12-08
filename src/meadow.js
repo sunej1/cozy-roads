@@ -7,7 +7,7 @@ import { woodsFloor } from './aspen-woods.js';
 const CELL = 16;
 export const MEADOW_DETAIL_LAYER = 1;
 const patch = grassTuft();
-const species = [wildflower('lupine'), wildflower('arnica')];
+const species = [wildflower('lupine'), wildflower('arnica'), wildflower('everlasting')];
 const tuft = new THREE.Object3D();
 const tint = new THREE.Color();
 const plant = new THREE.Object3D();
@@ -32,7 +32,7 @@ export class Meadow {
     const mesh = new THREE.InstancedMesh(patch, grassMaterial, grid * grid);
     const random = randomFor(this.world.seed ^ Math.imul(cx, 73856093) ^ Math.imul(cs, 19349663));
     let count = 0, hasWoods = false;
-    const blooms = [[], []];
+    const blooms = species.map(() => []);
     const woodsCenter = this.world.aspenWoodsCenter?.((cs + 0.5) * CELL);
     for (let i = 0; i < grid * grid; i++) {
       // Shuffle each cell’s stratified samples deterministically.
@@ -68,16 +68,20 @@ export class Meadow {
       let grassHeight = height;
       if (verge > 1.7 && y < 175 && woods < 0.15) {
         // Broad colonies cross cell boundaries. Fine noise breaks their margins into fingers and gaps.
-        const field = 0.78 * noise(x / 23 + this.patchX, s / 27 + this.patchS)
+        const field = 0.78 * noise(x / 36 + this.patchX, s / 45 + this.patchS)
           + 0.22 * noise(x / 4.8 - this.patchS, s / 5.7 + this.patchX);
-        const density = smooth(0.295, 0.37, Math.abs(field - 0.5));
+        const density = smooth(0.21, 0.32, Math.abs(field - 0.5));
         grassHeight *= 1 - 0.67 * density;
         if (jitter < density) {
           plant.position.copy(tuft.position);
           plant.rotation.set(1.4 * (shade - 1), heading, 0.09 * (jitter - 0.5), 'YXZ');
           plant.scale.setScalar(0.92 + (shade - 0.95) * 2.8);
           plant.updateMatrix();
-          blooms[field < 0.5 ? 0 : 1].push(plant.matrix.clone());
+          const local = noise(x / 8.7 - this.patchS, s / 9.2 + this.patchX);
+          const pick = (heading / (Math.PI * 2) + local * 0.35) % 1;
+          const dominant = field < 0.5 ? 0 : 1;
+          const kind = pick < 0.54 ? dominant : pick < 0.78 ? 1 - dominant : 2;
+          blooms[kind].push(plant.matrix.clone());
         }
       }
       tuft.scale.set(width, grassHeight, width);
