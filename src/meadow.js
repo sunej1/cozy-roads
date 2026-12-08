@@ -52,11 +52,21 @@ export class Meadow {
       const pasture = smooth(0.30, 0.73, noise(x / 36 + 51, s / 42 - 23));
       const size = 0.80 + random() * 0.44;
       const cut = 0.32 + 0.68 * smooth(0.6, 3.8, verge);
+      const height = (0.55 + 0.48 * cover + 0.48 * pasture) * size * cut;
       const spread = Math.min(size * (low ? 2.22 : 1.78), verge * 1.13);
-      tuft.scale.set(spread, (0.55 + 0.48 * cover + 0.48 * pasture) * size * cut, spread);
+      if (verge > 1.7 && y < 175 && i % 5 === 1 && pasture > 0.68 && cover > 0.49) {
+        tuft.scale.set(spread, height, spread);
+        tuft.updateMatrix();
+        blooms.push(tuft.matrix.clone());
+      }
+
+      // Let taller stands form in patches while leaving room for the verge to sway.
+      const wild = smooth(0.25, 0.76, noise(x / 7.1 + 8, s / 9.4));
+      const growth = 1 + (0.60 + 1.10 * wild) * smooth(0.65, 2.9, verge);
+      const width = Math.min(spread, verge * 0.70);
+      tuft.scale.set(width, height * growth, width);
       tuft.updateMatrix();
       mesh.setMatrixAt(count, tuft.matrix);
-      if (verge > 1.7 && y < 175 && i % 5 === 1 && pasture > 0.68 && cover > 0.49) blooms.push(count);
       mesh.setColorAt(
         count++,
         tint
@@ -72,10 +82,7 @@ export class Meadow {
     let flowers;
     if (blooms.length) {
       flowers = new THREE.InstancedMesh(rosette, flowerMaterial, blooms.length);
-      for (const [i, index] of blooms.entries()) {
-        mesh.getMatrixAt(index, tuft.matrix);
-        flowers.setMatrixAt(i, tuft.matrix);
-      }
+      for (const [i, matrix] of blooms.entries()) flowers.setMatrixAt(i, matrix);
       flowers.computeBoundingSphere();
       flowers.receiveShadow = true;
       flowers.visible = this.showFlowers;

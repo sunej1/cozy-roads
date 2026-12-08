@@ -286,6 +286,54 @@ test('meadow and fir detail levels progressively simplify the same vegetation', 
   }
 });
 
+test('wild grass varies in height and leaves a clear edge on sloping pavement and turnouts', async () => {
+  const { Matrix4, Scene, Vector3 } = await import('three/webgpu');
+  const { GLTFLoader } = await import('three/addons/loaders/GLTFLoader.js');
+  const { Meadow } = await import('../src/meadow.js');
+  const bytes = readFileSync(new URL('../assets/meadow-leaves.glb', import.meta.url));
+  const { scene } = await new GLTFLoader().parseAsync(Uint8Array.from(bytes).buffer, '');
+  const blades = scene.getObjectByName('Meadow').geometry;
+  const centerX = s => 0.52 * s;
+  const turnoutWidth = s => 3 + 2 * Math.sin(s / 7);
+  const world = { seed: 17, centerX, turnoutWidth, section: s => ({ x: centerX(s) }) };
+  const meadow = new Meadow(new Scene(), world, (s, x) => 40 + 0.25 * (s + x));
+  const matrix = new Matrix4(), vertex = new Vector3(), scale = new Vector3();
+  const clearance = (x, s, side) => (x - centerX(s)) * side - ROAD_EDGE - Math.max(0, turnoutWidth(s) * side);
+
+  for (const low of [false, true]) {
+    const heights = [];
+    let verges = 0;
+    for (let cx = -2; cx <= 2; cx++) {
+      const cell = meadow.plant(cx, 0, low);
+      const { mesh } = cell;
+      mesh.geometry.computeBoundingBox();
+      for (let i = 0; i < mesh.count; i++) {
+        mesh.getMatrixAt(i, matrix);
+        const x = matrix.elements[12], s = -matrix.elements[14];
+        const side = Math.sign(x - centerX(s));
+        const verge = clearance(x, s, side);
+        const heightScale = scale.setFromMatrixScale(matrix).y;
+        if (verge >= 3) heights.push(heightScale * mesh.geometry.boundingBox.max.y);
+        if (verge >= 5) continue;
+        verges++;
+        for (const { attributes: { position } } of [mesh.geometry, blades]) {
+          for (let j = 0; j < position.count; j++) {
+            vertex.fromBufferAttribute(position, j).applyMatrix4(matrix);
+            const swayRoom = 0.25 * heightScale * Math.max(0, position.getY(j) / 0.5);
+            assert.ok(clearance(vertex.x, -vertex.z, side) > swayRoom);
+          }
+        }
+      }
+      meadow.remove(cell);
+    }
+    heights.sort((a, b) => a - b);
+    const percentile = q => heights[Math.floor(q * heights.length)];
+    assert.ok(verges > 0);
+    assert.ok(percentile(0.5) > 0.34);
+    assert.ok(percentile(0.9) - percentile(0.1) > 0.20);
+  }
+});
+
 test('cloud density, lighting and projected shadows ship together', async () => {
   const { gunzipSync } = await import('node:zlib');
   const { CLOUD_WIDTH, CLOUD_LAYERS } = await import('../src/cloud-field.js');
