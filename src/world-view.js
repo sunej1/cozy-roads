@@ -503,7 +503,7 @@ export class WorldView {
     scene.environmentIntensity = 0.48;
 
     this.skyLight = new THREE.HemisphereLight('#c2d9f6', '#8a805b', 0.82);
-    this.sun = new THREE.DirectionalLight('#ffdfb0', 4.45);
+    this.sun = new THREE.DirectionalLight(daylight.day.sun, daylight.day.power);
     this.sun.position.copy(SUN).multiplyScalar(125);
     this.sun.castShadow = true;
     this.clouds = cloudLayer(this.sky, this.sunDirection, assets.clouds, this.weather.rain);

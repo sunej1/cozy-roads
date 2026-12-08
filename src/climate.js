@@ -1,3 +1,5 @@
+import { SUN_DIRECTION } from './cloud-field.js';
+
 export const seasons = {
   spring: { meadow: '#edffe8', foliage: '#b6f699', grass: '#edffe8', winter: 0 },
   summer: { meadow: '#faf8e0', foliage: '#83bc75', grass: '#faf8e0', winter: 0 },
@@ -7,7 +9,7 @@ export const seasons = {
 
 export const daylight = {
   dawn: { direction: [0.92, 0.2, 0.32], sun: '#ffa67f', sky: '#efb2ad', air: '#e5c0c6', power: 2.65, ambient: 0.78 },
-  day: { direction: [-0.84, 0.51, -0.43], sun: '#ffdfb0', sky: '#ffffff', air: '#ffffff', power: 4.45, ambient: 1 },
+  day: { direction: SUN_DIRECTION, sun: '#ffdfb0', sky: '#ffffff', air: '#ffffff', power: 5.9, ambient: 0.88 },
   dusk: {
     direction: [-0.95, 0.115, 0.19],
     sun: '#ff875b',

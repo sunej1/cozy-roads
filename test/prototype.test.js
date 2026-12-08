@@ -530,14 +530,32 @@ test('wildflower colonies recur across signed cell boundaries amid open meadow a
   }
 });
 
-test('cloud density, lighting and projected shadows ship together', async () => {
+test('the shipped cloud shadows follow rays through the density field toward the daytime sun', async () => {
   const { gunzipSync } = await import('node:zlib');
-  const { CLOUD_WIDTH, CLOUD_LAYERS } = await import('../src/cloud-field.js');
+  const { CLOUD_WIDTH: width, CLOUD_LAYERS: layers, CLOUD_BOTTOM, CLOUD_TOP, CLOUD_SCALE_X, CLOUD_SCALE_Z } = await import('../src/cloud-field.js');
+  const { daylight } = await import('../src/climate.js');
   const field = gunzipSync(readFileSync(new URL('../assets/cloud-field.bin', import.meta.url)));
-  const plane = CLOUD_WIDTH ** 2;
-  assert.equal(field.length, plane * (2 * CLOUD_LAYERS + 1));
+  const plane = width ** 2;
+  assert.equal(field.length, plane * (2 * layers + 1));
   const shade = field.subarray(-plane);
-  assert.ok(shade.some(x => x < 90) && shade.some(x => x === 255));
+  const [sx, sy, sz] = daylight.day.direction;
+  const wrap = value => ((Math.round(value) % width) + width) % width;
+  let clear = 0, dense = 0;
+  for (let z = 3; z < width; z += 8) {
+    for (let x = 3; x < width; x += 8) {
+      let density = 0;
+      for (let y = 0; y < layers; y++) {
+        const distance = (CLOUD_TOP - CLOUD_BOTTOM) * y / ((layers - 1) * sy);
+        const u = wrap(x + distance * sx * CLOUD_SCALE_X * width);
+        const v = wrap(z + distance * sz * CLOUD_SCALE_Z * width);
+        density += field[((v * layers + y) * width + u) * 2] / 255;
+      }
+      const transmission = shade[z * width + x] / 255;
+      if (density / layers < 0.003) { clear++; assert.ok(transmission > 0.94); }
+      if (density / layers > 0.21) { dense++; assert.ok(transmission < 0.53); }
+    }
+  }
+  assert.ok(clear > 0 && dense > 0);
 });
 
 test('both wheel tracks survive reversing, streaming and time until the drive resets', async () => {

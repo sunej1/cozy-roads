@@ -16,7 +16,7 @@ import {
   vec3,
   vec4,
 } from 'three/tsl';
-import { CLOUD_WIDTH, CLOUD_LAYERS, CLOUD_BOTTOM, CLOUD_TOP, CLOUD_SCALE_X, CLOUD_SCALE_Z } from './cloud-field.js';
+import { CLOUD_WIDTH, CLOUD_LAYERS, CLOUD_BOTTOM, CLOUD_TOP, CLOUD_SCALE_X, CLOUD_SCALE_Z, SUN_DIRECTION } from './cloud-field.js';
 
 export function cloudLayer(sky, sun, field, rain) {
   const length = CLOUD_WIDTH * CLOUD_WIDTH * CLOUD_LAYERS * 2;
@@ -58,7 +58,7 @@ export function cloudLayer(sky, sun, field, rain) {
         const d = cloud.r.mul(2).add(rain.mul(0.30));
         const opacity = d.mul(step).mul(-0.0054).max(-10).exp().oneMinus();
         const direct = mix(float(1).sub(sampleCloud(p.add(sunlight.mul(130))).r).clamp(0,1), cloud.g,
-          dot(sunlight, vec3(-0.84, 0.51, -0.43).normalize()).max(0).pow(5));
+          dot(sunlight, vec3(...SUN_DIRECTION).normalize()).max(0).pow(5));
         const silver = dot(sunlight, direction).max(0).pow(12).mul(0.72);
         const litCloud = mix(color('#879ab3'), vec3(1.26, 1.2, 1.09), direct).add(silver.mul(direct));
         const rainCloud = mix(color('#abb6bd'), color('#536276'), smoothstep(0.02, 0.55, cloud.r));
