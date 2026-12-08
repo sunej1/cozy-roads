@@ -768,7 +768,7 @@ test('random departures start on pavement with a fresh trip meter and pinned sta
   assert.equal(spawnStation('?start=NaN', () => 0), sample[0]);
 });
 
-test('fjords have a deep tidal trough, a winding outlet, a widening sound and sloping shores', () => {
+test('fjords have a deep longitudinal trough, a widening sound and a continuous outer bank', () => {
   for (const seed of [0, DEFAULT_SEED, 4294967295]) {
     const world = createWorld(seed);
     for (const group of [-3, -1, 1, 3]) {
@@ -778,23 +778,20 @@ test('fjords have a deep tidal trough, a winding outlet, a widening sound and sl
       const outer = world.section(inlet.s + 0.66 * inlet.length);
       assert.ok(outer.water.right - outer.water.left > 1.8 * (inner.water.right - inner.water.left));
       const mouth = world.section(inlet.s + 0.38 * inlet.length);
-      // Follow the submerged channel seawards. Neighboring sections must overlap at depth.
-      let last = null;
-      for (const lateral of [420, 510, 620, 770, 950, 1200, 1450, 1710, 2000, 2400, 3200, 4000, 8000]) {
-        const wet = new Set();
-        for (let t = 0; t <= 100; t += 2) {
-          const row = world.section(inlet.s + t / 100 * inlet.length);
-          if (world.sampleTerrain(row, inlet.side * lateral) < -1) wet.add(t);
+      for (const t of [0.38, 0.55, 0.70, 0.85]) {
+        const row = world.section(inlet.s + t * inlet.length);
+        for (const offshore of [550, 1200, 4000, 8000]) {
+          const lateral = row.fjord.center + inlet.side * offshore;
+          assert.ok(world.shoreDistance(row, lateral) < 0);
+          assert.ok(world.sampleTerrain(row, lateral) > row.water.level);
         }
-        assert.ok(wet.size > 3 && (!last || [...last].some(t => wet.has(t))), 'continuous tidal channel');
-        last = wet;
       }
-      const upstream = world.section(inlet.s + inlet.length + 1);
-      for (let offshore = 1600; offshore <= 8000; offshore += 40) {
-        assert.ok(world.shoreDistance(upstream, inlet.side * offshore) < 0, 'the tidal outlet stays at sea level');
+      const strip = buildWater(world, Math.floor(mouth.s / CHUNK_LENGTH));
+      for (let i = 0; i < strip.position.length; i += 3) {
+        const row = world.section(-strip.position[i + 2]);
+        const lateral = strip.position[i] - row.x;
+        assert.ok(lateral >= row.water.left - 10.001 && lateral <= row.water.right + 10.001);
       }
-      const sea = buildWater(world, Math.floor(mouth.s / CHUNK_LENGTH));
-      assert.ok(sea.position.some((v, i) => i % 3 === 0 && v * inlet.side > 9000));
       for (const row of [inner, outer]) {
         assert.equal(row.water.level, 0);
         assert.ok(world.sampleTerrain(row, row.fjord.center) < (row === outer ? -60 : -25));

@@ -129,7 +129,7 @@ export function createWorld(seed = DEFAULT_SEED, elevations) {
       s: lake.s, lateral: lakeX, width: lakeWidth, t, pastHead: fromShore,
     }] : [];
     const fjord = lake.fjord && fromShore < 200 ? {
-      side: lake.side, t, center: lakeX, length: lake.length, phase: lake.phase,
+      side: lake.side, t, center: lakeX,
       weight: 1 - smooth(0, 200, fromShore),
     } : null;
     const openWidth = lakeWidth * Math.sqrt(Math.max(0, 1 - t * t));
@@ -283,15 +283,6 @@ export function createWorld(seed = DEFAULT_SEED, elevations) {
     return row;
   }
 
-  function outletShore(fjord, lateral) {
-    if (!fjord) return -Infinity;
-    const across = fjord.side * (lateral - fjord.center);
-    const bend = smooth(0, 1450, across);
-    const axis = 0.38 + 0.32 * bend + 0.063 * Math.sin(across / 580 + fjord.phase) + 0.032 * bend * Math.sin(across / 330 - fjord.phase);
-    const halfWidth = 0.115 + 0.085 * bend;
-    return Math.min(across, (halfWidth - Math.abs(fjord.t - axis)) * fjord.length);
-  }
-
   function shoreDistance(row, lateral) {
     let closest = row.water && row.water.flow !== 0 ? row.water.width - Math.abs(lateral - row.water.center) : -Infinity;
     for (const lake of row.lakes) {
@@ -299,7 +290,7 @@ export function createWorld(seed = DEFAULT_SEED, elevations) {
       // A long inlet must run out of bank influence before its descriptor leaves the tile.
       closest = Math.max(closest, lake.pastHead > 0 ? Math.min(ellipse, -lake.pastHead) : ellipse);
     }
-    return Math.max(closest, outletShore(row.fjord, lateral));
+    return closest;
   }
 
   function mountainWeight(distance) {
@@ -338,10 +329,7 @@ export function createWorld(seed = DEFAULT_SEED, elevations) {
     const s = row.s;
     const x = row.x + lateral;
     const outer = mountainWeight(distance);
-    if (outer === 1) {
-      const altitude = mountains.height(x, s, distance);
-      return row.fjord ? bankHeight(row, lateral, altitude) : altitude;
-    }
+    if (outer === 1) return mountains.height(x, s, distance);
     const rolling = noise(x / 112 + key, s / 168);
     const hummock = noise(x / 37 + key + 25, s / 51) - 0.5;
     const surface = noise(x / 8.5 + key + 4, s / 13) - 0.5;

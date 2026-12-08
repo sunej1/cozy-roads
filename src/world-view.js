@@ -592,26 +592,24 @@ export class WorldView {
     return patch ? outcropHeight(patch, id, s, x, ground) : ground;
   }
 
-  updateWater(first, last, x, current) {
-    const reach = (Math.floor(Math.abs(x) / 4096) + 4) * 4096;
-    if (first === this.waterFirst && last === this.waterLast && reach === this.seaReach) return;
+  updateWater(first, last, current) {
+    if (first === this.waterFirst && last === this.waterLast) return;
     const range = Math.ceil(horizonRange(this.low) / CHUNK_LENGTH);
     const near = id => id >= first && id <= last;
     for (const [id, mesh] of this.waterStrips) {
-      if ((near(id) || (mesh?.userData.hasLake && Math.abs(id - current) <= range)) && reach === this.seaReach) continue;
+      if (near(id) || (mesh?.userData.hasLake && Math.abs(id - current) <= range)) continue;
       if (mesh) { this.scene.remove(mesh); mesh.geometry.dispose(); mesh.children.forEach(child => child.dispose()); }
       this.waterStrips.delete(id);
     }
     this.waterFirst = first;
     this.waterLast = last;
-    this.seaReach = reach;
     for (let id = current - range; id <= current + range; id++) {
       if (this.waterStrips.has(id)) continue;
       if (!near(id)) {
         const row = this.world.section((id + 0.5) * CHUNK_LENGTH);
         if (!row.lakes.some(lake => lake.pastHead <= CHUNK_LENGTH / 2)) continue;
       }
-      const data = buildWater(this.world, id, reach);
+      const data = buildWater(this.world, id);
       let mesh = null;
       if (data) {
         const surface = new THREE.BufferGeometry();
@@ -652,7 +650,7 @@ export class WorldView {
     const reach = low ? 9 : 12;
     const backwards = Math.ceil(mix(3, reach, smooth(-0.55, 0.36, -along)));
     const forwards = Math.ceil(mix(3, reach, smooth(-0.55, 0.36, along)));
-    this.updateWater(current - backwards, current + forwards, car.x, current);
+    this.updateWater(current - backwards, current + forwards, current);
     const sideRange = low ? 740 : 910;
     const left = terrainBand(lateral - sideRange - Math.max(0, -across) * 410);
     const right = terrainBand(lateral + sideRange + Math.max(0, across) * 410);

@@ -52,7 +52,7 @@ function streamBoulder(world, cell) {
   return { station, cross, radius, x: row.x + offset, level: water.level, depth, angle: rng() * Math.PI };
 }
 
-export function buildWater(world, id, seaReach = 14000) {
+export function buildWater(world, id) {
   const scanlines = Array.from({length: rows + 2}, (_, i) => world.section(id * CHUNK_LENGTH + (i - 1) * TERRAIN_STEP));
   const positions = [];
   const depth = [];
@@ -78,9 +78,6 @@ export function buildWater(world, id, seaReach = 14000) {
     const across = (after.x + (after.water?.center ?? water.center)
       - before.x - (before.water?.center ?? water.center)) / (2 * TERRAIN_STEP);
     const current = water.flow / Math.hypot(1, across);
-    const f = sample.fjord;
-    // Surround the whole curved outlet. The terrain occludes the dry parts of the strip.
-    const outlet = f && Math.abs(f.t - 0.43) < 0.70 ? f.side : 0;
     // Cover the enclosing terrain triangles at the shore. Clipping at the
     // analytic bank can expose a dry strip below the rendered waterline.
     const left = water.left - 10, right = water.right + 10;
@@ -105,26 +102,13 @@ export function buildWater(world, id, seaReach = 14000) {
     }
     // Denser samples at either shore resolve the shallow shelf on wide inlets.
     for (let j = 0; j <= segments; j++) vertex(mix(left, right, 0.5 - 0.5 * Math.cos(Math.PI * j / segments)));
-    if (outlet) {
-      const bank = outlet < 0 ? left : right;
-      for (const span of [80, 240, 650, 1600, 4000]) vertex(bank + outlet * span);
-      vertex(outlet * seaReach);
-    }
     if (previous?.basin === water.basin) {
-      const quad = (a, b, c, d) => indices.push(a, b, c, b, d, c);
       for (let j = 0; j < segments; j++) {
-        quad(previous.start + j, previous.start + j + 1, start + j, start + j + 1);
-      }
-      if (outlet && outlet === previous.outlet) {
-        let edge = outlet < 0 ? 0 : segments;
-        for (let j = segments + 1; j < positions.length / 3 - start; j++) {
-          const west = outlet < 0 ? j : edge, east = outlet < 0 ? edge : j;
-          quad(previous.start + west, previous.start + east, start + west, start + east);
-          edge = j;
-        }
+        const a = previous.start + j, b = start + j;
+        indices.push(a, a + 1, b, a + 1, b + 1, b);
       }
     }
-    previous = { start, basin: water.basin, outlet };
+    previous = { start, basin: water.basin };
     hasLake ||= water.lake;
   }
 
