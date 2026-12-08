@@ -1,8 +1,8 @@
 import * as THREE from 'three/webgpu';
-import { attribute, mx_noise_float, smoothstep, uv } from 'three/tsl';
+import { attribute, cameraViewMatrix, cameraWorldMatrix, color, float, Fn, Loop, mix, mx_noise_float, smoothstep, uv, vec3, vec4 } from 'three/tsl';
 import { clamp, randomFor, ROAD_EDGE } from './route.js';
 
-const CELL = 8, RADIUS = 3, LEAVES = 64, PUFFS = 220;
+const CELL = 8, RADIUS = 3, LEAVES = 64, PUFFS = 384;
 const autumnColors = ['#c16d20', '#e0a231', '#a84322', '#b38036', '#823f2a'];
 const pose = new THREE.Object3D();
 const tint = new THREE.Color();
@@ -33,15 +33,32 @@ export class SeasonalGround {
     this.particles = [];
     this.powderCarry = 0;
     const geometry = new THREE.PlaneGeometry(1, 1);
-    this.opacity = new THREE.InstancedBufferAttribute(new Float32Array(PUFFS), 1);
-    geometry.setAttribute('puffOpacity', this.opacity);
-    const material = new THREE.MeshLambertNodeMaterial({ color: '#e6eff6', transparent: true, depthWrite: false, alphaTest: 0.018 });
-    const p = uv().sub(0.5);
-    const cloud = p.length().add(mx_noise_float(p.mul(7)).mul(0.065));
-    material.opacityNode = smoothstep(0.06, 0.48, cloud).oneMinus().mul(attribute('puffOpacity', 'float'));
+    this.puffField = new THREE.InstancedBufferAttribute(new Float32Array(PUFFS * 2), 2);
+    geometry.setAttribute('puffField', this.puffField);
+    const material = new THREE.MeshStandardNodeMaterial({ roughness: 1, transparent: true, depthWrite: false });
+    material.normalNode = cameraViewMatrix.mul(vec4(0, 1, 0, 0)).xyz;
+    const field = attribute('puffField', 'vec2');
+    // Integrate through each billow's chord. World-aligned noise holds its shape when the camera orbits.
+    const column = Fn(() => {
+      const p = uv().mul(2).sub(1).toVar();
+      const halfChord = p.dot(p).oneMinus().max(0).sqrt().toVar();
+      const thickness = float(0).toVar();
+      Loop(6, ({ i }) => {
+        const z = float(i).add(0.5).div(3).sub(1).mul(halfChord);
+        const local = vec3(p, z).toVar();
+        const sample = cameraWorldMatrix.mul(vec4(local, 0)).xyz.mul(2.2).add(field.y);
+        const eddy = mx_noise_float(sample).mul(0.48).add(mx_noise_float(sample.mul(2.7)).mul(0.14));
+        thickness.addAssign(smoothstep(0.04, 0.62, local.length().oneMinus().add(eddy)));
+      });
+      return thickness.mul(halfChord, 1 / 6);
+    })();
+    material.opacityNode = column.mul(field.x, -2.04).exp().oneMinus();
+    material.colorNode = mix(color('#e7f1fb'), color('#b2c9df'), column.mul(0.75));
     this.puffs = new THREE.InstancedMesh(geometry, material, PUFFS);
     this.puffs.count = 0;
     this.puffs.frustumCulled = false;
+    this.puffs.receiveShadow = true;
+    this.puffs.renderOrder = 1;
     scene.add(this.puffs);
   }
 
@@ -152,17 +169,18 @@ export class SeasonalGround {
 
   powder(point, tx, tz, displaced, side, speed) {
     if (speed < 1) return;
-    this.powderCarry += Math.min(6, displaced * Math.min(speed, 22) / 1600);
+    this.powderCarry += displaced * Math.min(speed, 20) / 5200;
     while (this.powderCarry >= 1) {
       this.powderCarry--;
       if (this.particles.length >= PUFFS) { this.powderCarry = 0; break; }
-      const spread = (0.45 + this.random()) * Math.min(3.7, speed * 0.24);
-      const out = (Math.sign(side) || 1) * spread;
-      const back = Math.min(speed, 18) * (0.06 + this.random() * 0.17);
-      this.particles.push({ x: point.x, y: point.y - 0.13, z: point.z,
+      const energy = Math.min(speed, 22);
+      const out = (Math.sign(side) || 1) * energy * (0.045 + this.random() * 0.13);
+      const back = energy * (0.05 + this.random() * 0.22);
+      this.particles.push({ x: point.x, y: point.y + 0.035, z: point.z,
         vx: -tx * back - tz * out, vz: -tz * back + tx * out,
-        vy: 0.6 + this.random() * Math.min(3, speed * 0.19), age: 0,
-        life: 0.34 + this.random() * 0.63, size: 0.15 + this.random() * 0.23 });
+        vy: 0.55 + energy * (0.035 + this.random() * 0.12), age: 0,
+        life: 0.85 + this.random() * 0.95, size: 0.24 + this.random() * 0.42,
+        growth: 0.55 + energy * (0.018 + this.random() * 0.045), seed: this.random() * 53 });
     }
   }
 
@@ -174,16 +192,19 @@ export class SeasonalGround {
       this.particles[n] = puff;
       const t = puff.age / puff.life;
       puff.x += puff.vx * dt; puff.z += puff.vz * dt;
-      puff.y += puff.vy * dt; puff.vy -= 3.2 * dt;
+      puff.y += puff.vy * dt;
+      const drag = Math.exp(-1.75 * dt);
+      puff.vx *= drag; puff.vz *= drag;
+      puff.vy = puff.vy * drag - 1.2 * dt;
       pose.position.set(puff.x, puff.y, puff.z);
       pose.quaternion.copy(camera.quaternion);
-      pose.scale.setScalar(puff.size + puff.age * 0.93);
+      pose.scale.setScalar(puff.size + puff.age * puff.growth);
       pose.updateMatrix();
       this.puffs.setMatrixAt(n, pose.matrix);
-      this.opacity.setX(n++, 0.52 * (1 - t) ** 2);
+      this.puffField.setXY(n++, 0.7 * (1 - t) ** 1.6, puff.seed + puff.age * 0.25);
     }
     this.particles.length = this.puffs.count = n;
-    this.opacity.needsUpdate = this.puffs.instanceMatrix.needsUpdate = n > 0;
+    this.puffField.needsUpdate = this.puffs.instanceMatrix.needsUpdate = n > 0;
   }
 
   clear() {

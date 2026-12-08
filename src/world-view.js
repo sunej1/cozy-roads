@@ -418,8 +418,9 @@ export class WorldView {
     const pavement = texture(assets.pavement);
     // Preserve the aggregate detail while weathering the brown binder toward grey.
     this.roadMaterial.colorNode = mixColor(vec3(luminance(pavement.rgb)), pavement.rgb, 0.21).mul(1.53, attribute('color','vec3'));
-    this.roadMaterial.colorNode = mixColor(this.roadMaterial.colorNode, color('#bbc9d6')
-      .mul(pavement.g.mul(0.24).add(0.88)), this.winter);
+    const frostAtEdge = attribute('wetEdge', 'float').pow(4)
+      .mul(smoothstep(0.42, 0.68, texture(assets.rough, positionWorld.xz.div(3.5)).r), this.winter, 0.58);
+    this.roadMaterial.colorNode = mixColor(this.roadMaterial.colorNode, color('#c2cbd0'), frostAtEdge);
     const edgeWet = attribute('wetEdge', 'float').mul(0.43);
     const puddles = smoothstep(0.28, 0.69, texture(assets.rough, positionWorld.xz.div(17)).g);
     const wet = this.weather.rain.mul(this.winter.oneMinus(), puddles.mul(0.52).add(edgeWet, 0.24).min(1));
@@ -427,7 +428,6 @@ export class WorldView {
     this.roadMaterial.roughnessNode = mixColor(texture(assets.rough).g.mul(0.97), 0.075, wet);
     const paintGrain = texture(assets.pavement, positionWorld.xz.div(5.8)).r;
     this.markingMaterial = new THREE.MeshStandardNodeMaterial({ vertexColors: true, roughness: 0.91 });
-    this.markingMaterial.maskNode = this.winter.lessThan(0.5);
     this.markingMaterial.colorNode = vec3(smoothstep(0.017, 0.085, paintGrain).mul(0.45).add(0.51));
     this.markingMaterial.roughnessNode = this.weather.rain.mul(-0.62).add(0.91);
     this.rockMaterial = makeBoulderMaterial(assets.bedrock);

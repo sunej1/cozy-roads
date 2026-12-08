@@ -17,13 +17,21 @@ test('snow contacts stamp block tread across tile seams and eject loose powder',
   root.position.set(0, 1.4, -0.8);
   snow.contact(root, [wheel], true);
   root.position.z = 1;
+  snow.contact(root, [wheel], true, () => assert.fail('plowed pavement threw powder'));
+  assert.equal(snow.ground(0, 0, 1), 1);
+  assert.equal(snow.pack.tiles.size, 0);
+  assert.ok(snow.depth(8, 0, 1, world.section(0)) > 0.33);
+  root.position.set(8, 1.4, -0.8);
+  snow.contact(root, [wheel], false);
+  snow.contact(root, [wheel], true);
+  root.position.z = 1;
   snow.contact(root, [wheel], true, (point, tx, tz, amount, side) => ground.powder(point, tx, tz, amount, side, 12));
   assert.ok(ground.particles.length > 0);
-  for (const tile of ['-1,-1', '-1,0', '0,-1', '0,0']) {
+  for (const tile of ['0,-1', '0,0', '1,-1', '1,0']) {
     const mask = snow.pack.treads.get(tile);
     assert.ok(mask.includes(139) && mask.includes(230) && mask.includes(255));
   }
-  assert.ok(snow.pack.offset(0, 0) < 0);
+  assert.ok(snow.pack.offset(8, 0) < 0);
   const tile = snow.tile(0, 0);
   snow.refresh(tile);
   assert.equal(tile.mesh.material.bumpMap.image.data, snow.pack.treads.get('0,0'));
@@ -31,7 +39,7 @@ test('snow contacts stamp block tread across tile seams and eject loose powder',
   snow.contact(root, [wheel], true, () => assert.fail('teleport must not eject snow'));
   ground.updatePowder(new THREE.PerspectiveCamera(), 0.05);
   assert.ok(ground.puffs.count > 0);
-  ground.updatePowder(new THREE.PerspectiveCamera(), 1);
+  ground.updatePowder(new THREE.PerspectiveCamera(), 2);
   assert.equal(ground.puffs.count, 0);
 });
 

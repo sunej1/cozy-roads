@@ -34,7 +34,7 @@ export class Snowpack {
     const col = i - x * CELLS,
       row = j - z * CELLS;
     const index = row * CELLS + col;
-    tile[index] = clamp(tile[index] + amount, -270, 150);
+    tile[index] = clamp(tile[index] + amount, -520, 240);
     this.dirty.add(id);
     if (!col) this.dirty.add(key(x - 1, z));
     if (!row) this.dirty.add(key(x, z - 1));
@@ -122,31 +122,37 @@ export class SnowSurface {
     this.center = uniform(new THREE.Vector2());
     this.material = new THREE.MeshStandardNodeMaterial({ roughness: 0.87, map: this.blank, transparent: true });
     const cover = attribute('snowCover', 'vec3');
-    const edge = smoothstep(11, 15.5, positionGeometry.xz.sub(this.center).length());
     const distance = positionGeometry.xz.sub(this.center).length();
+    const edge = smoothstep(8, 15.6, distance);
     const imprint = cover.z.abs().mul(3.8).clamp(0, 1);
-    this.material.opacityNode = blend(edge.oneMinus().mul(0.22), 1, imprint).mul(
+    this.material.opacityNode = blend(edge.oneMinus(), 1, imprint).mul(
       smoothstep(46, 64, distance).oneMinus(),
     );
-    this.material.positionNode = positionGeometry.sub(vec3(0, edge.mul(0.65, imprint.oneMinus()), 0));
+    // Blend the raised snow back into the distant terrain while retaining stamped tread.
+    const thickness = cover.x.mul(cover.z.oneMinus());
+    this.material.positionNode = positionGeometry.sub(vec3(0, edge.mul(thickness.sub(0.012).max(0)), 0));
+    this.material.maskNode = cover.x.greaterThan(0.015);
     const fresh = blend(color('#b7c9d6'), color('#e2e9ed'), cover.y);
     this.material.roughnessNode = blend(0.92, 0.46, cover.z.max(0));
-    this.material.colorNode = blend(fresh, color('#5b7286'), cover.z.max(0).mul(0.94)).mul(cover.x.mul(0.2).add(0.8), materialColor.r);
+    this.material.colorNode = blend(fresh, color('#5b7286'), cover.z.max(0).mul(0.94)).mul(smoothstep(0.04, 0.28, cover.x).mul(0.16).add(0.84), materialColor.r);
   }
 
   depth(x, z, base, row) {
     const lateral = x - row.x;
+    const verge = Math.abs(lateral) - ROAD_EDGE;
+    if (verge <= 0) return 0;
     const bank = row.water?.level ?? 0;
     if (base < bank + 0.04 && this.world.shoreDistance(row, lateral) > -1) return 0;
-    const verge = Math.abs(lateral) - ROAD_EDGE;
     const field = noise(x / 6.7, z / 8.2);
     const slope = Math.hypot(this.height(-z, x + 0.5) - base, this.height(-z + 0.5, x) - base) * 2;
-    return mix(0.121 + field * 0.026, 0.18 + field * 0.15, smooth(0, 2.6, verge)) * (1 - smooth(0.56, 1.35, slope));
+    const berm = (1 - smooth(0.8, 2.8, verge)) * (0.08 + 0.10 * field);
+    return smooth(0, 1.25, verge - 0.3 * noise(x, z / 1.4)) * (0.34 + 0.22 * field + berm) * (1 - smooth(0.56, 1.35, slope));
   }
 
   ground(s, x, base) {
     const depth = this.depth(x, -s, base, this.world.section(s));
-    return base + (depth > 0 ? Math.max(0, depth + this.pack.offset(x, -s)) : 0);
+    // A loaded tire sinks into loose powder before it reaches its support layer.
+    return base + Math.max(0, Math.min(depth * 0.65, depth + this.pack.offset(x, -s)));
   }
 
   tile(cx, cz) {
@@ -169,7 +175,7 @@ export class SnowSurface {
         pos[3 * n + 2] = z;
         base[n] = this.height(-z, x);
         depth[n] = this.depth(x, z, base[n], row);
-        shades[3 * n] = smooth(0.09, 0.23, depth[n]);
+        shades[3 * n] = depth[n];
         shades[3 * n + 1] = noise(x / 3, z / 4);
         if (i < CELLS && j < CELLS) {
           const b = n + CELLS + 1;
@@ -240,17 +246,20 @@ export class SnowSurface {
       }
       if (length > 7) continue;
       const count = Math.ceil(length / 0.13);
-      let displaced = 0;
+      const tx = dx / length, tz = dz / length;
+      const right = root.matrixWorld.elements;
+      const side = tire.pivot.position.x * Math.sign(-tz * right[0] + tx * right[2]);
       for (let j = 1; j <= count; j++) {
         const x = last.x + (dx * j) / count,
           z = last.z + (dz * j) / count;
-        const depth = this.depth(x, z, this.height(-z, x), this.world.section(-z));
+        const base = this.height(-z, x);
+        const depth = this.depth(x, z, base, this.world.section(-z));
         this.travel[i] = (this.travel[i] || 0) + length / count;
         if (depth < 0.025) continue;
-        displaced += this.pack.stamp(x, z, dx / length, dz / length, depth);
-        this.pack.tread(x, z, dx / length, dz / length, this.travel[i]);
+        const displaced = this.pack.stamp(x, z, tx, tz, depth);
+        this.pack.tread(x, z, tx, tz, this.travel[i]);
+        if (displaced) onPowder?.({ x, y: base + depth, z }, tx, tz, displaced, side);
       }
-      if (displaced) onPowder?.(point, dx / length, dz / length, displaced, tire.pivot.position.x);
     }
   }
 
