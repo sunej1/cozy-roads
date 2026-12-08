@@ -23,6 +23,8 @@ The default seed is `83472`. Choose **New world** from the start or pause screen
 
 For the mixed deciduous woods, open `?seed=83472&start=465&season=autumn` and choose **Start drive**. At the starting bend, look left for a red maple and right for a copper oak beside a gold aspen. Watch the road ahead for a few seconds to see gusts lift the roadside litter and shake leaves from the crowns. Choose **Auto-drive** to travel through the stand.
 
+Lupine, arnica, and pearly everlasting form patches wherever meadow grass grows in spring and summer, including grassy woodland openings, higher slopes, and verges. Beyond the individual blades and tufts, the renderer blends baked views of small grass patches out to 145 m on Standard and Cinematic or 90 m on Low.
+
 Gravel pullouts overlook lakes and fjords. On the default seed, start at 90 m to approach a lakeside bench or at 4,920 m to follow a river. Auto-drive keeps to the right-hand lane. Double centerlines mark sharp bends and blind crests.
 
 Landscape types blend along a continuous height field. Rivers descend from springs into lake basins. Alternating groups of landscapes include inland lakes and steep-sided fjords that run alongside the road. In long gaps between basins, the road leaves the valley, climbs a mountainside, crosses the drainage divide through a saddle and descends along a different tributary. Foam drifts through river bends and separates around exposed boulders. [Approach a mountain pass](https://sunej1.github.io/cozy-roads/?seed=83472&start=2280) · [Drive the fjord shore](https://sunej1.github.io/cozy-roads/?seed=83472&start=6050)

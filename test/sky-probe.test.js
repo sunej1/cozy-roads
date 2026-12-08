@@ -44,7 +44,7 @@ test('rain hides the sun before capturing the sky and preserves the chosen time'
   const assets = {
     treeAtlases: Object.fromEntries(['aspen', 'oak', 'maple', 'fir'].map(species =>
       [species, { color: texture, surface: texture, bareColor: texture, bareSurface: texture }])),
-    conifer: new BoxGeometry(),
+    meadowAtlasMap: texture, conifer: new BoxGeometry(),
     canopy: texture, turf: texture, bedrock: texture, gravel: texture, pavement: texture, normal: texture, rough: texture,
     oak: texture, maple: texture,
     elevations: new Uint16Array(RELIEF_SIZE ** 2),

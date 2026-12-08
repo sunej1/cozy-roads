@@ -13,6 +13,7 @@ import { Horizon, horizonRange } from './horizon.js';
 import { wayside } from './wayside.js';
 import { makeTreeImpostor, selectTreeLOD } from './tree-impostor.js';
 import { Treeline, timberline } from './treeline.js';
+import { meadowImpostor } from './meadow-impostor.js';
 import { Meadow, MEADOW_DETAIL_LAYER } from './meadow.js';
 import * as THREE from 'three/webgpu';
 import { mergeGeometries } from 'three/addons/utils/BufferGeometryUtils.js';
@@ -468,10 +469,11 @@ export class WorldView {
     this.tracks = new GrassTracks(world);
     this.canopy = canopyShade();
     applyMeadowWind(this.tracks, this.canopy);
+    const grassImpostor = meadowImpostor(assets.meadowAtlasMap, this.tracks, this.canopy);
     this.meadow = new Meadow(scene, world, (s,x) => this.surfaceHeight(s,x), assets.leafLevels, camera.position, (s, x) => {
       const chunk = this.chunks.get(Math.floor(s / CHUNK_LENGTH) + ':' + terrainBand(x - world.centerX(s)));
       return chunk ? tileSurface(chunk.tile, chunk.id, s, x, chunk.band, chunk.tile.footslope) : 0;
-    });
+    }, grassImpostor);
     this.cozy = uniform(1);
     this.winter = uniform(0);
     this.woodsCenter = uniform(0);
@@ -523,7 +525,7 @@ export class WorldView {
       const humus = color('#5e4030').mul(material.colorNode.g.mul(0.8).add(0.72));
       material.colorNode = mixColor(material.colorNode, mixColor(humus, duff.rgb, duffAlpha), floorCover);
     }
-    for (const material of [this.terrainMaterial, this.lowTerrainMaterial, bladeMaterial, grassMaterial, flowerMaterial, understoryMaterial]) {
+    for (const material of [this.terrainMaterial, this.lowTerrainMaterial, grassImpostor.material, bladeMaterial, grassMaterial, flowerMaterial, understoryMaterial]) {
       material.aoNode = material.aoNode ? material.aoNode.mul(this.canopy.ambient) : this.canopy.ambient;
     }
     this.horizon = new Horizon(scene, world, this.terrainMaterial, (id, band) => this.chunks.has(id + ':' + band));
@@ -595,7 +597,7 @@ export class WorldView {
     this.haze = uniform(1);
     this.far = atmosphere(scene, this.mountainLight.visibilityAt, this.skyProbe.sample, this.haze);
     const backlight = dot(positionWorld.sub(cameraPosition).normalize(), this.sunDirection).max(0).pow(3);
-    for (const material of [grassMaterial, bladeMaterial, flowerMaterial, aspenMaterial, ...broadleafSpecies.map(species => this.treeImpostors[species].material)]) {
+    for (const material of [grassMaterial, grassImpostor.material, bladeMaterial, flowerMaterial, aspenMaterial, ...broadleafSpecies.map(species => this.treeImpostors[species].material)]) {
       material.emissiveNode = diffuseColor.rgb.mul(backlight.mul(sunlight, 0.53).add(0.19).mul(this.airTint));
     }
     this.water = makeWater(sunlight, assets.gravel, this.skyProbe.sample, this.sunDirection, this.airTint);
@@ -857,6 +859,7 @@ export class WorldView {
     coniferMaterial.color.set(plants.winter ? '#c8d5db' : '#ffffff');
     this.meadow.setAutumn(season === 'autumn');
     this.meadow.showFlowers = season === 'spring' || season === 'summer';
+    if (plants.winter) for (const {mesh} of this.meadow.farCells.values()) mesh.visible = false;
     for (const {mesh, flowers, blades} of this.meadow.cells.values()) {
       mesh.visible = !plants.winter;
       for (const group of flowers) group.visible = this.meadow.showFlowers;

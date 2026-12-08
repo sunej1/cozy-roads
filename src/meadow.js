@@ -5,7 +5,7 @@ import { wildflower } from './wildflowers.js';
 import { gravelWidth } from './terrain.js';
 import { woodsFloor } from './aspen-woods.js';
 
-const CELL = 16;
+const CELL = 16, FAR_CELL = CELL * 3;
 export const MEADOW_DETAIL_LAYER = 1;
 const patch = grassTuft();
 const species = ['lupine', 'arnica', 'everlasting'].map(kind => ({
@@ -17,7 +17,7 @@ const plant = new THREE.Object3D();
 
 // A cell owns its samples in world space, so turning around reproduces each blade.
 export class Meadow {
-  constructor(scene, world, height, leafLevels = [], cameraPosition, footslope) {
+  constructor(scene, world, height, leafLevels = [], cameraPosition, footslope, impostor) {
     this.scene = scene;
     this.world = world;
     const random = randomFor(world.seed);
@@ -28,24 +28,28 @@ export class Meadow {
     this.cameraPosition = cameraPosition;
     this.footslope = footslope;
     this.cells = new Map();
+    this.farCells = new Map();
+    this.impostor = impostor;
     this.showFlowers = true;
   }
 
-  plant(cx, cs, low) {
-    const grid = low ? 10 : 17;
-    const mesh = new THREE.InstancedMesh(patch, grassMaterial, grid * grid);
+  plant(cx, cs, low, far = false) {
+    const span = far ? FAR_CELL : CELL;
+    const grid = far ? 14 : low ? 10 : 17;
+    const mesh = new THREE.InstancedMesh(far ? this.impostor.geometry : patch,
+      far ? this.impostor.material : grassMaterial, grid * grid);
     const seed = this.world.seed ^ Math.imul(cx, 73856093) ^ Math.imul(cs, 19349663);
     const random = randomFor(seed), scatter = randomFor(seed ^ 0x518faa);
     let count = 0, hasWoods = false;
     const blooms = species.map(() => []);
-    const cellX = cx * CELL, cellS = cs * CELL;
-    const addFlowers = (kind, x, s, y, heading, size, lean, tilt) => {
+    const cellX = cx * span, cellS = cs * span;
+    const addFlowers = (kind, x, s, y, heading, size, lean, tilt, clearance) => {
       const phase = scatter() * Math.PI * 2;
       for (let stem = 0; stem < 5; stem++) {
         let px = x, ps = s, py = y, yaw = heading, scale = size;
         if (stem > 0) {
           const angle = phase + (stem + scatter() * 0.65) * Math.PI / 2;
-          const radius = (0.23 + 0.36 * scatter()) * (low ? 1.4 : 1);
+          const radius = Math.min(clearance, (0.23 + 0.36 * scatter()) * (low ? 1.4 : 1));
           const dx = Math.cos(angle) * radius, ds = Math.sin(angle) * radius;
           // Reflect edge samples inward so streamed cells keep ownership of their roots.
           px += x + dx < cellX || x + dx >= cellX + CELL ? -dx : dx;
@@ -61,12 +65,12 @@ export class Meadow {
         blooms[kind].push(plant.matrix.clone());
       }
     };
-    const woodsCenter = this.world.aspenWoodsCenter?.((cs + 0.5) * CELL);
+    const woodsCenter = this.world.aspenWoodsCenter?.((cs + 0.5) * span);
     for (let i = 0; i < grid * grid; i++) {
       // Shuffle each cell’s stratified samples deterministically.
       const slot = (i * 47) % (grid * grid);
-      const x = (cx + ((slot % grid) + random()) / grid) * CELL;
-      const s = (cs + (Math.floor(slot / grid) + random()) / grid) * CELL;
+      const x = (cx + ((slot % grid) + random()) / grid) * span;
+      const s = (cs + (Math.floor(slot / grid) + random()) / grid) * span;
       const offset = x - this.world.centerX(s);
       let verge = Math.abs(offset) - ROAD_EDGE - Math.max(0, this.world.turnoutWidth(s) * Math.sign(offset));
       if (verge < 0.48) continue;
@@ -101,40 +105,41 @@ export class Meadow {
       const height = (1 + 0.94 * smooth(0.28, 0.72, cover)) * (0.97 + 0.06 * jitter) * cut;
       const width = Math.min((0.90 + 0.20 * jitter) * (low ? 2.10 : 1.56), verge * 0.70);
       let grassHeight = height * (1 - debris * 0.62);
-      if (verge > 1.7 && y < 175 && woods < 0.15) {
-        // Broad colonies cross cell boundaries. Fine noise breaks their margins into fingers and gaps.
-        const field = 0.78 * noise(x / 36 + this.patchX, s / 45 + this.patchS)
-          + 0.22 * noise(x / 4.8 - this.patchS, s / 5.7 + this.patchX);
-        const colony = smooth(0.21, 0.32, Math.abs(field - 0.5));
-        const pocket = smooth(0.77, 0.92, noise(x / 22 - this.patchX, s / 27 - this.patchS));
-        const density = Math.max(colony, pocket);
-        grassHeight *= 1 - 0.67 * colony;
-        grassHeight -= Math.max(0, grassHeight - 0.92) * pocket;
-        if (jitter < density) {
-          const local = noise(x / 8.7 - this.patchS, s / 9.2 + this.patchX);
-          const pick = (heading / (Math.PI * 2) + local * 0.35) % 1;
-          const dominant = field < 0.5 ? 0 : 1;
-          const kind = pick < 0.54 ? dominant : pick < 0.78 ? 1 - dominant : 2;
-          const size = 0.92 + (shade - 0.95) * 2.8, lean = 1.4 * (shade - 1), tilt = 0.09 * (jitter - 0.5);
-          addFlowers(kind, x, s, y, heading, size, lean, tilt);
-          // Nearby stems fill the heart of a colony and share the existing species batch.
-          if (jitter < 0.32 * density * density) {
-            const spread = 0.25 + (shade - 0.95) * 1.4;
-            const px = x + Math.cos(heading) * spread, ps = s + Math.sin(heading) * spread;
-            if (Math.floor(px / CELL) === cx && Math.floor(ps / CELL) === cs) {
-              addFlowers(kind, px, ps, this.height(ps, px), heading + 2.4, size * 0.86, lean, tilt);
-            }
+      // Broad colonies cross cell boundaries. Fine noise breaks their margins into fingers and gaps.
+      const field = 0.78 * noise(x / 36 + this.patchX, s / 45 + this.patchS)
+        + 0.22 * noise(x / 4.8 - this.patchS, s / 5.7 + this.patchX);
+      const colony = smooth(0.21, 0.32, Math.abs(field - 0.5));
+      const pocket = smooth(0.77, 0.92, noise(x / 22 - this.patchX, s / 27 - this.patchS));
+      const density = Math.max(colony, pocket);
+      grassHeight *= 1 - 0.67 * colony;
+      grassHeight -= Math.max(0, grassHeight - 0.92) * pocket;
+      const blooming = jitter < density;
+      if (!far && blooming) {
+        const local = noise(x / 8.7 - this.patchS, s / 9.2 + this.patchX);
+        const pick = (heading / (Math.PI * 2) + local * 0.35) % 1;
+        const dominant = field < 0.5 ? 0 : 1;
+        const kind = pick < 0.54 ? dominant : pick < 0.78 ? 1 - dominant : 2;
+        const size = 0.92 + (shade - 0.95) * 2.8, lean = 1.4 * (shade - 1), tilt = 0.09 * (jitter - 0.5);
+        addFlowers(kind, x, s, y, heading, size, lean, tilt, verge * 0.53);
+        // Nearby stems fill the heart of a colony and share the existing species batch.
+        if (jitter < 0.32 * density * density) {
+          const spread = Math.min(verge * 0.30, 0.25 + (shade - 0.95) * 1.4);
+          const px = x + Math.cos(heading) * spread, ps = s + Math.sin(heading) * spread;
+          if (Math.floor(px / CELL) === cx && Math.floor(ps / CELL) === cs) {
+            addFlowers(kind, px, ps, this.height(ps, px), heading + 2.4, size * 0.86, lean, tilt, (verge - spread) * 0.53);
           }
         }
       }
-      tuft.scale.set(width, grassHeight, width);
+      const patchWidth = Math.min(0.87 + 0.23 * jitter, verge * 0.32);
+      if (far) tuft.scale.set(patchWidth, Math.min(height, grassHeight + density * 0.5) * 0.75, patchWidth);
+      else tuft.scale.set(width, grassHeight, width);
       tuft.updateMatrix();
       // Fit the root plane to the hillside while stems grow vertically.
       const m = tuft.matrix.elements;
       m[1] = (dx * m[0] - ds * m[2]) / 0.8;
       m[9] = (dx * m[8] - ds * m[10]) / 0.8;
       mesh.setMatrixAt(count, tuft.matrix);
-      mesh.setColorAt(count++, tint.setScalar(shade));
+      mesh.setColorAt(count++, far ? tint.setRGB(blooming ? 2 : 1, 1, 1) : tint.setScalar(shade));
     }
     mesh.count = count;
     mesh.computeBoundingSphere();
@@ -158,10 +163,12 @@ export class Meadow {
   setAutumn(autumn) {
     if (this.autumn === autumn) return;
     this.autumn = autumn;
-    for (const [key, cell] of this.cells) {
-      if (!cell.hasWoods) continue;
-      this.remove(cell);
-      this.cells.delete(key);
+    for (const cells of [this.cells, this.farCells]) {
+      for (const [key, cell] of cells) {
+        if (!cell.hasWoods) continue;
+        this.remove(cell);
+        cells.delete(key);
+      }
     }
     this.cx = undefined;
   }
@@ -178,27 +185,42 @@ export class Meadow {
       this.cs = cs;
       this.low = low;
       this.pending = [];
-      for (const [key, cell] of this.cells) {
-        if (Math.hypot(cell.cx - cx, cell.cs - cs) <= radius + 0.6) continue;
-        this.remove(cell);
-        this.cells.delete(key);
-      }
-      for (let x = cx - radius; x <= cx + radius; x++) {
-        for (let s = cs - radius; s <= cs + radius; s++) {
-          const key = x + ',' + s;
-          const distance = Math.hypot(x - cx, s - cs);
-          if (distance <= radius + 0.6 && this.cells.get(key)?.low !== low) this.pending.push({ key, x, s, distance });
+      const queue = (cells, span, reach, far) => {
+        const col = Math.floor(car.x / span), row = Math.floor(car.s / span);
+        for (const [key, cell] of cells) {
+          if (Math.hypot(cell.cx - col, cell.cs - row) <= reach + 0.6) continue;
+          this.remove(cell);
+          cells.delete(key);
         }
-      }
+        for (let x = col - reach; x <= col + reach; x++) {
+          for (let s = row - reach; s <= row + reach; s++) {
+            const key = x + ',' + s, distance = Math.hypot(x - col, s - row);
+            if (distance <= reach + 0.6 && cells.get(key)?.low !== low)
+              this.pending.push({ key, x, s, distance: distance * span, cells, far });
+          }
+        }
+      };
+      queue(this.cells, CELL, radius, false);
+      if (this.impostor) queue(this.farCells, FAR_CELL, low ? 3 : 4, true);
       this.pending.sort((a, b) => b.distance - a.distance);
     }
     // During a drive the new cells are still beyond the fade when they enter the queue.
     const budget = eager ? this.pending.length : 2;
     for (let i = 0; i < budget && this.pending.length; i++) {
-      const { key, x, s } = this.pending.pop();
-      const previous = this.cells.get(key);
-      this.cells.set(key, this.plant(x, s, low));
+      const { key, x, s, cells, far } = this.pending.pop();
+      const previous = cells.get(key);
+      cells.set(key, this.plant(x, s, low, far));
       if (previous) this.remove(previous);
+    }
+    if (this.impostor) {
+      this.impostor.range.value.set(low ? 68 : 110, low ? 90 : 145);
+      this.impostor.flowering.value = Number(this.showFlowers);
+      for (const { mesh, cx: x, cs: s } of this.farCells.values()) {
+        const dx = Math.abs((x + 0.5) * FAR_CELL - car.x), ds = Math.abs((s + 0.5) * FAR_CELL - car.s);
+        const half = FAR_CELL / 2;
+        mesh.visible = mesh.count > 0 && Math.hypot(Math.max(0, dx-half), Math.max(0, ds-half)) < this.impostor.range.value.y
+          && Math.hypot(dx+half, ds+half) > meadowRange.value.x;
+      }
     }
     const reach = meadowRange.value.y;
     const leafDistance2 = (bladeRange.value.y + 4) ** 2;

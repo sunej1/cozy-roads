@@ -3,6 +3,7 @@ import * as THREE from 'three/webgpu';
 import { GLTFLoader } from 'three/addons/loaders/GLTFLoader.js';
 import meadowClumps from '../assets/meadow-clumps.webp';
 import meadowLeaves from '../assets/meadow-leaves.glb?url';
+import meadowAtlas from '../assets/meadow-impostor.webp';
 import meadowFloor from '../assets/meadow-floor.webp';
 import oakBark from '../assets/oak-bark.webp';
 import mapleBark from '../assets/maple-bark.webp';
@@ -53,6 +54,7 @@ export async function loadLandscapeAssets() {
     clouds,
     clumps,
     turf,
+    meadowAtlasMap,
     canopy,
     fir,
     blades,
@@ -73,6 +75,7 @@ export async function loadLandscapeAssets() {
     loadField(new URL('../assets/cloud-field.bin', import.meta.url), Uint8Array, true),
     load(meadowClumps, true),
     load(meadowFloor, true),
+    load(meadowAtlas, true),
     load(firMap, true),
     new GLTFLoader().loadAsync(firModel),
     new GLTFLoader().loadAsync(meadowLeaves),
@@ -110,6 +113,7 @@ export async function loadLandscapeAssets() {
     clouds,
     clumps,
     turf,
+    meadowAtlasMap,
     canopy,
     bedrock,
     gravel,

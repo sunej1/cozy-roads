@@ -69,9 +69,8 @@ function woodsGust(lag) {
   return front.mul(strength).add(0.04);
 }
 
-function meadowGust() {
+export function meadowGust(point = modelWorldMatrix.mul(vec4(positionLocal, 1)).xz) {
   // Sample the undeformed vertex so neighbouring blades share a front even across cell and LOD boundaries.
-  const point = modelWorldMatrix.mul(vec4(positionLocal, 1)).xz.toVar();
   const along = dot(point, windDirection).toVar();
   const across = dot(point, vec2(0.54, 0.84)).toVar();
   const pocket = across.mul(0.19).add(along.mul(0.06), time.mul(0.61)).sin().toVar();
