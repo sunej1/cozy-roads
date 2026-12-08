@@ -6,6 +6,7 @@ import meadowLeaves from '../assets/meadow-leaves.glb?url';
 import meadowFloor from '../assets/meadow-floor.webp';
 import floweringMeadow from '../assets/meadow-flowers.webp';
 import aspenSpray from '../assets/aspen-spray.webp';
+import aspenDuff from '../assets/aspen-duff.webp';
 import firMap from '../assets/fir-canopy.webp';
 import firModel from '../assets/fir-canopy.glb?url';
 import rockAndGravel from '../assets/rock-and-gravel.webp';
@@ -46,6 +47,7 @@ export async function loadLandscapeAssets() {
     bedrock,
     blossoms,
     spray,
+    duff,
   ] = await Promise.all([
     load(asphaltColor, true),
     load(asphaltNormal),
@@ -61,6 +63,7 @@ export async function loadLandscapeAssets() {
     load(rockAndGravel),
     load(floweringMeadow, true),
     load(aspenSpray, true),
+    load(aspenDuff, true),
   ]);
   const rocks = [];
   scans.scene.traverse((object) => {
@@ -91,6 +94,7 @@ export async function loadLandscapeAssets() {
     bedrock,
     blossoms,
     spray,
+    duff,
     conifer: fir.scene.getObjectByName('Canopy').geometry,
     distantConifer: fir.scene.getObjectByName('Silhouette').geometry,
     leafLevels: ['Meadow', 'MeadowMid', 'MeadowFar'].map((name) => blades.scene.getObjectByName(name).geometry),

@@ -1,6 +1,7 @@
-import { attribute, cameraPosition, color, diffuseColor, dot, luminance, normalWorldGeometry, mix as mixColor, positionWorld, shadow, smoothstep, texture, uniform, uv, varying, vec3, vec4 } from 'three/tsl';
+import { attribute, cameraPosition, color, diffuseColor, dot, instanceColor, luminance, materialColor, normalWorldGeometry, mix as mixColor, positionWorld, shadow, smoothstep, texture, uniform, uv, varying, vec3, vec4 } from 'three/tsl';
 import { mountainLight } from './mountain-light.js';
 import { canopyShade } from './canopy-shade.js';
+import { plantAspenWoods, WOODS_TREES, WOODS_CORE, WOODS_EDGE, woodsDensity } from './aspen-woods.js';
 import { GrassTracks } from './grass-tracks.js';
 import { cloudLayer } from './clouds.js';
 import { Weather } from './weather.js';
@@ -170,12 +171,14 @@ function scatter(world, tile, chunkId, band, start, scans, conifer, rockMaterial
   const [left, right] = bandBounds(band);
   const treeAttempts = band === 0 ? Math.round(mix(540, 850, smooth(0.73, 1, density))) : 440;
   const trees = new THREE.InstancedMesh(conifer, coniferMaterial, treeAttempts);
-  const aspens = new THREE.InstancedMesh(broadleaf, aspenMaterial, band === 0 ? 155 : 80);
+  const center = world.aspenWoodsCenter(start + CHUNK_LENGTH / 2);
+  const inWoods = band === 0 && center !== null && Math.abs(start + CHUNK_LENGTH / 2 - center) < WOODS_EDGE + CHUNK_LENGTH / 2;
+  const aspens = new THREE.InstancedMesh(broadleaf, aspenMaterial, band === 0 ? 155 + (inWoods ? WOODS_TREES : 0) : 80);
   const shrubs = new THREE.InstancedMesh(shrub, understoryMaterial, band === 0 ? 235 : 38);
   const rocks = new THREE.InstancedMesh(rock, rockMaterial, band === 0 ? 25 : 12);
   const treeTint = new THREE.Color();
   let planted = 0;
-  let aspensPlanted = 0;
+  let aspensPlanted = inWoods ? plantAspenWoods(world, tile, chunkId, aspens, center) : 0;
   let stones = 0;
   const scanned = scans.map(({ geometry, material }) => {
     const batch = new THREE.InstancedMesh(geometry, material, 4);
@@ -213,6 +216,7 @@ function scatter(world, tile, chunkId, band, start, scans, conifer, rockMaterial
     const damp = (1 - smooth(4, 43, -shore)) * (1 - smooth(2, 17, y - (row.water?.level ?? 0)));
     const grove = noise((row.x + lateral) / 44 + 79, s / 51 + 11)
       + damp * 0.19 - smooth(0.33, 0.81, grade) * 0.32 - smooth(65, 130, y) * 0.32;
+    if (inWoods && Math.abs(lateral) < 38 && clearing < woodsDensity(s, center)) continue;
     if (aspensPlanted < aspens.count && grove > 0.60) {
       aspens.setMatrixAt(aspensPlanted, dummy.matrix);
       aspens.setColorAt(aspensPlanted++, treeTint.setRGB(1.25 + grove * 0.37, 0.96, 0.61));
@@ -407,6 +411,8 @@ export class WorldView {
     this.meadow = new Meadow(scene, world, (s,x) => this.surfaceHeight(s,x), assets.leafLevels, camera.position);
     this.cozy = uniform(1);
     this.winter = uniform(0);
+    this.woodsCenter = uniform(0);
+    this.autumn = uniform(0);
     this.meadowColor = uniform(new THREE.Color(0xffffff));
     this.sunDirection = uniform(SUN.clone());
     this.skyTint = uniform(new THREE.Color(0xffffff));
@@ -415,12 +421,25 @@ export class WorldView {
     this.seasonalGround = new SeasonalGround(scene, world, (s,x) => this.surfaceHeight(s,x), assets.spray);
     this.snow = new SnowSurface(scene, world, (s,x) => this.surfaceHeight(s,x));
     aspenMaterial.maskNode = this.winter.lessThan(0.5).or(uv().x.greaterThan(0.73));
+    // The fall palette is applied by instancing. Cancel it on pale bark and green-season leaves.
+    const fallTint = this.autumn.mul(uv().x.lessThan(0.73));
+    const woodsTint = instanceColor.r.greaterThanEqual(1.65).select(
+      mixColor(instanceColor.max(0.01).reciprocal(), vec3(1), fallTint), vec3(1));
+    aspenMaterial.colorNode = vec4(materialColor.rgb.mul(woodsTint), materialColor.a);
     const needles = texture(assets.canopy);
     const frost = smoothstep(0.12, 0.62, normalWorldGeometry.y.add(needles.g.mul(0.65))).mul(this.winter,0.79);
     coniferMaterial.colorNode = vec4(mixColor(needles.rgb, color('#d6e1e8'), frost),needles.a);
     const reliefMap = makeReliefTexture(assets.elevations);
     this.terrainMaterial = makeTerrainMaterial(reliefMap, assets.turf, assets.bedrock, this.tracks, this.cozy, this.canopy.cover, this.winter, this.meadowColor, false);
     this.lowTerrainMaterial = makeTerrainMaterial(reliefMap, assets.turf, assets.bedrock, this.tracks, this.cozy, this.canopy.cover, this.winter, this.meadowColor, true);
+    const offsets = attribute('groundOffsets', 'vec4');
+    const duff = texture(assets.duff, positionWorld.xz.div(3.25));
+    const woods = smoothstep(WOODS_CORE, WOODS_EDGE, positionWorld.z.add(this.woodsCenter).abs()).oneMinus();
+    const floorCover = woods.mul(this.autumn, duff.a, smoothstep(28, 50, offsets.x.abs()).oneMinus(),
+      smoothstep(-2, 0.5, offsets.y).oneMinus(), smoothstep(0.53, 0.82, normalWorldGeometry.y));
+    for (const material of [this.terrainMaterial, this.lowTerrainMaterial]) {
+      material.colorNode = mixColor(material.colorNode, duff.rgb, floorCover);
+    }
     for (const material of [this.terrainMaterial, this.lowTerrainMaterial, bladeMaterial, grassMaterial, flowerMaterial, understoryMaterial]) {
       material.aoNode = material.aoNode ? material.aoNode.mul(this.canopy.ambient) : this.canopy.ambient;
     }
@@ -607,6 +626,7 @@ export class WorldView {
   }
 
   update(car, low, eager = false) {
+    this.woodsCenter.value = this.world.aspenWoodsCenter(car.s) ?? car.s + 1e6;
     const current = Math.floor(car.s / CHUNK_LENGTH);
     const lateral = car.x - this.world.centerX(car.s);
     const along = Math.cos(car.heading);
@@ -718,6 +738,7 @@ export class WorldView {
     if (this.winter.value && !plants.winter) this.snow.clear();
     if (this.season !== season) this.seasonalGround.clear();
     this.season = season;
+    this.autumn.value = Number(season === 'autumn');
     this.winter.value = plants.winter;
     this.puddles.material.visible = Boolean(this.weather.rain.value && !plants.winter);
     this.meadowColor.value.set(plants.meadow);

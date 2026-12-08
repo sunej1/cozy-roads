@@ -1,6 +1,7 @@
 import * as THREE from 'three/webgpu';
 import { grassMaterial, grassTuft, meadowFlowers, flowerMaterial, bladeMaterial, bladeRange, meadowCenter, meadowRange } from './forest.js';
 import { noise, randomFor, ROAD_EDGE, smooth } from './route.js';
+import { woodsDensity } from './aspen-woods.js';
 
 const CELL = 16;
 export const MEADOW_DETAIL_LAYER = 1;
@@ -27,6 +28,7 @@ export class Meadow {
     const random = randomFor(this.world.seed ^ Math.imul(cx, 73856093) ^ Math.imul(cs, 19349663));
     let count = 0;
     const blooms = [];
+    const woodsCenter = this.world.aspenWoodsCenter?.((cs + 0.5) * CELL);
     for (let i = 0; i < grid * grid; i++) {
       // Shuffle each cell’s stratified samples deterministically.
       const slot = (i * 47) % (grid * grid);
@@ -44,7 +46,8 @@ export class Meadow {
       const grade = Math.hypot(dx, ds) / 0.8;
       const cover = noise(x / 17, s / 21);
       const bare = 1 - 1 / Math.hypot(1, grade) + 0.23 * smooth(145, 510, y) + (0.5 - cover) * 0.34;
-      if (random() < 0.035 + 0.16 * (1 - cover) + 0.99 * smooth(0.10, 0.43, bare)) continue;
+      const woods = woodsDensity(s, woodsCenter) * (1 - smooth(28, 48, Math.abs(offset)));
+      if (random() < 0.035 + 0.16 * (1 - cover) + 0.99 * smooth(0.10, 0.43, bare) + woods * 0.75) continue;
       tuft.position.set(x, y - 0.018, -s);
       tuft.rotation.y = random() * Math.PI * 2;
       const size = 0.90 + random() * 0.20;

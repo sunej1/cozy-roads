@@ -4,6 +4,7 @@ import { loadLandscapeAssets } from './assets.js';
 import { loadVehicles } from './car.js';
 import { daylight, seasons } from './climate.js';
 import { driverEye } from './forest.js';
+import { woodsDensity } from './aspen-woods.js';
 import { WorldView } from './world-view.js';
 import { createWorld, parseSeed } from './world.js';
 import { makeCinematic } from './cinematic.js';
@@ -366,7 +367,8 @@ function drawGraph(values) {
 function updateHud() {
   ui.distance.textContent = (car.distance / 1000).toFixed(2) + ' km';
   const row = world.section(car.s);
-  ui.biome.textContent = row.pass?.weight > 0.82 ? 'Mountain pass'
+  ui.biome.textContent = woodsDensity(car.s, world.aspenWoodsCenter(car.s)) > 0.5 ? 'Aspen woods'
+    : row.pass?.weight > 0.82 ? 'Mountain pass'
     : row.fjord && Math.abs(row.fjord.t) < 1 ? 'Fjords' : world.biomeAt(car.s).name;
   const surface = surfaceAt(car, world, height);
   const depth = landscape.winter.value ? height(car.s,car.x) - landscape.surfaceHeight(car.s,car.x) : 0;
@@ -534,7 +536,10 @@ function frame(now) {
     const groundEffects = landscape.seasonalGround;
     const grounded = isMoving() && car.clearance < 0.025;
     const dt = isMoving() ? Math.min(delta / 1000, 0.13) : 0;
-    if (landscape.season === 'autumn') groundEffects.leaves(model.root, model.tires, grounded, Math.abs(car.speed), dt);
+    if (landscape.season === 'autumn') {
+      const gust = groundEffects.woodsGust(car, dt);
+      groundEffects.leaves(model.root, model.tires, grounded, Math.abs(car.speed), dt, gust);
+    }
     if (landscape.winter.value) {
       landscape.snow.contact(model.root, model.tires, grounded, (point, tx, tz, amount, side) =>
         groundEffects.powder(point, tx, tz, amount, side, Math.abs(car.speed)));

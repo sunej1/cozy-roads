@@ -1,6 +1,8 @@
 import * as THREE from 'three/webgpu';
 import { attribute, cameraViewMatrix, cameraWorldMatrix, color, dot, float, Fn, Loop, mix, mx_noise_float, normalLocal, positionGeometry, positionLocal, referenceAttribute, smoothstep, uniform, uv, vec2, vec3, vec4 } from 'three/tsl';
 import { CHUNK_LENGTH, clamp, randomFor, ROAD_EDGE } from './route.js';
+import { woodsDensity } from './aspen-woods.js';
+import { woodsWind } from './forest.js';
 
 const PUFFS = 384;
 const LITTER_RANGE = 38;
@@ -143,7 +145,11 @@ export class SeasonalGround {
         const breadth = Math.hypot(m[offset], m[offset + 1], m[offset + 2]);
         aspens.getColorAt(i, crownTint);
         const seed = this.world.seed ^ Math.imul(id + 17, 73856093) ^ Math.imul(band, 19349663) ^ Math.imul(i, 15731);
-        this.cells.set(tree, this.plant(x, z, breadth, crownTint, seed));
+        const inWoods = woodsDensity(-z, this.world.aspenWoodsCenter?.(-z)) > 0.08;
+        const lateral = x - this.world.centerX(-z);
+        this.cells.set(tree, inWoods && Math.abs(lateral) < 40
+          ? this.plantWoodsLitter(x, z, lateral, breadth, m[offset + 13], m[offset + 5], crownTint, seed)
+          : this.plant(x, z, breadth, crownTint, seed));
       }
     }
     for (const [key, cell] of this.cells) {
@@ -152,6 +158,93 @@ export class SeasonalGround {
       cell.mesh.dispose();
       this.cells.delete(key);
     }
+  }
+
+  plantWoodsLitter(x, z, lateral, breadth, base, height, crownTint, seed) {
+    const random = randomFor(seed), roadside = Math.abs(lateral) < 12;
+    // The textured floor supplies the deep bed. Simulate loose blades and leave room for canopy releases.
+    const count = roadside ? 230 : 48;
+    const mesh = new THREE.InstancedMesh(this.geometry, this.material, count + 16);
+    mesh.boundingSphere = new THREE.Sphere(new THREE.Vector3(x, base, z), 26);
+    const leaves = [];
+    for (let i = 0; i < count; i++) {
+      const pz = z + (random() - random()) * 13;
+      const px = roadside && i % 4 !== 0
+        ? this.world.centerX(-pz) + Math.sign(lateral) * (ROAD_EDGE - (random() ** 1.65) * ROAD_EDGE * 1.26)
+        : x + (random() - random()) * 6 * breadth;
+      const y = this.floor(px, pz);
+      if (y < this.world.waterLevel(-pz, px) + 0.03) continue;
+      const leaf = { x: px, y, z: pz, yaw: random() * 6.28, scale: 0.96 + random() * 0.65,
+        phase: random() * 6.28, vx: 0, vy: 0, vz: 0, spin: 0 };
+      this.settle(leaf, y);
+      this.place(mesh, leaves.length, leaf);
+      mesh.setColorAt(leaves.length, tint.copy(crownTint).multiplyScalar(0.59 + random() * 0.37));
+      leaves.push(leaf);
+    }
+    mesh.count = leaves.length;
+    mesh.receiveShadow = true;
+    this.scene.add(mesh);
+    return { x, z, mesh, leaves, base, height, breadth, crownTint: crownTint.clone(), settledCount: leaves.length };
+  }
+
+  woodsGust(car, dt) {
+    if (!this.gustRandom) this.gustRandom = randomFor(this.world.seed ^ 0x9d17);
+    const random = this.gustRandom;
+    this.gustWait ??= 0.45 + random();
+    if (dt > 0 && woodsDensity(car.s, this.world.aspenWoodsCenter?.(car.s)) > 0.12) {
+      this.gustWait -= dt;
+      if (this.gustWait <= 0) {
+        const forwardX = Math.sin(car.heading), forwardZ = -Math.cos(car.heading);
+        const ahead = 13 + Math.min(12, Math.abs(car.speed) * 0.52) + random() * 5;
+        const targetX = car.x + forwardX * ahead, targetZ = -car.s + forwardZ * ahead;
+        let crown, nearest = 17;
+        for (const cell of this.cells.values()) {
+          if (cell.settledCount === undefined || !cell.settledCount) continue;
+          const aheadOfCar = (cell.x - car.x) * forwardX + (cell.z + car.s) * forwardZ;
+          const d = Math.hypot(cell.x - targetX, cell.z - targetZ);
+          if (d < nearest && aheadOfCar > 6) { nearest = d; crown = cell; }
+        }
+        this.gustWait = crown ? 4.5 + random() * 4.5 : 0.65;
+        if (crown) {
+          const angle = Math.atan2(targetZ - crown.z, targetX - crown.x) + (random() - 0.5) * 0.45;
+          const dx = Math.cos(angle), dz = Math.sin(angle);
+          this.gust = { x: crown.x, z: crown.z, dx, dz, age: 0, duration: 1.7 + random() * 0.8 };
+          for (let i = 0; i < 16; i++) {
+            const slot = crown.settledCount + i;
+            const leaf = { ...crown.leaves[i % crown.settledCount] };
+            const side = (random() - 0.5) * crown.breadth * 3;
+            leaf.x = crown.x + dx * crown.breadth * 1.4 - dz * side;
+            leaf.z = crown.z + dz * crown.breadth * 1.4 + dx * side;
+            leaf.y = crown.base + (3.2 + random() * 2.7) * crown.height;
+            leaf.airborne = true; leaf.vy = -0.4 - random(); leaf.spin = 5 + random() * 6;
+            leaf.vx = dx * (4 + random() * 2); leaf.vz = dz * (4 + random() * 2);
+            crown.leaves[slot] = leaf;
+            crown.mesh.setColorAt(slot, crown.crownTint);
+          }
+          crown.flying = true;
+          crown.mesh.instanceColor.needsUpdate = true;
+          crown.mesh.count = crown.leaves.length;
+          // Sweep a few real, settled leaves from the road below the releasing tree.
+          for (const cell of this.cells.values()) {
+            if (cell.settledCount === undefined || Math.hypot(cell.x - crown.x, cell.z - crown.z) > 17) continue;
+            for (let i = Math.floor(random() * 9); i < cell.settledCount; i += 11) {
+              const leaf = cell.leaves[i];
+              if (leaf.airborne) continue;
+              leaf.vx = dx * 4; leaf.vz = dz * 4; leaf.vy = 0.9 + random() * 1.8;
+              leaf.spin = 5 + random() * 6;
+              cell.flying = leaf.airborne = true;
+            }
+          }
+        }
+      }
+    }
+    if (!this.gust) return 0;
+    const g = this.gust;
+    g.age += dt;
+    const strength = Math.sin(Math.PI * Math.min(1, g.age / g.duration));
+    woodsWind.value.set(g.x, g.z, g.dx * strength, g.dz * strength);
+    if (g.age >= g.duration) { this.gust = null; woodsWind.value.setScalar(0); return 0; }
+    return strength;
   }
 
   settle(leaf, y) {
@@ -288,6 +381,8 @@ export class SeasonalGround {
   }
 
   clear() {
+    this.gust = this.gustWait = this.gustRandom = null;
+    woodsWind.value.setScalar(0);
     for (const { mesh } of this.cells.values()) {
       this.scene.remove(mesh);
       mesh.dispose();

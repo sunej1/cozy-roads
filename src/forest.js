@@ -27,6 +27,7 @@ export const flowerMaterial = new THREE.MeshStandardNodeMaterial({
 flowerMaterial.normalNode = aspenMaterial.normalNode = normalViewGeometry;
 
 export const driverEye = uniform(new THREE.Vector3());
+export const woodsWind = uniform(new THREE.Vector4());
 for (const material of [coniferMaterial, aspenMaterial]) {
   // Thin only the foliage between the chase camera and the vehicle.
   material.alphaTestNode = Fn(() => {
@@ -74,7 +75,13 @@ function windBend(height, amplitude, lag = 0) {
   return gust.mul(smoothstep(0, 1, tip));
 }
 coniferMaterial.positionNode = Fn(() => positionLocal.add(windBend(8.2, 0.42, 0.85)))();
-aspenMaterial.positionNode = Fn(() => positionLocal.add(windBend(6.6, 0.51, 0.6)))();
+aspenMaterial.positionNode = Fn(() => {
+  const reach = smoothstep(3, 18, plantRoot.xz.sub(woodsWind.xy).length()).oneMinus();
+  const crown = smoothstep(2.4, 6.4, positionGeometry.y);
+  const flutter = time.mul(8).add(positionGeometry.y.mul(1.8)).sin().mul(0.18).add(0.82);
+  const shake = woodsWind.zw.mul(reach, crown, flutter);
+  return positionLocal.add(windBend(6.6, 0.51, 0.6), vec3(shake.x, 0, shake.y));
+})();
 understoryMaterial.positionNode = Fn(() => positionLocal.add(windBend(0.78, 0.12, 0.22)))();
 
 export const meadowCenter = uniform(new THREE.Vector2());

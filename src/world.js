@@ -78,6 +78,11 @@ export function createWorld(seed = DEFAULT_SEED, elevations) {
     return lake ? lake.side * 12 * (1 - smooth(14, 48, Math.abs(s - lake.overlook))) : 0;
   }
 
+  function aspenWoodsCenter(s) {
+    const lake = region(Math.round((s - 490) / REGION_LENGTH)).lake;
+    return lake && !lake.fjord ? lake.s + 490 : null;
+  }
+
   function valleyX(s) {
     return (noise(key + 1, s / 268) - 0.5) * 125
       + (noise(key + 80, s / 122) - 0.5) * 44
@@ -493,7 +498,7 @@ export function createWorld(seed = DEFAULT_SEED, elevations) {
   }
 
   return {
-    seed, centerX, roadHeight, turnoutWidth, section, naturalHeight, sampleTerrain, reliefCoordinates, shoreDistance, waterLevel, terrainHeight, routePose,
+    seed, centerX, roadHeight, turnoutWidth, aspenWoodsCenter, section, naturalHeight, sampleTerrain, reliefCoordinates, shoreDistance, waterLevel, terrainHeight, routePose,
     biomeAt: s => region(Math.floor(s / REGION_LENGTH + 0.5)),
   };
 }
