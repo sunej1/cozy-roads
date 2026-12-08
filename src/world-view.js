@@ -342,6 +342,21 @@ function scatter(world, tile, chunkId, band, start, scans, conifer, rockMaterial
     shrubs.setMatrixAt(slot, dummy.matrix);
     shrubs.setColorAt(slot, grassTint.copy(leaves).lerp(pale, smooth(0.51, 0.87, cover)));
   }
+  // Low shrubs take root in pockets along the edge of the debris, beneath treeline.
+  const shrubLimit = Math.min(shrubs.count - buriedCount, shrubCount + 9);
+  for (let i = Math.floor(random() * 23); i < tile.footslope.length && shrubCount < shrubLimit; i += 23) {
+    const cover = tile.footslope[i], lateral = tile.groundOffsets[i * 4];
+    if (cover < 0.23 || cover > 0.82 || Math.abs(lateral) > 190 || tile.normal[i * 3 + 1] < 0.78) continue;
+    dummy.position.fromArray(tile.position, i * 3);
+    if (dummy.position.y > timberline(world.section(-dummy.position.z), cover) || random() > 0.6) continue;
+    dummy.position.y -= 0.08;
+    dummy.rotation.set(0, random() * Math.PI * 2, 0);
+    const size = 1.1 + random() * 1.65;
+    dummy.scale.set(size, size * 0.59, size);
+    dummy.updateMatrix();
+    shrubs.setMatrixAt(shrubCount, dummy.matrix);
+    shrubs.setColorAt(shrubCount++, grassTint.setRGB(0.31, 0.39 + 0.11 * cover, 0.18));
+  }
   if (buriedCount) {
     shrubs.instanceMatrix.array.copyWithin(shrubCount * 16, (shrubs.count - buriedCount) * 16);
     shrubs.instanceColor.array.copyWithin(shrubCount * 3, (shrubs.count - buriedCount) * 3);
@@ -452,7 +467,10 @@ export class WorldView {
     this.tracks = new GrassTracks(world);
     this.canopy = canopyShade();
     applyMeadowWind(this.tracks, this.canopy);
-    this.meadow = new Meadow(scene, world, (s,x) => this.surfaceHeight(s,x), assets.leafLevels, camera.position);
+    this.meadow = new Meadow(scene, world, (s,x) => this.surfaceHeight(s,x), assets.leafLevels, camera.position, (s, x) => {
+      const chunk = this.chunks.get(Math.floor(s / CHUNK_LENGTH) + ':' + terrainBand(x - world.centerX(s)));
+      return chunk ? tileSurface(chunk.tile, chunk.id, s, x, chunk.band, chunk.tile.footslope) : 0;
+    });
     this.cozy = uniform(1);
     this.winter = uniform(0);
     this.woodsCenter = uniform(0);
@@ -607,6 +625,7 @@ export class WorldView {
     ground.setAttribute('normal', new THREE.BufferAttribute(tile.normal, 3));
     ground.setAttribute('reliefField', new THREE.BufferAttribute(tile.relief, 4));
     ground.setAttribute('groundOffsets', new THREE.BufferAttribute(tile.groundOffsets, 4));
+    ground.setAttribute('footslope', new THREE.BufferAttribute(tile.footslope, 1));
     ground.setIndex(new THREE.BufferAttribute(tile.index, 1));
     const groundMesh = new THREE.Mesh(ground, this.low ? this.lowTerrainMaterial : this.terrainMaterial);
     groundMesh.receiveShadow = true;

@@ -359,6 +359,39 @@ test('streamed cliff chips stay grounded, clear the shoreline and support wheels
   assert.deepEqual(entry.outcrops.get(column).mesh.instanceMatrix.array, matrices);
 });
 
+test('debris continues across the valley wall base and its fallen blocks support the tires', async () => {
+  const { Group, Matrix4, MeshBasicMaterial, Raycaster, Vector3 } = await import('three/webgpu');
+  const world = createWorld(), id = 26, tile = buildTerrain(world, id);
+  const next = buildTerrain(world, id + 1);
+  assert.deepEqual(tile.footslope.slice(-TERRAIN_COLUMNS.length), next.footslope.slice(0, TERRAIN_COLUMNS.length));
+  const s = 3426, base = world.centerX(s);
+  const cover = x => tileSurface(tile, id, s, base + x, 0, tile.footslope);
+  assert.equal(cover(ROAD_EDGE + 2), 0);
+  assert.equal(cover(25), 0);
+  assert.ok(cover(58) > 0.8);
+
+  const entry = { tile, id, band: 0, chunk: new Group(), outcrops: new Map() };
+  const view = { world, chunks: new Map([[id + ':0', entry]]) };
+  updateOutcrops(world, entry, id, 2, 0, new MeshBasicMaterial());
+  const { mesh } = entry.outcrops.get(2), matrix = new Matrix4();
+  const ray = new Raycaster(new Vector3(), new Vector3(0, -1, 0));
+  let fallen = 0;
+  for (let i = 0; i < mesh.count; i++) {
+    mesh.getMatrixAt(i, matrix);
+    const [x, y, z] = matrix.elements.slice(12);
+    if (tileSurface(tile, id, -z, x, 0, tile.footslope) < 0.32) continue;
+    const cross = tileSurface(tile, id, -z, x + 0.5) - tileSurface(tile, id, -z, x - 0.5);
+    const along = tileSurface(tile, id, -z + 0.5, x) - tileSurface(tile, id, -z - 0.5, x);
+    if (Math.hypot(cross, along) >= 0.94) continue;
+    ray.ray.origin.set(x, y + 3, z);
+    const [hit] = ray.intersectObject(mesh);
+    assert.ok(hit && hit.point.y > tileSurface(tile, id, -z, x));
+    assert.ok(Math.abs(WorldView.prototype.surfaceHeight.call(view, -z, x) - hit.point.y) < 0.001);
+    fallen++;
+  }
+  assert.ok(fallen > 2);
+});
+
 test('the outer skyline keeps an isolated summit between coarse grid samples', () => {
   const world = {
     section: s => ({s, x: 0, turnout: 0}),

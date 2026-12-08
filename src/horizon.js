@@ -221,6 +221,7 @@ export class Horizon {
             geometry.setAttribute('normal', new THREE.BufferAttribute(data.normal, 3));
             geometry.setAttribute('reliefField', new THREE.BufferAttribute(data.relief, 4));
             geometry.setAttribute('groundOffsets', new THREE.BufferAttribute(data.groundOffsets, 4));
+            geometry.setAttribute('footslope', new THREE.BufferAttribute(new Float32Array(data.position.length / 3), 1));
             const capacity = data.lod.reduce((sum, levels) => sum + Math.max(...levels.map((l) => l.length)), 0);
             geometry.setIndex(
               new THREE.BufferAttribute(new Uint16Array(capacity), 1).setUsage(THREE.DynamicDrawUsage),

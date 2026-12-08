@@ -8,6 +8,6 @@ self.addEventListener('message', ({ data: { id, band, seed, elevations } }) => {
     return;
   }
   const tile = buildTerrain(world, id, band);
-  const buffers = [tile.position, tile.normal, tile.relief, tile.groundOffsets, tile.index];
+  const buffers = [tile.position, tile.normal, tile.relief, tile.groundOffsets, tile.footslope, tile.index];
   self.postMessage({ id, band, tile }, buffers.map(buffer => buffer.buffer));
 });

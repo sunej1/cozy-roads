@@ -15,7 +15,7 @@ const plant = new THREE.Object3D();
 
 // A cell owns its samples in world space, so turning around reproduces each blade.
 export class Meadow {
-  constructor(scene, world, height, leafLevels = [], cameraPosition) {
+  constructor(scene, world, height, leafLevels = [], cameraPosition, footslope) {
     this.scene = scene;
     this.world = world;
     const random = randomFor(world.seed);
@@ -24,6 +24,7 @@ export class Meadow {
     this.height = height;
     this.leafLevels = leafLevels;
     this.cameraPosition = cameraPosition;
+    this.footslope = footslope;
     this.cells = new Map();
     this.showFlowers = true;
   }
@@ -65,13 +66,15 @@ export class Meadow {
         verge -= Math.max(0, gravelWidth(this.world.seed, s, Math.sign(offset)) - 0.75) * (1 - smooth(4, 7, verge));
         if (verge < 0.48) continue;
       }
+      const debris = verge > 3 && this.footslope ? this.footslope(s, x) : 0;
+      if (jitter < debris * 0.89) continue;
       tuft.position.set(x, y - 0.018, -s);
       tuft.rotation.y = heading;
       const cut = 0.32 + 0.68 * smooth(0.6, 3.8, verge);
       // The tallest local blade is 0.64 m. Neighbouring tufts share a growth height.
       const height = (1 + 0.94 * smooth(0.28, 0.72, cover)) * (0.97 + 0.06 * jitter) * cut;
       const width = Math.min((0.90 + 0.20 * jitter) * (low ? 2.10 : 1.56), verge * 0.70);
-      let grassHeight = height;
+      let grassHeight = height * (1 - debris * 0.62);
       if (verge > 1.7 && y < 175 && woods < 0.15) {
         // Broad colonies cross cell boundaries. Fine noise breaks their margins into fingers and gaps.
         const field = 0.78 * noise(x / 36 + this.patchX, s / 45 + this.patchS)

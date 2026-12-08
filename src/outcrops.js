@@ -39,33 +39,39 @@ export function cliffOutcrops(world, tile, id, band, column, material) {
     const center = world.centerX(middle);
     if (center + right < column * CHUNK_LENGTH - CELL || center + left > (column + 1) * CHUNK_LENGTH + CELL) continue;
     for (let col = column * ROWS; col < (column + 1) * ROWS; col++) {
-      if (random() > 0.48) continue;
+      const placement = random();
       const x = (col + 0.5) * CELL + (random() - 0.5) * 4;
       const z = -middle + (random() - 0.5) * 4;
       const lateral = x - world.centerX(-z);
       if (lateral < left + 9 || lateral > right - 9 || Math.abs(lateral) < ROAD_EDGE + 10) continue;
+      const foot = tileSurface(tile, id, -z, x, band, tile.footslope);
+      if (placement > (foot < 0.32 ? 0.48 : 0.90)) continue;
       const slopeX = height(x + 0.5, z) - height(x - 0.5, z);
       const slopeZ = height(x, z + 0.5) - height(x, z - 0.5);
-      if (Math.hypot(slopeX, slopeZ) < 0.94) continue;
+      const grade = Math.hypot(slopeX, slopeZ);
+      const fallen = grade < 0.94;
+      if (fallen ? foot < 0.32 : placement > 0.48) continue;
       const section = world.section(-z);
       if (Math.abs(lateral) < ROAD_EDGE + Math.abs(section.turnout) + 10 ||
           world.shoreDistance(section, lateral) > -12 || height(x, z) < (section.water?.level ?? 0) + 8) continue;
       normal.set(-slopeX, 1, -slopeZ).normalize();
-      strike.set(normal.z, 0, -normal.x).normalize();
+      if (grade > 0.001) strike.set(normal.z, 0, -normal.x).normalize();
+      else strike.set(1, 0, 0);
       basis.makeBasis(strike, normal, point.crossVectors(strike, normal));
-      const angle = random() * Math.PI, spread = 0.9 + random() * 1.9;
-      const pieces = 2 + Math.floor(random() * 4);
+      const angle = random() * Math.PI, spread = fallen ? 5.6 : 0.9 + random() * 1.9;
+      const pieces = fallen ? 5 : 2 + Math.floor(random() * 4);
       const first = matrices.length;
       for (let i = 0; i < pieces; i++) {
         const offset = spread * (i / (pieces - 1) - 0.5);
         const px = x + Math.cos(angle) * offset + (random() - 0.5) * 0.85;
         const pz = z + Math.sin(angle) * offset + (random() - 0.5) * 0.85;
-        const size = 0.42 + random() ** 1.3 * 1.48;
+        const size = fallen ? (i === 0 ? 1.1 : 0.19) + random() ** 1.6 * 1.03 : 0.42 + random() ** 1.3 * 1.48;
         transform.position.set(px, height(px, pz), pz);
         transform.quaternion.setFromRotationMatrix(basis);
         transform.rotateY(0.62 * Math.sin(angle * 2) + (random() - 0.5) * 0.56 + (random() < 0.5 ? Math.PI : 0));
         transform.rotateZ(0.13 * normal.y * Math.cos(i + angle));
-        transform.scale.set(size, size * normal.y * (0.42 + 0.42 * random()), size * (0.5 + 0.55 * random()));
+        transform.scale.set(size * (fallen ? 1 : 1.21), size * normal.y * ((fallen ? 0.65 : 0.42) + 0.42 * random()),
+          size * (0.5 + 0.55 * random()));
         transform.updateMatrix();
         // At a triangle crease the local plane can leave the ground. Check the actual buried rim.
         if (base.some(v => {
@@ -83,7 +89,11 @@ export function cliffOutcrops(world, tile, id, band, column, material) {
   }
   if (!matrices.length) return null;
   const mesh = new THREE.InstancedMesh(chip, material, matrices.length);
-  matrices.forEach((matrix, i) => mesh.setMatrixAt(i, matrix));
+  const tint = new THREE.Color();
+  matrices.forEach((matrix, i) => {
+    mesh.setMatrixAt(i, matrix);
+    mesh.setColorAt(i, tint.setScalar(0.63 + random() * 0.27));
+  });
   mesh.receiveShadow = true;
   return { mesh, cells };
 }

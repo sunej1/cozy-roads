@@ -383,7 +383,15 @@ export function makeTerrainMaterial(reliefMap, { turf, bedrock, gravel: gravelMa
   const meadow = meadowTint.mul(meadowColor, sod.g.mul(0.68).add(0.85), laid.mul(winter.oneMinus(), -0.46).add(1));
   const residual = surveyDetail(reliefMap);
   const aspect = dot(nWorld, vec3(0.74, 0, -0.42));
-  const outcrop = triplanar(p.mul(0.057), weights, bedrock);
+  const offsets = attribute('groundOffsets', 'vec4');
+  const roadside = offsets.x.abs().sub(ROAD_EDGE, offsets.w);
+  const dryGround = smoothstep(3, 9, roadside).mul(smoothstep(4, 12, offsets.y.negate()));
+  const steepFace = smoothstep(0.12, 0.44, nWorld.y.oneMinus());
+  const localRock = smoothstep(240, 680, zoom).oneMinus().mul(dryGround).toVar();
+  const wall = localRock.mul(steepFace).toVar();
+  // Keep metre-scale fractures anchored to the rock as the camera approaches.
+  const slip = vec3(field.r, macro.g, field.r.oneMinus()).sub(0.5).mul(9, steepFace, dryGround);
+  const outcrop = triplanar(p.add(slip).mul(0.057), weights, bedrock);
   // Project the fractured scan in dipping beds hundreds of metres across.
   // Individual ledges then cover several pixels even on a distant ridge.
   const dip = p.y.add(p.x.mul(0.23), p.z.mul(0.10), macro.r.sub(0.5).mul(92));
@@ -407,6 +415,8 @@ export function makeTerrainMaterial(reliefMap, { turf, bedrock, gravel: gravelMa
     field.r.sub(0.5).mul(0.34), face.sub(0.5).mul(0.29), grain.g.sub(0.5).mul(0.12));
   const exposed = smoothstep(0.19, 0.44, bare);
   const thinSoil = smoothstep(0.09, 0.29, bare);
+  const freshFace = mix(color('#525966'), color('#ada797'), smoothstep(0.23, 0.77, field.r.mul(0.45).add(blocks.r.mul(0.55))))
+    .mul(outcrop.r.mul(1.35).add(0.48), outcrop.g.mul(0.26).add(0.88));
   const shelter = residual.w.mul(2.7).add(residual.z.negate().clamp(-40, 40).mul(4.8),
     aspect.mul(80), field.r.sub(0.5).mul(115));
   const chute = smoothstep(4, 44, residual.w.add(residual.z.mul(-0.65)));
@@ -433,12 +443,15 @@ export function makeTerrainMaterial(reliefMap, { turf, bedrock, gravel: gravelMa
   const talus = smoothstep(0.71, 0.82, nWorld.y).mul(smoothstep(0.86, 0.95, nWorld.y).oneMinus(),
     chute, smoothstep(190, 430, high));
   const scree = mix(color('#686d74'), color('#aaa49a'), field.b.mul(0.62).add(macro.g.mul(0.38)));
-  const bed = mix(mix(turfCover, brokenGround, thinSoil), stone, exposed);
-  const coarse = mix(mix(bed, scree, talus), drifts, snow);
-  const offsets = attribute('groundOffsets', 'vec4');
-  const roadside = offsets.x.abs().sub(ROAD_EDGE, offsets.w);
+  const bed = mix(mix(turfCover, brokenGround, thinSoil), mix(stone, freshFace, wall), exposed);
+  const foot = attribute('footslope', 'float').mul(localRock);
+  const apron = smoothstep(0.12, 0.92, foot.mul(field.g.mul(0.95).add(grain.r.mul(0.83), 0.07)))
+    .mul(smoothstep(0.47, 0.80, nWorld.y));
   // The two-metre scan carries stone color in RGB and matching surface height in alpha.
   const gravel = texture(gravelMap, p.xz.mul(0.5)).toVar();
+  const debris = mix(scree, gravel.rgb.mul(vec3(1.13, 0.99, 0.80)), 0.60)
+    .mul(field.g.mul(0.56).add(grain.r.mul(0.34), 0.53), outcrop.r.mul(0.68).add(0.74));
+  const coarse = mix(mix(mix(bed, scree, talus), debris, apron), drifts, snow);
   const shoulder = smoothstep(-0.30, 0.31, roadside.add(
     gravel.a.sub(0.65).mul(0.78), field.g.sub(0.5).mul(0.55), grain.r.sub(0.5).mul(0.83))).oneMinus()
     .mul(smoothstep(140, 240, zoom).oneMinus());
@@ -459,7 +472,8 @@ export function makeTerrainMaterial(reliefMap, { turf, bedrock, gravel: gravelMa
     sod.g.mul(near, exposed.oneMinus(), 0.032));
   const gravelCover = shoulder.max(strand);
   const gravelRelief = gravel.a.sub(0.65).mul(0.075, compacted.mul(-0.44).add(1), near);
-  const relief = mix(cliffRelief.add(detail), gravelRelief, gravelCover).add(litterRelief).mul(snow.mul(-0.95).add(1), cozy.mul(-0.32).add(1)).toVar();
+  const strength = snow.mul(-0.95).add(1).mul(cozy.mul(-0.32).add(1));
+  const relief = mix(cliffRelief.add(detail), gravelRelief, gravelCover).add(litterRelief).mul(strength).toVar();
   const dx = positionView.dFdx();
   const dy = positionView.dFdy();
   // On nearby cliffs, let the ledge planes catch light along their actual edges.
@@ -470,9 +484,11 @@ export function makeTerrainMaterial(reliefMap, { turf, bedrock, gravel: gravelMa
   const along = n.cross(dx);
   const determinant = dot(dx, across);
   // Surface-gradient bump mapping keeps the relief oriented across all three projections.
-  const gradient = across
-    .mul(relief.dFdx().add(residual.x.mul(0.73)))
-    .add(along.mul(relief.dFdy().add(residual.y.mul(0.73))))
+  // Blend surface gradients so material boundaries cannot turn into raised seams.
+  const slope = mix(mix(vec2(relief.dFdx(), relief.dFdy()).add(residual.xy.mul(0.73)),
+    vec2(outcrop.g.dFdx(), outcrop.g.dFdy()).mul(strength, low ? 0.82 : 1.6), wall.max(foot)),
+    vec2(gravel.a.dFdx(), gravel.a.dFdy()).mul(strength, 0.08), apron);
+  const gradient = across.mul(slope.x).add(along.mul(slope.y))
     .mul(determinant.sign());
   material.normalNode = n.mul(determinant.abs().max(0.0000001)).sub(gradient).normalize();
   return material;

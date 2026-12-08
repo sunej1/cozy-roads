@@ -132,24 +132,36 @@ export function buildWater(world, id) {
   } : null;
 }
 
+function debrisBelow(a, b) {
+  return smooth(0.82, 1.65, Math.max(a, b)) * smooth(0.20, 0.88, a + b);
+}
+
 export function buildTerrain(world, id, band = 0) {
   const offsets = bandColumns(band);
   const columns = offsets.length;
   const start = id * CHUNK_LENGTH;
   // The extra rows give neighboring tiles the same normals at their shared edge.
-  const scanlines = Array.from({ length: rows + 2 }, (_, i) => world.section(start + (i - 1) * TERRAIN_STEP));
+  const reach = 4;
+  const scanlines = Array.from({ length: rows + 2 * reach }, (_, i) => world.section(start + (i - reach) * TERRAIN_STEP));
   const heights = scanlines.map(row => offsets.map(x => world.sampleTerrain(row, x)));
   const position = new Float32Array(rows * columns * 3);
   const normal = new Float32Array(position.length);
   const relief = new Float32Array(rows * columns * 4);
   const index = new Uint16Array((rows - 1) * (columns - 1) * 6);
   const groundOffsets = new Float32Array(rows * columns * 4);
+  const footslope = new Float32Array(rows * columns);
+  const flanks = offsets.map((x, j) => {
+    let lo = j, hi = j;
+    while (lo > 0 && x - offsets[lo] < 16) lo--;
+    while (hi < columns - 1 && offsets[hi] - x < 16) hi++;
+    return [lo, hi];
+  });
   let face = 0;
 
   for (let i = 0; i < rows; i++) {
-    const row = scanlines[i + 1];
-    const yValues = heights[i + 1];
-    const roadCurve = scanlines[i + 2].x - scanlines[i].x;
+    const r = i + reach, row = scanlines[r];
+    const yValues = heights[r];
+    const roadCurve = scanlines[r + 1].x - scanlines[r - 1].x;
     const leftGravel = Math.max(0, -row.turnout) + gravelWidth(world.seed, row.s, -1);
     const rightGravel = Math.max(0, row.turnout) + gravelWidth(world.seed, row.s, 1);
     for (let j = 0; j < columns; j++) {
@@ -171,7 +183,7 @@ export function buildTerrain(world, id, band = 0) {
       const dx = edge ? 32 : offsets[right] - offsets[left];
       const across = edge ? world.sampleTerrain(row, lateral + 16) - world.sampleTerrain(row, lateral - 16)
         : yValues[right] - yValues[left];
-      const along = heights[i + 2][j] - heights[i][j];
+      const along = heights[r + 1][j] - heights[r - 1][j];
       const nx = -across * 2 * TERRAIN_STEP;
       const ny = dx * 2 * TERRAIN_STEP;
       const nz = dx * along - roadCurve * across;
@@ -179,6 +191,16 @@ export function buildTerrain(world, id, band = 0) {
       normal[k] = nx / length;
       normal[k + 1] = ny / length;
       normal[k + 2] = nz / length;
+      // Talus collects where an uphill wall steepens away from a bench or hollow.
+      const [lo, hi] = flanks[j];
+      if (lo < j && hi > j && Math.abs(lateral) > ROAD_EDGE + Math.abs(row.turnout) + 4
+          && groundOffsets[vertex * 4 + 1] < -8 && y > (row.water?.level ?? 0) + 4) {
+        const west = (yValues[lo] - y) / (lateral - offsets[lo]);
+        const east = (yValues[hi] - y) / (offsets[hi] - lateral);
+        const north = (heights[r - reach][j] - y) / (reach * TERRAIN_STEP);
+        const south = (heights[r + reach][j] - y) / (reach * TERRAIN_STEP);
+        footslope[vertex] = Math.max(debrisBelow(west, east), debrisBelow(north, south));
+      }
       if (i > 0 && j > 0) {
         const a = vertex - columns - 1;
         const b = a + 1;
@@ -188,10 +210,10 @@ export function buildTerrain(world, id, band = 0) {
       }
     }
   }
-  return { position, normal, relief, groundOffsets, index };
+  return { position, normal, relief, groundOffsets, footslope, index };
 }
 
-export function tileSurface(data, id, s, x, band = 0) {
+export function tileSurface(data, id, s, x, band = 0, field = null) {
   const offsets = bandColumns(band);
   const columns = offsets.length;
   const local = Math.max(0, Math.min((s - id * CHUNK_LENGTH) / TERRAIN_STEP, rows - 1));
@@ -206,7 +228,7 @@ export function tileSurface(data, id, s, x, band = 0) {
   }
   const left = right - 1;
   const u = Math.max(0, Math.min(1, (lateral - offsets[left]) / (offsets[right] - offsets[left])));
-  const y = (i, j) => data.position[(i * columns + j) * 3 + 1];
+  const y = field ? (i, j) => field[i * columns + j] : (i, j) => data.position[(i * columns + j) * 3 + 1];
   const b = y(row, right);
   const c = y(row + 1, left);
   if (u + v <= 1) {
