@@ -43,6 +43,30 @@ test('snow contacts stamp block tread across tile seams and eject loose powder',
   assert.equal(ground.puffs.count, 0);
 });
 
+test('four tires raise progressively more powder without filling the pool at driving speeds', () => {
+  const tires = [-0.8, 0.8].flatMap(x => [-1.3, 1.3].map(z => {
+    const pivot = new THREE.Object3D();
+    pivot.position.set(x, 0, z);
+    return { pivot };
+  }));
+  const camera = new THREE.PerspectiveCamera();
+  let previous = 0;
+  for (const speed of [5, 12, 20, 32, 54]) {
+    const scene = new THREE.Scene(), root = new THREE.Object3D();
+    const snow = new SnowSurface(scene, world, () => 1);
+    const ground = new SeasonalGround(scene, world, () => 1);
+    let peak = 0;
+    for (let frame = 0; frame <= 180; frame++) {
+      root.position.set(9, 1.4, -speed * frame / 60);
+      snow.contact(root, tires, true, (p, tx, tz, amount, side) => ground.powder(p, tx, tz, amount, side, speed));
+      ground.updatePowder(camera, 1 / 60);
+      peak = Math.max(peak, ground.puffs.count);
+    }
+    assert.ok(peak > previous && peak < ground.puffs.instanceMatrix.count, `peak of ${peak} puffs at ${speed} m/s`);
+    previous = peak;
+  }
+});
+
 function aspenGrove() {
   const aspens = new THREE.InstancedMesh(new THREE.BufferGeometry(), new THREE.MeshBasicMaterial(), 2);
   aspens.setMatrixAt(0, new THREE.Matrix4().makeTranslation(13, 1, -15));

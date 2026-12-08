@@ -44,7 +44,8 @@ export class SeasonalGround {
     const geometry = new THREE.PlaneGeometry(1, 1);
     this.puffField = new THREE.InstancedBufferAttribute(new Float32Array(PUFFS * 2), 2);
     geometry.setAttribute('puffField', this.puffField);
-    const material = new THREE.MeshStandardNodeMaterial({ roughness: 1, transparent: true, depthWrite: false });
+    // Discard invisible fragments before the cinematic pass writes normals and motion for the quad.
+    const material = new THREE.MeshStandardNodeMaterial({ roughness: 1, transparent: true, depthWrite: false, alphaTest: 1 / 255 });
     material.normalNode = cameraViewMatrix.mul(vec4(0, 1, 0, 0)).xyz;
     const field = attribute('puffField', 'vec2');
     // Integrate through each billow's chord. World-aligned noise holds its shape when the camera orbits.
@@ -225,18 +226,18 @@ export class SeasonalGround {
 
   powder(point, tx, tz, displaced, side, speed) {
     if (speed < 1) return;
-    this.powderCarry += displaced * Math.min(speed, 20) / 5200;
+    // Fast tires sweep more snow per second. Group it into larger billows to stay within the pool.
+    this.powderCarry += displaced * speed / (5200 * (1 + speed / 8));
     while (this.powderCarry >= 1) {
       this.powderCarry--;
       if (this.particles.length >= PUFFS) { this.powderCarry = 0; break; }
-      const energy = Math.min(speed, 22);
-      const out = (Math.sign(side) || 1) * energy * (0.045 + this.random() * 0.13);
-      const back = energy * (0.05 + this.random() * 0.22);
+      const out = (Math.sign(side) || 1) * speed * (0.045 + this.random() * 0.13);
+      const back = speed * (0.05 + this.random() * 0.22);
       this.particles.push({ x: point.x, y: point.y + 0.035, z: point.z,
         vx: -tx * back - tz * out, vz: -tz * back + tx * out,
-        vy: 0.55 + energy * (0.035 + this.random() * 0.12), age: 0,
-        life: 0.85 + this.random() * 0.95, size: 0.24 + this.random() * 0.42,
-        growth: 0.55 + energy * (0.018 + this.random() * 0.045), seed: this.random() * 53 });
+        vy: 0.55 + speed * (0.035 + this.random() * 0.12), age: 0,
+        life: 0.85 + this.random() * 0.95, size: 0.24 + this.random() * 0.42 + speed * 0.04,
+        growth: 0.55 + speed * (0.018 + this.random() * 0.045), seed: this.random() * 53 });
     }
   }
 
