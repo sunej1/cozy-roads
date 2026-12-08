@@ -22,8 +22,8 @@ export function atmosphere(scene, visibilityAt, skyRadiance) {
   const heightDelta = first.sub(last).abs().mul(0.022);
   const lowAir = lower.mul(-0.022).exp()
     .mul(heightDelta.lessThan(0.001).select(1, heightDelta.negate().exp().oneMinus().div(heightDelta.max(0.001))));
-  const clearAir = first.add(last).mul(-0.5 / 6000).exp().mul(0.00014);
-  const extinction = distance.mul(clearAir.add(lowAir.mul(0.00042)));
+  const clearAir = first.add(last).mul(-0.5 / 6000).exp().mul(0.000125);
+  const extinction = distance.mul(clearAir.add(lowAir.mul(0.00038)));
   const aerial = extinction.negate().exp().oneMinus();
   const cover = smoothstep(far.mul(0.87), far, ray.xz.length());
   // Sample above the horizon even when the driver is looking down into the valley.
