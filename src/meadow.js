@@ -35,11 +35,12 @@ export class Meadow {
 
   plant(cx, cs, low, far = false) {
     const span = far ? FAR_CELL : CELL;
-    const grid = far ? 14 : low ? 10 : 17;
+    const grid = far ? 18 : low ? 10 : 17;
     const mesh = new THREE.InstancedMesh(far ? this.impostor.geometry : patch,
       far ? this.impostor.material : grassMaterial, grid * grid);
     const seed = this.world.seed ^ Math.imul(cx, 73856093) ^ Math.imul(cs, 19349663);
     const random = randomFor(seed), scatter = randomFor(seed ^ 0x518faa);
+    const slotOffset = far ? () => 0.22 + random() * 0.56 : random;
     let count = 0, hasWoods = false;
     const blooms = species.map(() => []);
     const cellX = cx * span, cellS = cs * span;
@@ -69,8 +70,8 @@ export class Meadow {
     for (let i = 0; i < grid * grid; i++) {
       // Shuffle each cell’s stratified samples deterministically.
       const slot = (i * 47) % (grid * grid);
-      const x = (cx + ((slot % grid) + random()) / grid) * span;
-      const s = (cs + (Math.floor(slot / grid) + random()) / grid) * span;
+      const x = (cx + ((slot % grid) + slotOffset()) / grid) * span;
+      const s = (cs + (Math.floor(slot / grid) + slotOffset()) / grid) * span;
       const offset = x - this.world.centerX(s);
       let verge = Math.abs(offset) - ROAD_EDGE - Math.max(0, this.world.turnoutWidth(s) * Math.sign(offset));
       if (verge < 0.48) continue;
@@ -130,7 +131,7 @@ export class Meadow {
           }
         }
       }
-      const patchWidth = Math.min(0.87 + 0.23 * jitter, verge * 0.32);
+      const patchWidth = Math.min(1.32 + 0.18 * jitter, verge * 0.32);
       if (far) tuft.scale.set(patchWidth, Math.min(height, grassHeight + density * 0.5) * 0.75, patchWidth);
       else tuft.scale.set(width, grassHeight, width);
       tuft.updateMatrix();

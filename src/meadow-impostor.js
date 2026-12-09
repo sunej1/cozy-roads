@@ -23,8 +23,8 @@ export function meadowImpostor(atlas, tracks, canopy) {
   const distance = root.xz.sub(meadowCenter).length();
   const fade = smoothstep(meadowRange.x, meadowRange.y, distance).mul(smoothstep(range.x, range.y, distance).oneMinus());
   const shade = smoothstep(0.14, 0.83, canopy.coverAt(root.xz)).mul(-0.92).add(1);
-  const growth = fade.mul(shade).max(0.001);
-  const center = root.add(y.mul(HEIGHT/2, growth));
+  const extent = fade.greaterThan(0).select(shade, 0);
+  const center = root.add(y.mul(HEIGHT/2, extent));
   // Invert the sheared ground basis so the baked roots follow the actual hillside.
   const eye = cameraPosition.sub(center);
   const vx = eye.xz.dot(x.xz).div(x.xz.dot(x.xz));
@@ -36,9 +36,9 @@ export function meadowImpostor(atlas, tracks, canopy) {
     view.xz.length().mul(HEIGHT).add(view.y.abs().mul(WIDTH))));
   const wind = meadowGust(root.xz).mul(0.24);
   const gust = vec3(prevailingWind.x, 0, prevailingWind.y).mul(wind, plane.y.add(HEIGHT/2).clamp(0, HEIGHT));
-  material.positionNode = center.add(x.mul(plane.x).add(y.mul(plane.y), z.mul(plane.z), gust).mul(growth));
+  material.positionNode = center.add(x.mul(plane.x).add(y.mul(plane.y), z.mul(plane.z), gust).mul(extent));
 
-  material.alphaTestNode = interleavedGradientNoise(screenCoordinate.xy).mul(.82).add(.08);
+  material.alphaTestNode = interleavedGradientNoise(screenCoordinate.xy).mul(.88).add(.02);
   const dir = view.xz.div(view.xz.abs().dot(vec2(1)).add(view.y.max(0)).max(0.00001));
   const grid = vec2(dir.x.add(dir.y), dir.y.sub(dir.x)).add(1).mul((GRID-1)/2).clamp(0, GRID-1);
   const cell = grid.floor().min(GRID-2), f = grid.sub(cell), upper = f.x.add(f.y).greaterThan(1);
@@ -60,9 +60,10 @@ export function meadowImpostor(atlas, tracks, canopy) {
     albedo = albedo.add(texel.rgb.mul(alpha));
     coverage = coverage.add(alpha);
   }
-  const groundXZ = varying(root.xz.add(x.xz.mul(seed.x).add(z.xz.mul(seed.z)).mul(growth)));
+  const groundXZ = varying(root.xz.add(x.xz.mul(seed.x).add(z.xz.mul(seed.z)).mul(shade)));
   // At grazing angles blades hide the soil. From above the terrain shows through their narrow tips.
-  const tipCover = varying(smoothstep(0.13, 0.82, view.y).mul(-0.82).add(1));
+  // Crossfade coverage so whole clumps keep their footprint at both distance transitions.
+  const tipCover = varying(smoothstep(0.13, 0.82, view.y).mul(-0.82).add(1).mul(fade));
   const alpha = coverage.mul(tipCover, tracks.plantPressure(groundXZ).oneMinus());
   const lighting = varying(wind.mul(.8).add(1));
   // instanceColor.r selects the flower atlas row; Three also multiplies it into diffuseColor.

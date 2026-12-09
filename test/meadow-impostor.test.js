@@ -55,3 +55,26 @@ test('far meadow cells stream independently of the detailed grass and rebuild de
   assert.deepEqual(proxy.range.value, new Vector2(110, 145));
   assert.deepEqual(meadow.farCells.get('2,0').mesh.instanceMatrix.array, matrices);
 });
+
+test('distant grass footprints cover an open meadow across a cell boundary', () => {
+  const world = { seed: 17, centerX: () => -1000, turnoutWidth: () => 0, section: () => ({ x: -1000 }) };
+  const proxy = meadowImpostor(new Texture(), { plantPressure: () => float(0) }, { coverAt: () => float(0) });
+  const meadow = new Meadow(new Scene(), world, () => 40, [], undefined, undefined, proxy);
+  const roots = [];
+  for (let cx = 0; cx < 2; cx++) {
+    const { mesh } = meadow.plant(cx, 0, false, true);
+    const m = mesh.instanceMatrix.array;
+    for (let i = 0; i < mesh.count * 16; i += 16) {
+      // The planted portion of the atlas extends about 1.5 m from its root at unit scale.
+      roots.push({ x: m[i + 12], s: -m[i + 14], radius: 1.5 * Math.hypot(m[i], m[i + 2]) });
+    }
+  }
+  let covered = 0, sampled = 0;
+  for (let x = 32.5; x < 64; x++) {
+    for (let s = 4.5; s < 44; s++) {
+      sampled++;
+      if (roots.some(root => Math.hypot(x - root.x, s - root.s) <= root.radius)) covered++;
+    }
+  }
+  assert.ok(covered / sampled > 0.9, 'at least 90% of the open meadow falls within a planted footprint');
+});
