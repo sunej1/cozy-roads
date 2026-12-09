@@ -1,5 +1,5 @@
 import * as THREE from 'three/webgpu';
-import { attribute, cameraPosition, dot, float, Fn, If, interleavedGradientNoise, materialColor, modelWorldMatrix, normalLocal, normalViewGeometry, positionGeometry, positionLocal, positionWorld, referenceAttribute, screenCoordinate, smoothstep, time, uniform, uv, varying, varyingProperty, vec2, vec3, vec4 } from 'three/tsl';
+import { cameraPosition, dot, float, Fn, If, interleavedGradientNoise, materialColor, modelWorldMatrix, normalLocal, normalViewGeometry, positionGeometry, positionLocal, positionWorld, referenceAttribute, screenCoordinate, smoothstep, time, uniform, uv, varyingProperty, vec2, vec3, vec4 } from 'three/tsl';
 import { mergeGeometries } from 'three/addons/utils/BufferGeometryUtils.js';
 import { randomFor } from './route.js';
 
@@ -107,14 +107,6 @@ understoryMaterial.positionNode = Fn(() => positionLocal.add(windBend(0.78, 0.12
 export const meadowCenter = uniform(new THREE.Vector2());
 export const meadowRange = uniform(new THREE.Vector2(24, 56));
 export const bladeRange = uniform(new THREE.Vector2(15, 31));
-export const bladeLodEnds = uniform(new THREE.Vector2(11, 20));
-export const bladeEye = uniform(new THREE.Vector2());
-const bladeLevel = attribute('bladeLevel', 'float');
-const bladeDistance = plantRoot.xz.sub(bladeEye).length();
-const end = bladeLevel.lessThan(0.5).select(bladeLodEnds.x, bladeLodEnds.y);
-const bladeCover = varying(bladeLevel.greaterThan(1.5).select(1, smoothstep(end.mul(0.55), end, bladeDistance).oneMinus()));
-bladeMaterial.opacityNode = bladeCover;
-bladeMaterial.alphaTestNode = interleavedGradientNoise(screenCoordinate.xy).max(0.0001);
 const meadowGlint = varyingProperty('float', 'vMeadowGlint');
 grassMaterial.colorNode = bladeMaterial.colorNode = vec4(materialColor.rgb.mul(meadowGlint), materialColor.a);
 export function applyMeadowWind(tracks, canopy) {

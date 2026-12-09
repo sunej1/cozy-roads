@@ -48,11 +48,11 @@ test('far meadow cells stream independently of the detailed grass and rebuild de
   const matrices = cell.mesh.instanceMatrix.array.slice();
   meadow.update({x: 600, s: -400}, true, true);
   assert.equal(cell.mesh.parent, null);
-  assert.deepEqual(proxy.range.value, new Vector2(65, 99));
+  assert.deepEqual(proxy.range.value, new Vector2(68, 90));
   meadow.showFlowers = false;
   meadow.update(start, false, true);
   assert.equal(proxy.flowering.value, 0);
-  assert.deepEqual(proxy.range.value, new Vector2(104, 158));
+  assert.deepEqual(proxy.range.value, new Vector2(110, 145));
   assert.deepEqual(meadow.farCells.get('2,0').mesh.instanceMatrix.array, matrices);
 });
 
@@ -77,45 +77,4 @@ test('distant grass footprints cover an open meadow across a cell boundary', () 
     }
   }
   assert.ok(covered / sampled > 0.9, 'at least 90% of the open meadow falls within a planted footprint');
-});
-
-test('grass detail levels retain complete triangles from the finer mesh', async () => {
-  const { readFile } = await import('node:fs/promises');
-  const { GLTFLoader } = await import('three/addons/loaders/GLTFLoader.js');
-  const file = await readFile(new URL('../assets/meadow-leaves.glb', import.meta.url));
-  const { scene } = await new GLTFLoader().parseAsync(file.buffer.slice(file.byteOffset, file.byteOffset + file.byteLength), '');
-  const levels = ['Meadow', 'MeadowMid', 'MeadowFar'].map(name => scene.getObjectByName(name).geometry);
-  for (let i = 1; i < levels.length; i++) {
-    const finer = levels[i - 1], coarser = levels[i];
-    assert.deepEqual(coarser.attributes.position.array, finer.attributes.position.array);
-    const kept = new Set(coarser.index.array);
-    const retained = [];
-    for (let k = 0; k < finer.index.count; k += 3) {
-      const [a, b, c] = finer.index.array.subarray(k, k + 3);
-      assert.equal(kept.has(a), kept.has(b));
-      assert.equal(kept.has(a), kept.has(c));
-      if (kept.has(a)) retained.push(a, b, c);
-    }
-    assert.deepEqual(retained, [...coarser.index.array]);
-  }
-});
-
-test('distant meadow cells are ready before their fade starts on a diagonal drive', () => {
-  const world = { seed: 17, centerX: () => -1000, turnoutWidth: () => 0, section: () => ({ x: -1000 }) };
-  for (const low of [true, false]) {
-    const proxy = meadowImpostor(new Texture(), { plantPressure: () => float(0) }, { coverAt: () => float(0) });
-    const meadow = new Meadow(new Scene(), world, () => 40, [], undefined, undefined, proxy);
-    for (let frame = 0; frame <= 200; frame++) {
-      const x = -29 + frame * 0.71, s = 47 + frame * 0.93;
-      meadow.update({ x, s }, low, frame === 0);
-      const reach = proxy.range.value.y;
-      for (let cx = Math.floor((x - reach) / 48); cx <= Math.floor((x + reach) / 48); cx++) {
-        for (let cs = Math.floor((s - reach) / 48); cs <= Math.floor((s + reach) / 48); cs++) {
-          const dx = Math.max(0, cx * 48 - x, x - (cx + 1) * 48);
-          const ds = Math.max(0, cs * 48 - s, s - (cs + 1) * 48);
-          if (Math.hypot(dx, ds) < reach) assert.ok(meadow.farCells.has(cx + ',' + cs));
-        }
-      }
-    }
-  }
 });

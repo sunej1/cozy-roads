@@ -1,5 +1,5 @@
 import * as THREE from 'three/webgpu';
-import { grassMaterial, grassTuft, flowerMaterial, bladeMaterial, bladeRange, bladeEye, bladeLodEnds, meadowCenter, meadowRange } from './forest.js';
+import { grassMaterial, grassTuft, flowerMaterial, bladeMaterial, bladeRange, meadowCenter, meadowRange } from './forest.js';
 import { noise, randomFor, ROAD_EDGE, smooth } from './route.js';
 import { wildflower } from './wildflowers.js';
 import { gravelWidth } from './terrain.js';
@@ -181,14 +181,12 @@ export class Meadow {
     bladeRange.value.set(low ? 7 : 14, low ? 16 : 29);
     meadowCenter.value.set(car.x, -car.s);
     meadowRange.value.set(low ? 14 : 24, low ? 35 : 55);
-    if (this.impostor) this.impostor.range.value.set(low ? 65 : 104, low ? 99 : 158);
     if (this.cx !== cx || this.cs !== cs || this.low !== low) {
       this.cx = cx;
       this.cs = cs;
       this.low = low;
       this.pending = [];
       const queue = (cells, span, reach, far) => {
-        const visibleRange = far ? this.impostor.range.value.y : meadowRange.value.y;
         const col = Math.floor(car.x / span), row = Math.floor(car.s / span);
         for (const [key, cell] of cells) {
           if (Math.hypot(cell.cx - col, cell.cs - row) <= reach + 0.6) continue;
@@ -198,17 +196,14 @@ export class Meadow {
         for (let x = col - reach; x <= col + reach; x++) {
           for (let s = row - reach; s <= row + reach; s++) {
             const key = x + ',' + s, distance = Math.hypot(x - col, s - row);
-            if (distance > reach + 0.6 || cells.get(key)?.low === low) continue;
-            const dx = Math.max(x * span - car.x, car.x - (x + 1) * span, 0);
-            const ds = Math.max(s * span - car.s, car.s - (s + 1) * span, 0);
-            // Stream whichever layer is closest to being seen, accounting for its own fade distance.
-            this.pending.push({ key, x, s, priority: Math.hypot(dx, ds) / visibleRange, cells, far });
+            if (distance <= reach + 0.6 && cells.get(key)?.low !== low)
+              this.pending.push({ key, x, s, distance: distance * span, cells, far });
           }
         }
       };
       queue(this.cells, CELL, radius, false);
       if (this.impostor) queue(this.farCells, FAR_CELL, low ? 3 : 4, true);
-      this.pending.sort((a, b) => b.priority - a.priority);
+      this.pending.sort((a, b) => b.distance - a.distance);
     }
     // During a drive the new cells are still beyond the fade when they enter the queue.
     const budget = eager ? this.pending.length : 2;
@@ -219,6 +214,7 @@ export class Meadow {
       if (previous) this.remove(previous);
     }
     if (this.impostor) {
+      this.impostor.range.value.set(low ? 68 : 110, low ? 90 : 145);
       this.impostor.flowering.value = Number(this.showFlowers);
       for (const { mesh, cx: x, cs: s } of this.farCells.values()) {
         const dx = Math.abs((x + 0.5) * FAR_CELL - car.x), ds = Math.abs((s + 0.5) * FAR_CELL - car.s);
@@ -229,8 +225,7 @@ export class Meadow {
     }
     const reach = meadowRange.value.y;
     const leafDistance2 = (bladeRange.value.y + 4) ** 2;
-    bladeLodEnds.value.set(low ? 6 : 11, low ? 13 : 20);
-    if (this.cameraPosition) bladeEye.value.set(this.cameraPosition.x, this.cameraPosition.z);
+    const near2 = (low ? 6 : 11) ** 2, middle2 = (low ? 13 : 20) ** 2;
     for (const cell of this.cells.values()) {
       const { mesh, cx: x, cs: s } = cell;
       const dx = Math.max(x * CELL - car.x, car.x - (x + 1) * CELL, 0);
@@ -253,9 +248,8 @@ export class Meadow {
         const distance2 = (car.x - center.x) ** 2 + (car.s + center.z) ** 2;
         group.visible = distance2 < leafDistance2;
         if (group.visible) {
-          // Drop a level only after even the closest roots in this group have finished fading.
-          const nearest = Math.hypot(bladeEye.value.x - center.x, bladeEye.value.y - center.z) - group.boundingSphere.radius;
-          group.geometry = this.leafLevels[nearest < bladeLodEnds.value.x ? 0 : nearest < bladeLodEnds.value.y ? 1 : 2];
+          const eye2 = (this.cameraPosition.x - center.x) ** 2 + (this.cameraPosition.z - center.z) ** 2;
+          group.geometry = this.leafLevels[eye2 < near2 ? 0 : eye2 < middle2 ? 1 : 2];
         }
       }
     }

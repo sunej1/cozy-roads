@@ -17,7 +17,7 @@ export function meadowImpostor(atlas, tracks, canopy) {
   geometry.boundingBox = new THREE.Box3(new THREE.Vector3(-WIDTH/2, -0.1, -WIDTH/2), new THREE.Vector3(WIDTH/2, HEIGHT, WIDTH/2));
   geometry.boundingSphere = geometry.boundingBox.getBoundingSphere(new THREE.Sphere());
   const material = new THREE.MeshStandardNodeMaterial({ roughness: 0.95, alphaTest: 0.27 });
-  const range = uniform(new THREE.Vector2(104, 158)), flowering = uniform(1);
+  const range = uniform(new THREE.Vector2(110, 145)), flowering = uniform(1);
   const m = referenceAttribute('instanceMatrix', 'mat4'), root = m.element(3).xyz;
   const x = m.element(0).xyz, y = m.element(1).xyz, z = m.element(2).xyz;
   const distance = root.xz.sub(meadowCenter).length();

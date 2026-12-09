@@ -104,13 +104,6 @@ export async function loadLandscapeAssets() {
     }
     rocks.push({ geometry, material: object.material });
   });
-  const leafLevels = ['Meadow', 'MeadowMid', 'MeadowFar'].map(name => blades.scene.getObjectByName(name).geometry);
-  // All three index buffers refer to the same blades. Mark the last level that draws each one.
-  const lastLevel = new THREE.BufferAttribute(new Float32Array(leafLevels[0].attributes.position.count), 1);
-  leafLevels.forEach((geometry, level) => {
-    for (const vertex of geometry.index.array) lastLevel.setX(vertex, level);
-    geometry.setAttribute('bladeLevel', lastLevel);
-  });
   return {
     pavement,
     normal,
@@ -132,6 +125,6 @@ export async function loadLandscapeAssets() {
     treeAtlases,
     conifer: fir.scene.getObjectByName('Canopy').geometry,
     distantConifer: fir.scene.getObjectByName('Silhouette').geometry,
-    leafLevels,
+    leafLevels: ['Meadow', 'MeadowMid', 'MeadowFar'].map((name) => blades.scene.getObjectByName(name).geometry),
   };
 }
