@@ -79,11 +79,12 @@ export class SeasonalGround {
     this.leafTime = uniform(0);
     this.windTravel = uniform(0);
     this.material.positionNode = Fn(() => {
-      const matrix = referenceAttribute('instanceMatrix', 'mat4');
-      const root = matrix.element(3).xyz;
-      const axis = matrix.element(0).xyz.normalize().toVar();
+      const leafUp = referenceAttribute('userData.leafUp', 'vec3');
+      const forward = referenceAttribute('userData.leafForward', 'vec3');
+      const axis = leafUp.cross(forward).normalize().toVar();
       const grade = attribute('leafGrade', 'vec2');
-      const stem = root.sub(matrix.element(2).xyz.mul(0.075));
+      // Rotation about the local X axis only displaces the two perpendicular components.
+      const offset = leafUp.mul(positionGeometry.y).add(forward.mul(positionGeometry.z.add(0.075)));
       const strength = dot(woodsWind.zw, vec2(windX, windZ));
       const slip = attribute('leafMobility', 'float');
       const phase = slip.mul(125);
@@ -102,7 +103,7 @@ export class SeasonalGround {
       const carry = this.leafTime.sub(reference('userData.windTime', 'float')).mul(-5).add(1).saturate().mul(grade.y);
       normalLocal.assign(turn(normalLocal));
       const hop = strength.mul(slip, beat.pow(4), 0.40);
-      return stem.add(turn(positionLocal.sub(stem)), drift, vec3(0, hop.add(carry), 0));
+      return positionLocal.add(turn(offset).sub(offset), drift, vec3(0, hop.add(carry), 0));
     })();
     this.wheels = [];
     this.random = randomFor(world.seed ^ 0x5630a9);
@@ -163,6 +164,9 @@ export class SeasonalGround {
     const slip = new Float32Array(count);
     geometry.setAttribute('leafMobility', new THREE.InstancedBufferAttribute(slip, 1).setUsage(THREE.DynamicDrawUsage));
     const mesh = new THREE.InstancedMesh(geometry, this.material, count);
+    // Views of the existing matrix buffer leave room for previous-frame transforms in the velocity pass.
+    mesh.userData.leafUp = new THREE.InterleavedBufferAttribute(mesh.instanceMatrix, 3, 4);
+    mesh.userData.leafForward = new THREE.InterleavedBufferAttribute(mesh.instanceMatrix, 3, 8);
     geometry.setAttribute('leafGrade', new THREE.InstancedBufferAttribute(new Float32Array(count * 2), 2).setUsage(THREE.DynamicDrawUsage));
     mesh.userData.windOrigin = this.windTravel.value;
     mesh.userData.windTime = this.leafTime.value;

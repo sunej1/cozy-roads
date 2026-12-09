@@ -1,4 +1,5 @@
 import * as THREE from 'three/webgpu';
+import { foliageCutoff, rootedPosition } from './forest.js';
 import { cameraPosition, color, float, instanceColor, mix, positionGeometry, referenceAttribute, smoothstep, texture,
   transformNormal, transformNormalToView, uniform, varying, vec2, vec3, vec4 } from 'three/tsl';
 
@@ -44,8 +45,9 @@ export function makeTreeImpostor(species, source, atlas, meshMaterial, autumn, w
   const view = vec3(...axes.map(axis => eye.dot(axis).div(axis.dot(axis)))).normalize();
   const [right, up] = basis(view);
   const plane = right.mul(positionGeometry.x).add(up.mul(positionGeometry.y));
-  const material = new THREE.MeshStandardNodeMaterial({ roughness: 0.93, alphaTest: species === 'fir' ? 0.49 : 0.34 });
-  material.positionNode = matrix.mul(vec4(center.add(plane.mul(layout.span)), 1)).xyz;
+  const material = new THREE.MeshStandardNodeMaterial({ roughness: 0.93, alphaToCoverage: true, alphaTest: species === 'fir' ? 0.49 : 0.34 });
+  material.alphaTestNode = foliageCutoff;
+  material.positionNode = rootedPosition(matrix.mul(vec4(center.add(plane.mul(layout.span)), 1)).xyz);
 
   const p = view.xz.div(view.abs().dot(vec3(1)));
   const grid = view.y.lessThan(0).select(fold(p), p).add(1).mul((GRID - 1) / 2);
@@ -100,10 +102,6 @@ export function makeTreeImpostor(species, source, atlas, meshMaterial, autumn, w
     surfaceMap.value = bare ? atlas.bareSurface : atlas.surface;
     // Thin winter twigs cover only a fraction of an atlas texel.
     material.alphaTest = bare ? 0.06 : 0.34;
-    if (material.alphaToCoverage !== Boolean(bare)) {
-      material.alphaToCoverage = Boolean(bare);
-      material.needsUpdate = true;
-    }
   }
   return { geometry, material, meshMaterial, species, setBare };
 }

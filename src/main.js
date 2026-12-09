@@ -779,7 +779,7 @@ function bindControls() {
 
 async function initialize() {
   const forceWebGL = new URLSearchParams(location.search).get('renderer') === 'webgl';
-  renderer = new THREE.WebGPURenderer({ canvas, antialias: true, forceWebGL });
+  renderer = new THREE.WebGPURenderer({ canvas, antialias: true, alpha: false, forceWebGL });
   const [, assets, vehicles] = await Promise.all([renderer.init(), loadLandscapeAssets(), loadVehicles()]);
   models = vehicles;
   world = createWorld(parseSeed(location.search), assets.elevations);

@@ -1,5 +1,5 @@
 import { RenderPipeline } from 'three/webgpu';
-import { color, context, float, mix, mrt, normalView, output, pass, screenUV, texture, uniform, velocity, vec4 } from 'three/tsl';
+import { color, context, float, mix, mrt, normalView, output, pass, rtt, screenUV, texture, uniform, velocity, vec4 } from 'three/tsl';
 import { bloom } from 'three/addons/tsl/display/BloomNode.js';
 import { godrays } from 'three/addons/tsl/display/GodraysNode.js';
 import { ssr } from 'three/addons/tsl/display/SSRNode.js';
@@ -29,13 +29,11 @@ export function makeCinematic(renderer, scene, camera, landscape) {
   const gloss = uniform(0).onObjectUpdate(({ material }) => material.userData.waterReflection
     ?? ((material.metalness || 0) * Math.max(0, 1 - (material.roughness ?? 1))));
   const rainStreak = uniform(0).onObjectUpdate(({ material }) => Number(material.userData.rainStreak === true));
-  // Temporal reconstruction reads motion.xy. The spare channels carry per-fragment weather.
-  beauty.setMRT(mrt({ output, motion: vec4(velocity, weather.transmission, rainStreak), normal: vec4(normalView, gloss) }));
+  // Three enables previous instance transforms for the velocity attachment. ZW carry weather.
+  beauty.setMRT(mrt({ output, velocity: vec4(velocity, weather.transmission, rainStreak), normal: vec4(normalView, gloss) }));
   const base = beauty.getTextureNode();
   const depth = beauty.getTextureNode('depth');
-  const motion = beauty.getTextureNode('motion');
-  const resolve = taau(base, depth, motion, camera);
-  resolve.currentFrameWeight = 0.105;
+  const motion = beauty.getTextureNode('velocity');
 
   const normals = beauty.getTextureNode('normal');
   const reflection = ssr(base, depth, normals, { camera, metalnessNode: normals.a, roughnessNode: float(0.21) });
@@ -70,10 +68,13 @@ export function makeCinematic(renderer, scene, camera, landscape) {
   const indirect = bounce.getGINode().rgb.min(0.20).mul(0.36);
   const contact = bounce.getAONode().r.mul(0.47).add(0.53);
   const air = color('#ffdaa7').mul(sunbeams.r).mul(0.23);
-  const lit = resolve.rgb.mul(contact, sunContact.r).add(indirect, air, reflection.rgb.mul(normals.a));
-  const fogged = mix(resolve.rgb, lit, motion.z);
+  const lit = base.rgb.mul(contact, sunContact.r).add(indirect, air, reflection.rgb.mul(normals.a));
+  // Reproject the lit scene so the half-resolution lighting samples share the surface's history.
+  const shaded = rtt(vec4(mix(base.rgb, lit, motion.z).add(highlight), base.a), null, null, { depthBuffer: false });
+  const resolve = taau(shaded, depth, motion, camera);
+  resolve.currentFrameWeight = 0.105;
   // Moving drops need current-frame color; the scene depth behind them belongs to the background.
-  const result = vec4(mix(fogged, base.rgb, motion.w).add(highlight), resolve.a);
+  const result = vec4(mix(resolve.rgb, base.rgb.add(highlight), motion.w), 1);
   const pipeline = new RenderPipeline(renderer, result);
   let powder;
   return {
@@ -83,6 +84,9 @@ export function makeCinematic(renderer, scene, camera, landscape) {
         powder.render();
       } else pipeline.render();
     },
-    setScale: scale => beauty.setResolutionScale(scale),
+    setScale(scale) {
+      beauty.setResolutionScale(scale);
+      shaded.setResolutionScale(scale);
+    },
   };
 }

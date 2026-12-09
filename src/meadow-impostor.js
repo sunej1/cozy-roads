@@ -1,7 +1,7 @@
 import * as THREE from 'three/webgpu';
-import { cameraPosition, float, instanceColor, interleavedGradientNoise, positionGeometry, referenceAttribute, screenCoordinate, smoothstep, texture,
+import { cameraPosition, float, Fn, instanceColor, interleavedGradientNoise, positionGeometry, referenceAttribute, screenCoordinate, smoothstep, texture,
   transformNormalToView, uniform, varying, vec2, vec3, vec4 } from 'three/tsl';
-import { grassMaterial, meadowCenter, meadowRange, meadowGust, prevailingWind } from './forest.js';
+import { rootedPosition, grassMaterial, meadowCenter, meadowRange, meadowGust, prevailingWind } from './forest.js';
 
 // Orthographic bounds and rotated hemi-octahedral grid used by bake-meadow-impostor.py.
 export const meadowAtlasLayout = { width: 4.4, height: 1.4, grid: 7, tile: 64 };
@@ -16,7 +16,7 @@ export function meadowImpostor(atlas, tracks, canopy) {
   const geometry = new THREE.PlaneGeometry();
   geometry.boundingBox = new THREE.Box3(new THREE.Vector3(-WIDTH/2, -0.1, -WIDTH/2), new THREE.Vector3(WIDTH/2, HEIGHT, WIDTH/2));
   geometry.boundingSphere = geometry.boundingBox.getBoundingSphere(new THREE.Sphere());
-  const material = new THREE.MeshStandardNodeMaterial({ roughness: 0.95, alphaTest: 0.27 });
+  const material = new THREE.MeshStandardNodeMaterial({ roughness: 0.95, alphaToCoverage: true });
   const range = uniform(new THREE.Vector2(110, 145)), flowering = uniform(1);
   const m = referenceAttribute('instanceMatrix', 'mat4'), root = m.element(3).xyz;
   const x = m.element(0).xyz, y = m.element(1).xyz, z = m.element(2).xyz;
@@ -36,9 +36,8 @@ export function meadowImpostor(atlas, tracks, canopy) {
     view.xz.length().mul(HEIGHT).add(view.y.abs().mul(WIDTH))));
   const wind = meadowGust(root.xz).mul(0.24);
   const gust = vec3(prevailingWind.x, 0, prevailingWind.y).mul(wind, plane.y.add(HEIGHT/2).clamp(0, HEIGHT));
-  material.positionNode = center.add(x.mul(plane.x).add(y.mul(plane.y), z.mul(plane.z), gust).mul(extent));
+  material.positionNode = rootedPosition(center.add(x.mul(plane.x).add(y.mul(plane.y), z.mul(plane.z), gust).mul(extent)));
 
-  material.alphaTestNode = interleavedGradientNoise(screenCoordinate.xy).mul(.88).add(.02);
   const dir = view.xz.div(view.xz.abs().dot(vec2(1)).add(view.y.max(0)).max(0.00001));
   const grid = vec2(dir.x.add(dir.y), dir.y.sub(dir.x)).add(1).mul((GRID-1)/2).clamp(0, GRID-1);
   const cell = grid.floor().min(GRID-2), f = grid.sub(cell), upper = f.x.add(f.y).greaterThan(1);
@@ -68,7 +67,11 @@ export function meadowImpostor(atlas, tracks, canopy) {
   const lighting = varying(wind.mul(.8).add(1));
   // instanceColor.r selects the flower atlas row; Three also multiplies it into diffuseColor.
   const rgb = albedo.div(coverage.max(.001)).mul(uniform(grassMaterial.color), lighting).div(instanceColor);
-  material.colorNode = vec4(rgb, alpha);
+  // Multisampled views can represent partial blade coverage directly. Single-sample views need a cutout.
+  const sampleCoverage = Fn(([a], { renderer }) => renderer.currentSamples > 1 ? a :
+    a.greaterThan(interleavedGradientNoise(screenCoordinate.xy).mul(.88).add(.02)).select(1, 0))(alpha);
+  material.maskNode = sampleCoverage.greaterThan(0.001);
+  material.colorNode = vec4(rgb, sampleCoverage);
   material.normalNode = transformNormalToView(varying(z.cross(x).normalize())).normalize();
   return { material, geometry, range, flowering };
 }

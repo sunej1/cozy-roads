@@ -1,13 +1,13 @@
 import * as THREE from 'three/webgpu';
-import { cameraPosition, dot, float, Fn, If, interleavedGradientNoise, materialColor, modelWorldMatrix, normalLocal, normalViewGeometry, positionGeometry, positionLocal, positionWorld, referenceAttribute, screenCoordinate, smoothstep, time, uniform, uv, varyingProperty, vec2, vec3, vec4 } from 'three/tsl';
+import { cameraPosition, diffuseColor, dot, float, Fn, If, interleavedGradientNoise, materialReference, materialColor, modelWorldMatrix, normalLocal, normalViewGeometry, positionGeometry, positionLocal, positionPrevious, positionWorld, referenceAttribute, screenCoordinate, smoothstep, time, uniform, uv, varying, varyingProperty, vec2, vec3, vec4 } from 'three/tsl';
 import { mergeGeometries } from 'three/addons/utils/BufferGeometryUtils.js';
 import { randomFor } from './route.js';
 
 export const coniferMaterial = new THREE.MeshStandardNodeMaterial({
-  roughness: 0.93, alphaTest: 0.23, side: THREE.DoubleSide,
+  roughness: 0.93, alphaTest: 0.23, alphaToCoverage: true, side: THREE.DoubleSide,
 });
 export const grassMaterial = new THREE.MeshStandardNodeMaterial({
-  roughness: 0.95, vertexColors: true, alphaTest: 0.24, side: THREE.DoubleSide,
+  roughness: 0.95, alphaTest: 0.24, alphaToCoverage: true, side: THREE.DoubleSide,
 });
 export const bladeMaterial = new THREE.MeshStandardNodeMaterial({
   roughness: 0.96, vertexColors: true, side: THREE.DoubleSide,
@@ -19,7 +19,7 @@ export const understoryMaterial = new THREE.MeshStandardNodeMaterial({
 });
 
 export const aspenMaterial = new THREE.MeshStandardNodeMaterial({
-  roughness: 0.93, alphaTest: 0.36, side: THREE.DoubleSide,
+  roughness: 0.93, alphaTest: 0.36, alphaToCoverage: true, side: THREE.DoubleSide,
 });
 export const flowerMaterial = new THREE.MeshStandardNodeMaterial({
   roughness: 0.93, side: THREE.DoubleSide, vertexColors: true,
@@ -28,10 +28,16 @@ flowerMaterial.normalNode = aspenMaterial.normalNode = normalViewGeometry;
 export const driverEye = uniform(new THREE.Vector3());
 // xy is the gust source in world XZ. zw is its downwind vector, scaled by current strength.
 export const woodsWind = uniform(new THREE.Vector4(0, 0, 0, 0));
+// Let partially covered samples survive the cutout so distant leaves retain their density.
+export const foliageCutoff = Fn((_, { renderer }) => {
+  const cutoff = materialReference('alphaTest', 'float');
+  return renderer.currentSamples > 1 ? cutoff.sub(diffuseColor.a.fwidth().mul(0.70)).max(0.001) : cutoff;
+}, 'float')();
+grassMaterial.alphaTestNode = foliageCutoff;
 for (const material of [coniferMaterial, aspenMaterial]) {
   // Thin only the foliage between the chase camera and the vehicle.
   material.alphaTestNode = Fn(() => {
-    const threshold = float(material.alphaTest).toVar();
+    const threshold = float(foliageCutoff).toVar();
     const relative = positionWorld.sub(cameraPosition);
     If(dot(relative, relative).lessThan(121), () => {
       const visible = smoothstep(0.48, 1.6, relative.length()).toVar();
@@ -48,6 +54,13 @@ for (const material of [coniferMaterial, aspenMaterial]) {
     return threshold;
   })();
 }
+
+// Reproject rooted foliage at its drawn shape. Its undeformed mesh can be a flat unit billboard.
+export const rootedPosition = Fn(([point], builder) => {
+  const drawn = point.toVar();
+  if (builder.needsPreviousData()) positionPrevious.assign(drawn);
+  return drawn;
+});
 
 const plantMatrix = referenceAttribute('instanceMatrix', 'mat4');
 const plantRoot = plantMatrix.element(3);
@@ -100,7 +113,7 @@ aspenMaterial.positionNode = Fn(() => {
   const crown = smoothstep(0, 3, positionGeometry.y).mul(foliage);
   const flutter = time.mul(7).add(positionGeometry.y.mul(1.8)).sin().mul(0.17).add(0.83);
   const shake = woodsWind.zw.mul(crown, CROWN_SWAY, flutter);
-  return positionLocal.add(windBend(6.6, foliage.mul(0.51), woodsGust(0.6)), vec3(shake.x, 0, shake.y));
+  return rootedPosition(positionLocal.add(windBend(6.6, foliage.mul(0.51), woodsGust(0.6)), vec3(shake.x, 0, shake.y)));
 })();
 understoryMaterial.positionNode = Fn(() => positionLocal.add(windBend(0.78, 0.12, woodsGust(0.22))))();
 
@@ -108,7 +121,11 @@ export const meadowCenter = uniform(new THREE.Vector2());
 export const meadowRange = uniform(new THREE.Vector2(24, 56));
 export const bladeRange = uniform(new THREE.Vector2(15, 31));
 const meadowGlint = varyingProperty('float', 'vMeadowGlint');
-grassMaterial.colorNode = bladeMaterial.colorNode = vec4(materialColor.rgb.mul(meadowGlint), materialColor.a);
+const bladeColor = materialColor.rgb.mul(meadowGlint);
+bladeMaterial.colorNode = vec4(bladeColor, materialColor.a);
+// The grass cards have two rows. Derive their tint here to leave room for velocity attributes.
+const cardShade = varying(positionGeometry.y.greaterThan(0).select(1.16, 0.88));
+grassMaterial.colorNode = vec4(bladeColor.mul(cardShade), materialColor.a);
 export function applyMeadowWind(tracks, canopy) {
   const root = plantRoot.xyz;
   const light = smoothstep(0.14, 0.83, canopy.coverAt(root.xz)).mul(-0.92).add(1);
@@ -124,7 +141,7 @@ export function applyMeadowWind(tracks, canopy) {
         .add(vec3(tip.mul(0.22), 0, tip.mul(0.24)));
       const sway = windBend(0.61, scale.mul(pressure.mul(-0.78).add(1), 0.26), meadowGust()).toVar();
       if (material !== flowerMaterial) meadowGlint.assign(sway.x.mul(0.94).add(1).mul(pressure.mul(-0.38).add(1)));
-      return root.add(pressed.mul(scale), sway);
+      return rootedPosition(root.add(pressed.mul(scale), sway));
     })();
   }
 }
@@ -232,7 +249,7 @@ export function deciduousTree(species, distant = false) {
 }
 
 export function grassTuft() {
-  const positions = [], normals = [], colors = [], uvs = [], indices = [];
+  const positions = [], normals = [], uvs = [], indices = [];
   // Each curved ribbon carries a photographed stand of grass. Stagger the roots
   // and bow the middle so the stand also has volume when seen along a ribbon.
   for (let strip = 0; strip < 4; strip++) {
@@ -247,8 +264,6 @@ export function grassTuft() {
         const drift = bow + (strip - 1.5) * 0.15 + row * 0.025;
         positions.push(across * dx - drift * dz, row * height - 0.035, across * dz + drift * dx);
         normals.push(dx * (col - 1) * 0.23 - dz * 0.35, 0.92, dz * (col - 1) * 0.23 + dx * 0.35);
-        const shade = row ? 1.16 : 0.88;
-        colors.push(shade, shade, shade);
         uvs.push(((strip % 2) + 0.009 + col * 0.491) / 2, (1 - Math.floor(strip / 2) + 0.018 + row * 0.964) / 2);
       }
       if (col) {
@@ -260,7 +275,6 @@ export function grassTuft() {
   const geometry = new THREE.BufferGeometry();
   geometry.setAttribute('position', new THREE.Float32BufferAttribute(positions, 3));
   geometry.setAttribute('normal', new THREE.Float32BufferAttribute(normals, 3));
-  geometry.setAttribute('color', new THREE.Float32BufferAttribute(colors, 3));
   geometry.setAttribute('uv', new THREE.Float32BufferAttribute(uvs, 2));
   geometry.setIndex(indices);
   return geometry;
