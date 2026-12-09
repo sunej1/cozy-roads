@@ -5,7 +5,8 @@ import { wildflower } from './wildflowers.js';
 import { gravelWidth } from './terrain.js';
 import { woodsFloor } from './aspen-woods.js';
 
-const CELL = 16, FAR_CELL = CELL * 3;
+const CELL = 16, TILES_PER_PAGE = 3, FAR_CELL = CELL * TILES_PER_PAGE;
+const PATCHES_PER_TILE = 6;
 export const MEADOW_DETAIL_LAYER = 1;
 const patch = grassTuft();
 const species = ['lupine', 'arnica', 'everlasting'].map(kind => ({
@@ -14,6 +15,16 @@ const species = ['lupine', 'arnica', 'everlasting'].map(kind => ({
 const tuft = new THREE.Object3D();
 const tint = new THREE.Color();
 const plant = new THREE.Object3D();
+
+function writeTuft(mesh, index, pose, dx, ds, color) {
+  pose.updateMatrix();
+  // Fit the root plane to the hillside while stems grow vertically.
+  const m = pose.matrix.elements;
+  m[1] = dx * m[0] - ds * m[2];
+  m[9] = dx * m[8] - ds * m[10];
+  mesh.setMatrixAt(index, pose.matrix);
+  mesh.setColorAt(index, color);
+}
 
 // A cell owns its samples in world space, so turning around reproduces each blade.
 export class Meadow {
@@ -33,17 +44,12 @@ export class Meadow {
     this.showFlowers = true;
   }
 
-  plant(cx, cs, low, far = false) {
-    const span = far ? FAR_CELL : CELL;
-    const grid = far ? 18 : low ? 10 : 17;
-    const mesh = new THREE.InstancedMesh(far ? this.impostor.geometry : patch,
-      far ? this.impostor.material : grassMaterial, grid * grid);
+  sampleCell(cx, cs, low, blooms, place) {
+    const grid = low ? 10 : 17;
     const seed = this.world.seed ^ Math.imul(cx, 73856093) ^ Math.imul(cs, 19349663);
     const random = randomFor(seed), scatter = randomFor(seed ^ 0x518faa);
-    const slotOffset = far ? () => 0.22 + random() * 0.56 : random;
-    let count = 0, hasWoods = false;
-    const blooms = species.map(() => []);
-    const cellX = cx * span, cellS = cs * span;
+    const cellX = cx * CELL, cellS = cs * CELL;
+    let hasWoods = false;
     const addFlowers = (kind, x, s, y, heading, size, lean, tilt, clearance) => {
       const phase = scatter() * Math.PI * 2;
       for (let stem = 0; stem < 5; stem++) {
@@ -66,12 +72,12 @@ export class Meadow {
         blooms[kind].push(plant.matrix.clone());
       }
     };
-    const woodsCenter = this.world.aspenWoodsCenter?.((cs + 0.5) * span);
+    const woodsCenter = this.world.aspenWoodsCenter?.((cs + 0.5) * CELL);
     for (let i = 0; i < grid * grid; i++) {
       // Shuffle each cell’s stratified samples deterministically.
       const slot = (i * 47) % (grid * grid);
-      const x = (cx + ((slot % grid) + slotOffset()) / grid) * span;
-      const s = (cs + (Math.floor(slot / grid) + slotOffset()) / grid) * span;
+      const x = (cx + ((slot % grid) + random()) / grid) * CELL;
+      const s = (cs + (Math.floor(slot / grid) + random()) / grid) * CELL;
       const offset = x - this.world.centerX(s);
       let verge = Math.abs(offset) - ROAD_EDGE - Math.max(0, this.world.turnoutWidth(s) * Math.sign(offset));
       if (verge < 0.48) continue;
@@ -115,7 +121,7 @@ export class Meadow {
       grassHeight *= 1 - 0.67 * colony;
       grassHeight -= Math.max(0, grassHeight - 0.92) * pocket;
       const blooming = jitter < density;
-      if (!far && blooming) {
+      if (blooms && blooming) {
         const local = noise(x / 8.7 - this.patchS, s / 9.2 + this.patchX);
         const pick = (heading / (Math.PI * 2) + local * 0.35) % 1;
         const dominant = field < 0.5 ? 0 : 1;
@@ -131,16 +137,73 @@ export class Meadow {
           }
         }
       }
-      const patchWidth = Math.min(1.32 + 0.18 * jitter, verge * 0.32);
-      if (far) tuft.scale.set(patchWidth, Math.min(height, grassHeight + density * 0.5) * 0.75, patchWidth);
-      else tuft.scale.set(width, grassHeight, width);
-      tuft.updateMatrix();
-      // Fit the root plane to the hillside while stems grow vertically.
-      const m = tuft.matrix.elements;
-      m[1] = (dx * m[0] - ds * m[2]) / 0.8;
-      m[9] = (dx * m[8] - ds * m[10]) / 0.8;
-      mesh.setMatrixAt(count, tuft.matrix);
-      mesh.setColorAt(count++, far ? tint.setRGB(blooming ? 2 : 1, 1, 1) : tint.setScalar(shade));
+      tuft.scale.set(width, grassHeight, width);
+      place(tuft, dx / 0.8, ds / 0.8, shade, blooming, verge);
+    }
+    return hasWoods;
+  }
+
+  plant(cx, cs, low, far = false) {
+    const job = this.buildCell(cx, cs, low, far);
+    let step = job.next();
+    while (!step.done) step = job.next();
+    return step.value;
+  }
+
+  *buildCell(cx, cs, low, far) {
+    const grid = far ? PATCHES_PER_TILE * TILES_PER_PAGE : low ? 10 : 17;
+    const mesh = new THREE.InstancedMesh(far ? this.impostor.geometry : patch,
+      far ? this.impostor.material : grassMaterial, grid * grid);
+    const blooms = species.map(() => []);
+    let count = 0, hasWoods = false;
+    if (far) {
+      // Nine detailed cells share this draw. Each impostor summarizes the tufts in one 2.67 m square.
+      const bins = new Array(grid * grid);
+      const binWidth = FAR_CELL / grid;
+      const collect = (pose, dx, ds, shade, blooming, verge) => {
+        const col = Math.floor((pose.position.x - cx * FAR_CELL) / binWidth);
+        const row = Math.floor((-pose.position.z - cs * FAR_CELL) / binWidth);
+        const i = row * grid + col;
+        const bin = bins[i] ??= { n: 0, x: 0, s: 0, y: 0, height: 0, area: 0, flowers: 0,
+          radius2: 0, dx: 0, ds: 0, heading: pose.rotation.y, verge: 0 };
+        const x = pose.position.x - (cx * FAR_CELL + col * binWidth);
+        const s = -pose.position.z - (cs * FAR_CELL + row * binWidth);
+        const w = pose.scale.x;
+        bin.n++;
+        bin.x += x;
+        bin.s += s;
+        bin.y += pose.position.y;
+        bin.radius2 += x * x + s * s;
+        bin.height += pose.scale.y;
+        bin.area += w * w;
+        bin.flowers += Number(blooming);
+        bin.verge += verge;
+        bin.dx += dx;
+        bin.ds += ds;
+      };
+      for (let tile = 0; tile < TILES_PER_PAGE ** 2; tile++) {
+        const x = cx * TILES_PER_PAGE + tile % TILES_PER_PAGE;
+        const s = cs * TILES_PER_PAGE + Math.floor(tile / TILES_PER_PAGE);
+        if (this.sampleCell(x, s, low, null, collect)) hasWoods = true;
+        if (tile + 1 < TILES_PER_PAGE ** 2) yield;
+      }
+      bins.forEach((bin, i) => {
+        const n = bin.n, x = bin.x / n, s = bin.s / n;
+        const spread = Math.max(0, bin.radius2 / n - x * x - s * s);
+        // Fit the distribution of roots and limit sparse stands by their actual planted area.
+        const width = Math.min(Math.sqrt(spread + 0.30 * bin.area / n), Math.sqrt(bin.area / 6), bin.verge / n * 0.32);
+        tuft.position.set(cx * FAR_CELL + (i % grid) * binWidth + x, bin.y / n,
+          -(cs * FAR_CELL + Math.floor(i / grid) * binWidth + s));
+        tuft.rotation.y = bin.heading;
+        // The baked clump contains eight tufts with a mean blade-height multiplier of about 1.4.
+        tuft.scale.set(width, bin.height / n / 1.4, width);
+        writeTuft(mesh, count++, tuft, bin.dx / n, bin.ds / n,
+          tint.setRGB(bin.flowers >= n * 0.5 ? 2 : 1, 1, 1));
+      });
+    } else {
+      hasWoods = this.sampleCell(cx, cs, low, blooms, (pose, dx, ds, shade) => {
+        writeTuft(mesh, count++, pose, dx, ds, tint.setScalar(shade));
+      });
     }
     mesh.count = count;
     mesh.computeBoundingSphere();
@@ -181,7 +244,12 @@ export class Meadow {
     bladeRange.value.set(low ? 7 : 14, low ? 16 : 29);
     meadowCenter.value.set(car.x, -car.s);
     meadowRange.value.set(low ? 14 : 24, low ? 35 : 55);
+    if (this.impostor) this.impostor.range.value.set(low ? 68 : 110, low ? 90 : 145);
     if (this.cx !== cx || this.cs !== cs || this.low !== low) {
+      const partial = new Map();
+      if (this.cx !== undefined && this.low === low) {
+        for (const job of this.pending) if (job.build) partial.set(job.key, job.build);
+      }
       this.cx = cx;
       this.cs = cs;
       this.low = low;
@@ -196,25 +264,34 @@ export class Meadow {
         for (let x = col - reach; x <= col + reach; x++) {
           for (let s = row - reach; s <= row + reach; s++) {
             const key = x + ',' + s, distance = Math.hypot(x - col, s - row);
-            if (distance <= reach + 0.6 && cells.get(key)?.low !== low)
-              this.pending.push({ key, x, s, distance: distance * span, cells, far });
+            if (distance > reach + 0.6 || cells.get(key)?.low === low) continue;
+            const dx = Math.max(x * span - car.x, car.x - (x + 1) * span, 0);
+            const ds = Math.max(s * span - car.s, car.s - (s + 1) * span, 0);
+            const visibleRange = far ? this.impostor.range.value.y : meadowRange.value.y;
+            const job = { key, x, s, priority: Math.hypot(dx, ds) / visibleRange, cells, far };
+            if (far) job.build = partial.get(key);
+            this.pending.push(job);
           }
         }
       };
       queue(this.cells, CELL, radius, false);
       if (this.impostor) queue(this.farCells, FAR_CELL, low ? 3 : 4, true);
-      this.pending.sort((a, b) => b.distance - a.distance);
+      this.pending.sort((a, b) => b.priority - a.priority);
     }
-    // During a drive the new cells are still beyond the fade when they enter the queue.
-    const budget = eager ? this.pending.length : 2;
-    for (let i = 0; i < budget && this.pending.length; i++) {
-      const { key, x, s, cells, far } = this.pending.pop();
-      const previous = cells.get(key);
-      cells.set(key, this.plant(x, s, low, far));
+    // A distant page costs nine detailed samples. Budget them individually while driving.
+    let budget = eager ? Infinity : 4;
+    while (this.pending.length && budget > 0) {
+      const job = this.pending.at(-1);
+      job.build ??= this.buildCell(job.x, job.s, low, job.far);
+      const step = job.build.next();
+      budget -= job.far ? 1 : 2;
+      if (!step.done) continue;
+      this.pending.pop();
+      const previous = job.cells.get(job.key);
+      job.cells.set(job.key, step.value);
       if (previous) this.remove(previous);
     }
     if (this.impostor) {
-      this.impostor.range.value.set(low ? 68 : 110, low ? 90 : 145);
       this.impostor.flowering.value = Number(this.showFlowers);
       for (const { mesh, cx: x, cs: s } of this.farCells.values()) {
         const dx = Math.abs((x + 0.5) * FAR_CELL - car.x), ds = Math.abs((s + 0.5) * FAR_CELL - car.s);

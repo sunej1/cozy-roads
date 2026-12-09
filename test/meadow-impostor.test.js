@@ -78,3 +78,66 @@ test('distant grass footprints cover an open meadow across a cell boundary', () 
   }
   assert.ok(covered / sampled > 0.9, 'at least 90% of the open meadow falls within a planted footprint');
 });
+
+test('each distant grass patch summarizes the detailed tufts on the same ground', () => {
+  const world = { seed: 89, centerX: () => -24, turnoutWidth: () => 1, section: () => ({ x: -24 }) };
+  const proxy = meadowImpostor(new Texture(), { plantPressure: () => float(0) }, { coverAt: () => float(0) });
+  const meadow = new Meadow(new Scene(), world, (s, x) => 40 + 0.18 * x - 0.12 * s, [], undefined, undefined, proxy);
+  for (const low of [false, true]) {
+    const bins = new Map();
+    const key = (x, z) => Math.floor((x + 48) * 18 / 48) + ',' + Math.floor((-z + 48) * 18 / 48);
+    for (let cs = -3; cs < 0; cs++) {
+      for (let cx = -3; cx < 0; cx++) {
+        const cell = meadow.plant(cx, cs, low);
+        const m = cell.mesh.instanceMatrix.array;
+        for (let k = 0; k < cell.mesh.count * 16; k += 16) {
+          const id = key(m[k + 12], m[k + 14]);
+          const pile = bins.get(id) ?? [];
+          pile.push([m[k + 12], m[k + 13], m[k + 14], m[k + 5]]);
+          bins.set(id, pile);
+        }
+        meadow.remove(cell);
+      }
+    }
+    const distant = meadow.plant(-1, -1, low, true);
+    assert.equal(distant.mesh.count, bins.size);
+    const m = distant.mesh.instanceMatrix.array;
+    for (let k = 0; k < distant.mesh.count * 16; k += 16) {
+      const id = key(m[k + 12], m[k + 14]);
+      const tufts = bins.get(id);
+      assert.ok(tufts, 'every impostor has detailed grass beneath it');
+      const patch = [m[k + 12], m[k + 13], m[k + 14], 1.4 * m[k + 5]];
+      for (let j = 0; j < patch.length; j++) {
+        const mean = tufts.reduce((sum, t) => sum + t[j], 0) / tufts.length;
+        assert.ok(Math.abs(patch[j] - mean) < 0.00001);
+      }
+      bins.delete(id);
+    }
+    assert.equal(bins.size, 0);
+    meadow.remove(distant);
+  }
+});
+
+test('incremental grass pages are ready on approach and match an eager rebuild', () => {
+  const world = { seed: 17, centerX: () => -1000, turnoutWidth: () => 0, section: () => ({ x: -1000 }) };
+  const proxy = meadowImpostor(new Texture(), { plantPressure: () => float(0) }, { coverAt: () => float(0) });
+  const meadow = new Meadow(new Scene(), world, () => 40, [], undefined, undefined, proxy);
+  for (const low of [true, false]) {
+    for (let i = 0; i <= 180; i++) {
+      const x = -50 + i * 0.4, s = -47 + i * 0.6;
+      meadow.update({ x, s }, low, i === 0);
+      const range = proxy.range.value.y;
+      for (let cx = Math.floor((x - range) / 48); cx <= Math.floor((x + range) / 48); cx++) {
+        for (let cs = Math.floor((s - range) / 48); cs <= Math.floor((s + range) / 48); cs++) {
+          const dx = Math.max(cx * 48 - x, x - (cx + 1) * 48, 0);
+          const ds = Math.max(cs * 48 - s, s - (cs + 1) * 48, 0);
+          if (Math.hypot(dx, ds) < range) assert.ok(meadow.farCells.get(cx + ',' + cs)?.low === low);
+        }
+      }
+    }
+    const streamed = meadow.farCells.get('1,2');
+    const replay = meadow.plant(1, 2, low, true);
+    assert.deepEqual(streamed.mesh.instanceMatrix.array, replay.mesh.instanceMatrix.array);
+    meadow.remove(replay);
+  }
+});
