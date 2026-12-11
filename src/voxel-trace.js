@@ -1,5 +1,5 @@
 import { traceFunction } from './trace-function.js';
-import { Box3, Data3DTexture, LinearFilter, Triangle, Vector3 } from 'three/webgpu';
+import { Box3, Data3DTexture, LinearFilter, RedFormat, Triangle, Vector3 } from 'three/webgpu';
 import { Break, float, If, Loop, mix, step, texture3D, vec3, vec4 } from 'three/tsl';
 
 const SIZE = 64, EXTENT = 64, CELL = EXTENT * 2 / SIZE;
@@ -10,10 +10,11 @@ const volumeBytes = () => new Uint8Array(WIDTH * SIZE * SIZE * 4);
 const index = (x, y, z) => (x + WIDTH * (y + SIZE * z)) * 4;
 
 // Pack the 3D mip chain side by side: both Three backends upload level zero of Data3DTexture.
-export function bakeVoxels(triangles, data = volumeBytes(), counts = new Uint16Array(SIZE ** 3)) {
+export function bakeVoxels(triangles, data = volumeBytes(), { solids, treeStart = Infinity } = {}) {
   if (triangles.length % 12) throw new RangeError('Expected 12 floats per tracing triangle');
   data.fill(0);
-  counts.fill(0);
+  const counts = new Uint16Array(SIZE ** 3);
+  solids?.fill(0);
   const triangle = new Triangle(), normal = new Vector3(), bounds = new Box3(), cell = new Box3();
   const vertices = [triangle.a, triangle.b, triangle.c], strides = [1, SIZE, SIZE * SIZE];
   for (let i = 0; i < triangles.length; i += 12) {
@@ -53,6 +54,7 @@ export function bakeVoxels(triangles, data = volumeBytes(), counts = new Uint16A
             data[p + c] += Math.round((lit - data[p + c]) / count);
           }
           data[p + 3] = 255;
+          if (solids && i < treeStart * 12) solids[p / 4] = 255;
         }
       }
     }
@@ -65,13 +67,15 @@ export function bakeVoxels(triangles, data = volumeBytes(), counts = new Uint16A
         for (let x = 0; x < size; x++) {
           const base = index(childX + 2 * x, 2 * y, 2 * z);
           const p = index(parentX + x, y, z);
-          let r = 0, g = 0, b = 0, a = 0;
+          let r = 0, g = 0, b = 0, a = 0, solidAlpha = 0;
           for (let n = 0; n < 8; n++) {
             const q = base + index(n & 1, n >> 1 & 1, n >> 2);
+            if (solids) solidAlpha += solids[q / 4];
             r += data[q]; g += data[q + 1]; b += data[q + 2]; a += data[q + 3];
           }
           // A parent cell spans twice the optical path: its transmission is the child's squared.
           const factor = (2 - a / (8 * 255)) / 8;
+          if (solids) solids[p / 4] = Math.round(solidAlpha * (2 - solidAlpha / (8 * 255)) / 8);
           data[p] = Math.round(r * factor);
           data[p + 1] = Math.round(g * factor);
           data[p + 2] = Math.round(b * factor);
@@ -83,18 +87,31 @@ export function bakeVoxels(triangles, data = volumeBytes(), counts = new Uint16A
   return data;
 }
 
-export function makeVoxelTrace() {
+export const solidOpacityBytes = () => new Uint8Array(WIDTH * SIZE * SIZE);
+
+export function makeVoxelTrace(splitTreeShadows = false) {
   const volume = new Data3DTexture(volumeBytes(), WIDTH, SIZE, SIZE);
   volume.magFilter = volume.minFilter = LinearFilter;
   volume.needsUpdate = true;
-  const sampleLevel = (uv, level) => {
+  const solids = splitTreeShadows ? new Data3DTexture(solidOpacityBytes(), WIDTH, SIZE, SIZE) : null;
+  if (solids) {
+    solids.format = RedFormat;
+    solids.magFilter = solids.minFilter = LinearFilter;
+    solids.needsUpdate = true;
+  }
+  const sampleLevel = (uv, level, skipTrees) => {
     const size = float(SIZE).mul(level.negate().exp2());
     // Clamp to texel centers so filtering cannot bleed into a neighboring packed level.
     const local = uv.mul(size).clamp(0.5, size.sub(0.5));
     const packed = local.add(vec3(float(SIZE).sub(size).mul(2), 0, 0));
-    return texture3D(volume, packed.div(vec3(WIDTH, SIZE, SIZE))).level(0);
+    const coord = packed.div(vec3(WIDTH, SIZE, SIZE));
+    const all = texture3D(volume, coord).level(0);
+    if (!skipTrees) return all;
+    const value = vec4(0).toVar();
+    If(skipTrees, () => value.a.assign(texture3D(solids, coord).level(0).r)).Else(() => value.assign(all));
+    return value;
   };
-  const trace = traceFunction(([origin, direction, aperture, maxDistance]) => {
+  const makeQuery = forSun => traceFunction(([origin, direction, aperture, maxDistance, skipTrees]) => {
     const inv = step(0, direction).mul(2).sub(1).div(direction.abs().max(1e-7));
     const a = vec3(-EXTENT).sub(origin).mul(inv);
     const b = vec3(EXTENT).sub(origin).mul(inv);
@@ -107,7 +124,7 @@ export function makeVoxelTrace() {
       const width = aperture.mul(t).max(CELL).toVar();
       const lod = width.div(CELL).log2().clamp(0, LEVELS - 1);
       const uv = origin.add(direction.mul(t)).add(EXTENT).div(2 * EXTENT);
-      const sample = mix(sampleLevel(uv, lod.floor()), sampleLevel(uv, lod.ceil()), lod.fract()).toVar();
+      const sample = mix(sampleLevel(uv, lod.floor(), forSun && skipTrees), sampleLevel(uv, lod.ceil(), forSun && skipTrees), lod.fract()).toVar();
       const stride = width.mul(0.75).min(end.sub(t)).toVar();
       const alpha = sample.a.oneMinus().max(0.0001).pow(stride.div(width)).oneMinus();
       const weight = result.a.oneMinus().mul(alpha).toVar();
@@ -116,15 +133,23 @@ export function makeVoxelTrace() {
       t.addAssign(stride);
     });
     return result;
-  }, { origin: 'vec3', direction: 'vec3', aperture: 'float', maxDistance: 'float', return: 'vec4' });
-  function upload(packed) {
+  }, { origin: 'vec3', direction: 'vec3', aperture: 'float', maxDistance: 'float', skipTrees: 'bool', return: 'vec4' });
+  function upload(packed, solidData) {
+    if (solids) {
+      solids.image.data = solidData;
+      solids.needsUpdate = true;
+    }
     volume.image.data = packed;
     volume.needsUpdate = true;
   }
   return {
     upload,
-    update(triangles) { upload(bakeVoxels(triangles, volume.image.data)); },
-    trace,
-    dispose() { volume.dispose(); },
+    update(triangles, treeStart) {
+      const mask = solids?.image.data;
+      upload(bakeVoxels(triangles, volume.image.data, { solids: mask, treeStart }), mask);
+    },
+    trace: makeQuery(false),
+    sunTrace: splitTreeShadows ? makeQuery(true) : null,
+    dispose() { volume.dispose(); solids?.dispose(); },
   };
 }

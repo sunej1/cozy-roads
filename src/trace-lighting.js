@@ -9,8 +9,8 @@ import { buildTraceScene, nearbyTraceChunks, vehicleTraceTriangles, CAR_TRACE_SC
 import { cinematicFinish, powderPipeline } from './cinematic.js';
 
 // Secondary rays use local coordinates in both the static scenery and the moving car's frame.
-function sceneQuery(world, vehicle, toCar, boundsMin, boundsMax, worldBias, carBias) {
-  return traceFunction(([surface, normal, dir, spread, reach]) => {
+function sceneQuery(worldTrace, vehicle, toCar, boundsMin, boundsMax, worldBias, carBias) {
+  return traceFunction(([surface, normal, dir, spread, reach, skipTrees]) => {
     const origin = surface.add(normal.mul(worldBias)).toVar();
     const inv = dir.lessThan(0).select(vec3(-1), vec3(1)).div(dir.abs().max(1e-7));
     const wall = dir.lessThan(0).select(vec3(-64), vec3(64)).sub(origin).mul(inv);
@@ -23,27 +23,28 @@ function sceneQuery(world, vehicle, toCar, boundsMin, boundsMax, worldBias, carB
     const entry = lo.x.max(lo.y, lo.z, 0), exit = hi.x.min(hi.y, hi.z, reach);
     const body = vec4(0).toVar();
     If(entry.lessThan(exit), () => {
-      body.assign(vehicle.trace(p.mul(CAR_TRACE_SCALE), d, spread, reach.mul(CAR_TRACE_SCALE)));
+      body.assign(vehicle.trace(p.mul(CAR_TRACE_SCALE), d, spread, reach.mul(CAR_TRACE_SCALE), false));
     });
-    const hit = world.trace(origin, dir, spread, body.a.greaterThan(0.001).select(entry.min(end), end)).toVar();
+    const hit = worldTrace(origin, dir, spread, body.a.greaterThan(0.001).select(entry.min(end), end), skipTrees).toVar();
     If(body.a.greaterThan(0.001), () => {
       hit.addAssign(body.mul(hit.a.oneMinus()));
       If(hit.a.lessThan(0.985).and(exit.lessThan(end)), () => {
-        const behind = world.trace(origin.add(dir.mul(exit)), dir, spread, end.sub(exit));
+        const behind = worldTrace(origin.add(dir.mul(exit)), dir, spread, end.sub(exit), skipTrees);
         hit.addAssign(behind.mul(hit.a.oneMinus()));
       });
     });
     return hit;
-  }, { surface: 'vec3', normal: 'vec3', dir: 'vec3', spread: 'float', reach: 'float', return: 'vec4' });
+  }, { surface: 'vec3', normal: 'vec3', dir: 'vec3', spread: 'float', reach: 'float', skipTrees: 'bool', return: 'vec4' });
 }
 
 export function makeTraceLighting(renderer, scene, camera, landscape, requestFrame) {
-  const mesh = makeSoftwareTrace(), voxels = makeVoxelTrace();
+  const mesh = makeSoftwareTrace(), voxels = makeVoxelTrace(true);
   const carMesh = makeSoftwareTrace(), carVoxels = makeVoxelTrace();
   const toCar = uniform(new Matrix4());
   const min = uniform(new Vector3()), max = uniform(new Vector3());
-  const meshQuery = sceneQuery(mesh, carMesh, toCar, min, max, 0.10, 0.04);
-  const coneQuery = sceneQuery(voxels, carVoxels, toCar, min, max, 1.25, 0.07);
+  const meshQuery = sceneQuery(mesh.trace, carMesh, toCar, min, max, 0.10, 0.04);
+  const coneQuery = sceneQuery(voxels.trace, carVoxels, toCar, min, max, 1.25, 0.07);
+  const coneSun = sceneQuery(voxels.sunTrace, carVoxels, toCar, min, max, 1.25, 0.07);
   const projection = uniform(camera.projectionMatrixInverse), viewToWorld = uniform(camera.matrixWorld);
   const center = landscape.traceCenter;
   const beauty = pass(scene, camera, { samples: 0 });
@@ -68,10 +69,16 @@ export function makeTraceLighting(renderer, scene, camera, landscape, requestFra
   const method = uniform(0, 'int'); // 0 software, 1 voxel, 2 combined
   const query = traceFunction(([p, normal, direction, aperture, distance, useCones]) => {
     const hit = vec4(0).toVar();
-    If(useCones, () => hit.assign(coneQuery(p, normal, direction, aperture, distance)))
-      .Else(() => hit.assign(meshQuery(p, normal, direction, aperture, distance)));
+    If(useCones, () => hit.assign(coneQuery(p, normal, direction, aperture, distance, false)))
+      .Else(() => hit.assign(meshQuery(p, normal, direction, aperture, distance, false)));
     return hit;
   }, { p: 'vec3', normal: 'vec3', direction: 'vec3', aperture: 'float', distance: 'float', useCones: 'bool', return: 'vec4' });
+  const sunOcclusion = traceFunction(([p, n, skipTrees]) => {
+    const blocked = float(0).toVar();
+    If(method.equal(1), () => blocked.assign(coneSun(p, n, sun, 0.035, 64, skipTrees).a))
+      .Else(() => blocked.assign(meshQuery(p, n, sun, 0.035, 64, skipTrees).a));
+    return blocked;
+  }, { p: 'vec3', n: 'vec3', skipTrees: 'bool', return: 'float' });
   beauty.contextNode = context({ traceReflection: (fallback, position, normal, direction) => Fn(() => {
     const local = position.sub(center).toVar();
     const edge = smoothstep(44, 62, local.x.abs().max(local.y.abs(), local.z.abs())).oneMinus().mul(landscape.traceEnabled);
@@ -104,7 +111,13 @@ export function makeTraceLighting(renderer, scene, camera, landscape, requestFra
       delta.addAssign(bounce.mul(albedo, 0.30));
       const ndl = facing.dot(sun).max(0);
       If(ndl.greaterThan(0.01), () => {
-        const blocked = query(pos, facing, sun, 0.035, 64, method.equal(1)).a;
+        const cover = landscape.treeShadowCoverage(pos.add(center)).toVar();
+        const blocked = sunOcclusion(pos, facing, cover.greaterThan(0)).toVar();
+        // In the narrow border, fade back to proxy occlusion beyond the shadow map.
+        If(cover.greaterThan(0).and(cover.lessThan(1)), () => {
+          const full = sunOcclusion(pos, facing, false);
+          blocked.assign(full.mul(cover.oneMinus()).add(blocked.mul(cover)));
+        });
         const direct = albedo.mul(sunRGB, ndl);
         const solarFraction = luminance(direct).div(luminance(base.rgb).max(0.001)).min(0.80);
         delta.subAssign(base.rgb.mul(solarFraction, blocked));
@@ -158,7 +171,7 @@ export function makeTraceLighting(renderer, scene, camera, landscape, requestFra
   try {
     worker = new Worker(new URL('./trace-worker.js', import.meta.url), { type: 'module' });
     worker.onmessage = ({ data }) => {
-      mesh.upload(data.mesh); voxels.upload(data.voxels);
+      mesh.upload(data.mesh); voxels.upload(data.voxels, data.solids);
       center.value.copy(pending.origin);
       ready = true;
       pending = null;
@@ -179,12 +192,12 @@ export function makeTraceLighting(renderer, scene, camera, landscape, requestFra
       const nearby = nearbyTraceChunks(landscape, snapped);
       const changed = next !== key || entries.length !== nearby.length || nearby.some((v, i) => v !== entries[i]);
       if (changed) {
-        const triangles = buildTraceScene(landscape, snapped, nearby);
+        const data = buildTraceScene(landscape, snapped, nearby);
         if (worker) {
           pending = { origin: snapped.clone() };
-          worker.postMessage(triangles, [triangles.buffer]);
+          worker.postMessage(data, [data.triangles.buffer]);
         } else {
-          mesh.update(triangles); voxels.update(triangles);
+          mesh.update(data.triangles, data.treeStart); voxels.update(data.triangles, data.treeStart);
           center.value.copy(snapped); ready = true;
         }
       }

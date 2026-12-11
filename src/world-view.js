@@ -1,4 +1,4 @@
-import { attribute, bumpMap, cameraPosition, color, diffuseColor, dot, instanceColor, luminance, materialColor, normalWorldGeometry, mix as mixColor, normalViewGeometry, positionWorld, shadow, smoothstep, texture, uniform, uv, varying, vec2, vec3, vec4 } from 'three/tsl';
+import { Fn, attribute, bumpMap, cameraPosition, color, diffuseColor, dot, instanceColor, luminance, materialColor, normalWorldGeometry, mix as mixColor, normalViewGeometry, positionWorld, shadow, smoothstep, texture, uniform, uv, varying, vec2, vec3, vec4 } from 'three/tsl';
 import { mountainLight } from './mountain-light.js';
 import { canopyShade } from './canopy-shade.js';
 import { plantAspenWoods, WOODS_TREES, WOODS_CORE, WOODS_EDGE, WOODS_INNER_WIDTH, WOODS_OUTER_WIDTH, woodsFloor } from './aspen-woods.js';
@@ -22,6 +22,7 @@ import { atmosphere, makePuddles, makeSky, makeReliefTexture, makeTerrainMateria
 import { applyMeadowWind, deciduousTree, aspenMaterial, coniferMaterial, grassMaterial, bladeMaterial, flowerMaterial, understory, understoryMaterial } from './forest.js';
 import { bandBounds, buildTerrain, buildWater, terrainBand, TERRAIN_STEP as STEP, tileSurface } from './terrain.js';
 
+const TREE_SHADOW_LAYER = 2;
 const paintMaterial = new THREE.MeshStandardMaterial({ vertexColors: true, roughness: 0.91 });
 const railMaterial = new THREE.MeshStandardMaterial({ color: 0x939e9c, metalness: 0.67, roughness: 0.58 });
 const mineral = new THREE.Color();
@@ -607,6 +608,7 @@ export class WorldView {
     this.water = makeWater(sunlight, assets.gravel, this.skyProbe.sample, this.sunDirection, this.airTint);
     // The half-resolution lake keeps the meadow clumps. Individual blades only resolve in the main view.
     camera.layers.enable(MEADOW_DETAIL_LAYER);
+    camera.layers.enable(TREE_SHADOW_LAYER);
     this.water.reflector.getVirtualCamera(camera).layers.disable(MEADOW_DETAIL_LAYER);
     this.puddles = makePuddles(this.weather.clock);
     this.puddles.mirror.reflector.getVirtualCamera(camera).layers.disable(MEADOW_DETAIL_LAYER);
@@ -616,13 +618,41 @@ export class WorldView {
     this.lowSun.castShadow = true;
     this.lowSun.shadow.shadowNode = sunlight;
     this.lowSun.visible = false;
-    this.sun.shadow.shadowNode = mixColor(shadow(this.sun), vec3(1), traceRegion).mul(sunlight);
     this.sun.shadow.mapSize.set(2048, 2048);
     Object.assign(this.sun.shadow.camera, { left: -56, right: 56, top: 56, bottom: -56, near: 10, far: 285 });
     this.sun.shadow.camera.updateProjectionMatrix();
     this.sun.shadow.normalBias = 0.068;
     this.sun.shadow.bias = -0.00022;
     this.sun.shadow.radius = 2.12;
+    const leafDepth = this.sun.shadow.clone();
+    leafDepth.camera.layers.set(TREE_SHADOW_LAYER);
+    const solidDepth = this.sun.shadow.clone();
+    // Both cameras share the sun projection. Disjoint layers draw each caster once.
+    solidDepth.camera.layers.enable(MEADOW_DETAIL_LAYER);
+    leafDepth.matrix = solidDepth.matrix = this.sun.shadow.matrix;
+    const solidVisibility = shadow(this.sun, solidDepth);
+    const treeVisibility = shadow(this.sun, leafDepth);
+    const ordinaryVisibility = shadow(this.sun);
+    this.shadowRight = uniform(new THREE.Vector3());
+    this.shadowUp = uniform(new THREE.Vector3());
+    this.detailedTreeShadows = uniform(1);
+    this.shadowCenter = uniform(this.sun.target.position);
+    this.treeShadowCoverage = position => {
+      const relative = position.sub(this.shadowCenter);
+      const border = dot(relative, this.shadowRight).abs().max(dot(relative, this.shadowUp).abs());
+      const depth = dot(relative, this.sunDirection).negate().add(125);
+      return smoothstep(49, 55, border).oneMinus().mul(this.detailedTreeShadows,
+        smoothstep(10, 16, depth), smoothstep(279, 285, depth).oneMinus());
+    };
+    this.sun.shadow.shadowNode = Fn((_, builder) => {
+      if (!builder.context.traceReflection) return ordinaryVisibility.mul(sunlight);
+      const detailed = mixColor(vec3(1), treeVisibility, this.treeShadowCoverage(positionWorld));
+      // The terrain already uses 16 fragment textures. Cloud shadows vary across
+      // hundreds of metres, so interpolate just this term on its terrain mesh.
+      const sky = builder.material === this.terrainMaterial
+        ? this.mountainLight.visibility.mul(varying(this.clouds.shadow)) : sunlight;
+      return mixColor(solidVisibility.min(treeVisibility), detailed, traceRegion).mul(sky);
+    })();
     scene.fogNode = this.weather.mist(scene.fogNode, this.airTint, this.clouds.volume);
     this.sky.material.colorNode = this.weather.mist(this.sky.material.colorNode, this.airTint, this.clouds.volume);
     scene.add(this.sky, this.water.anchor, this.skyLight, this.lowSun, this.sun, this.sun.target);
@@ -658,6 +688,7 @@ export class WorldView {
     }
 
     const { trees, broadleaves, rocks, nearStones, scanned, shrubs } = scatter(world, tile, id, band, start, band === 0 ? this.rockModels : [], this.conifer, this.rockMaterial);
+    for (const batch of [trees, ...broadleaves]) batch.layers.set(TREE_SHADOW_LAYER);
     trees.castShadow = rocks.castShadow = true;
     trees.receiveShadow = rocks.receiveShadow = shrubs.receiveShadow = true;
     chunk.add(trees, ...broadleaves, rocks, nearStones, ...scanned, shrubs);
@@ -804,12 +835,13 @@ export class WorldView {
       trees.count = treeCount;
       selectTreeLOD(trees, this.camera, this.horizon.focal, this.treeImpostors.fir,
         near && !low ? this.conifer : this.distantConifer, trees.visible && !near);
-      trees.castShadow = near;
+      const castsNearby = rowDistance <= 1 && Math.abs(band - currentBand) <= 1;
+      trees.castShadow = castsNearby && trees.geometry !== this.treeImpostors.fir.geometry;
       for (const batch of broadleaves) {
         batch.visible = batch.count > 0 && rowDistance <= (low ? 3 : 6);
         selectTreeLOD(batch, this.camera, this.horizon.focal, this.treeImpostors[batch.name],
           near && !low ? crowns[batch.name] : distantCrowns[batch.name], batch.visible && !near);
-        batch.castShadow = near;
+        batch.castShadow = castsNearby && batch.geometry !== this.treeImpostors[batch.name].geometry;
       }
       const useScans = near && !low && scanned.length > 0;
       rocks.visible = !useScans;
@@ -876,6 +908,7 @@ export class WorldView {
     this.low = low;
     this.sun.visible = !low;
     this.lowSun.visible = low;
+    this.detailedTreeShadows.value = Number(!low);
     this.horizon.material = low ? this.lowTerrainMaterial : this.terrainMaterial;
     for (const { mesh } of this.horizon.pages.values()) mesh.material = this.horizon.material;
     for (const { groundMesh } of this.chunks.values()) {
@@ -902,7 +935,16 @@ export class WorldView {
     this.clouds.clock.value = time;
     const s = car.s + Math.cos(car.heading) * 31;
     const x = car.x + Math.sin(car.heading) * 31;
-    this.sun.target.position.set(Math.round(x), Math.round(this.surfaceHeight(s, x)), -Math.round(s));
+    const target = this.sun.target.position.set(x, this.surfaceHeight(s, x), -s);
+    // Anchor the shadow texels in the light's plane as the car moves through the woods.
+    const direction = this.sunDirection.value;
+    const right = this.shadowRight.value.set(direction.z, 0, -direction.x).normalize();
+    const up = this.shadowUp.value.crossVectors(direction, right);
+    const texel = (this.sun.shadow.camera.right - this.sun.shadow.camera.left) / this.sun.shadow.mapSize.x;
+    for (const axis of [right, up]) {
+      const projected = target.dot(axis);
+      target.addScaledVector(axis, Math.round(projected / texel) * texel - projected);
+    }
     this.sun.position.copy(this.sun.target.position).addScaledVector(this.sunDirection.value, 125);
     this.lowSun.position.copy(this.sun.position);
   }

@@ -61,7 +61,7 @@ export function buildTraceScene(landscape, origin, chunks) {
       }
     }
   }
-  for (const { tile, trees, broadleaves, rocks, rails, outcrops } of chunks) {
+  for (const { tile, rocks, rails, outcrops } of chunks) {
     const { index, position, normal, groundOffsets } = tile;
     for (let i = 0; i < index.length; i += 3) {
       const k = index[i];
@@ -72,16 +72,19 @@ export function buildTraceScene(landscape, origin, chunks) {
       const ground = season === 'winter' ? colors.snow : normal[k*3+1] < 0.76 ? colors.rock : colors.grass;
       emit(lateral < ROAD_EDGE ? colors.road : lateral < ROAD_EDGE + 1.6 ? colors.gravel : ground);
     }
+    instances(rocks, stone, colors.rock);
+    for (const patch of outcrops.values()) if (patch) instances(patch.mesh, patch.mesh.geometry, colors.rock);
+    for (const mesh of rails) instances(mesh, mesh.geometry, colors.rail);
+  }
+  const treeStart = data.length / 12;
+  for (const { trees, broadleaves } of chunks) {
     instances(trees, fir, season === 'winter' ? colors.snow : colors.fir);
     for (const mesh of broadleaves) {
       instances(mesh, trunk, colors.bark);
       if (season !== 'winter') instances(mesh, crown, season === 'autumn' ? colors.autumn : colors.leaf);
     }
-    instances(rocks, stone, colors.rock);
-    for (const patch of outcrops.values()) if (patch) instances(patch.mesh, patch.mesh.geometry, colors.rock);
-    for (const mesh of rails) instances(mesh, mesh.geometry, colors.rail);
   }
-  return new Float32Array(data);
+  return { triangles: new Float32Array(data), treeStart };
 }
 
 // A separate, vehicle-local scene keeps the moving chassis out of static-world rebuilds.

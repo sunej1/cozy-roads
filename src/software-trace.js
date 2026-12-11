@@ -7,7 +7,7 @@ const LEAF_SIZE = 4;
 
 // Nodes store two box corners, a forward escape address and a triangle count.
 // A leaf packs three texels per triangle: origin, edges, and RGB in their spare W lanes.
-export function packTraceBVH(triangles) {
+export function packTraceBVH(triangles, treeStart = Infinity) {
   const count = triangles.length / 12;
   if (!Number.isInteger(count)) throw new RangeError('Expected 12 floats per tracing triangle');
   if (!count) return new Float32Array();
@@ -49,7 +49,8 @@ export function packTraceBVH(triangles) {
           packed[next + 4 + axis] = triangles[p + 3 + axis] - triangles[p + axis];
           packed[next + 8 + axis] = triangles[p + 6 + axis] - triangles[p + axis];
         }
-        packed[next + 3] = triangles[p + 9];
+        // A signed red channel tags mapped tree casters without another texture lookup.
+        packed[next + 3] = order[i] >= treeStart ? -1 - triangles[p + 9] : triangles[p + 9];
         packed[next + 7] = triangles[p + 10];
         packed[next + 11] = triangles[p + 11];
         next += 12;
@@ -90,7 +91,7 @@ export function makeSoftwareTrace() {
   const end = uniform(0, 'int');
   const load = address => atlas.load(ivec2(address.bitAnd(WIDTH - 1), address.shiftRight(9)));
 
-  const trace = traceFunction(([origin, direction, aperture, maxDistance]) => {
+  const trace = traceFunction(([origin, direction, aperture, maxDistance, skipTrees]) => {
     const address = int(0).toVar();
     const closest = float(maxDistance).toVar();
     const hit = vec4(0).toVar();
@@ -113,14 +114,14 @@ export function makeSoftwareTrace() {
             const a = load(p).toVar(), e1 = load(p.add(1)).toVar(), e2 = load(p.add(2)).toVar();
             const h = direction.cross(e2.xyz).toVar();
             const det = e1.xyz.dot(h).toVar();
-            If(det.abs().greaterThan(1e-8), () => {
+            If(det.abs().greaterThan(1e-8).and(skipTrees.not().or(a.w.greaterThanEqual(0))), () => {
               const t = origin.sub(a.xyz).toVar(), q = t.cross(e1.xyz).toVar();
               const u = t.dot(h).div(det), v = direction.dot(q).div(det);
               const distance = e2.xyz.dot(q).div(det).toVar();
               If(u.greaterThanEqual(0).and(v.greaterThanEqual(0)).and(u.add(v).lessThanEqual(1))
                 .and(distance.greaterThan(0.0001)).and(distance.lessThan(closest)), () => {
                 closest.assign(distance);
-                hit.assign(vec4(a.w, e1.w, e2.w, 1));
+                hit.assign(vec4(a.w.lessThan(0).select(a.w.negate().sub(1), a.w), e1.w, e2.w, 1));
               });
             });
           });
@@ -128,7 +129,7 @@ export function makeSoftwareTrace() {
       });
     });
     return hit;
-  }, { return: 'vec4', origin: 'vec3', direction: 'vec3', aperture: 'float', maxDistance: 'float' });
+  }, { return: 'vec4', origin: 'vec3', direction: 'vec3', aperture: 'float', maxDistance: 'float', skipTrees: 'bool' });
 
   function upload(packed) {
     const rows = Math.ceil(packed.length / (4 * WIDTH));
@@ -142,7 +143,7 @@ export function makeSoftwareTrace() {
   }
   return {
     trace, upload,
-    update: triangles => upload(packTraceBVH(triangles)),
+    update: (triangles, treeStart) => upload(packTraceBVH(triangles, treeStart)),
     dispose() { atlas.value.dispose(); },
   };
 }
