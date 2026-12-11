@@ -4,7 +4,7 @@ import { RELIEF_SIZE } from './highlands.js';
 import { randomFor, ROAD_EDGE } from './route.js';
 import { SkyMesh } from 'three/addons/objects/SkyMesh.js';
 import {
-  attribute, cameraPosition, color, cubeTexture, dot, float, fog, luminance, mix, normalViewGeometry, normalWorldGeometry, positionView, positionWorld, reflector,
+  attribute, cameraPosition, color, cubeTexture, dot, float, Fn, fog, luminance, mix, normalViewGeometry, normalWorldGeometry, positionView, positionWorld, reflector,
   screenUV, smoothstep, texture, uniform, vec2, vec3, vec4,
 } from 'three/tsl';
 
@@ -86,6 +86,10 @@ export function skyEnvironment(sky) {
     },
   };
 }
+
+// Sample reflections before water transmission and transparent puddle blending.
+const surfaceReflection = Fn(([fallback, normal, direction], builder) =>
+  builder.context.traceReflection?.(fallback, positionWorld, normal, direction) ?? fallback, 'vec3');
 
 export function makeWater(sunVisibility, gravelMap, skyRadiance, sunlight, airTint) {
   const clock = uniform(0);
@@ -217,7 +221,8 @@ export function makeWater(sunVisibility, gravelMap, skyRadiance, sunlight, airTi
   const lowMaterial = new THREE.MeshBasicNodeMaterial();
   for (const [surface, reflection] of [[material, scenery], [lowMaterial, cheapReflection]]) {
     surface.userData.waterReflection = 0.08;
-    surface.colorNode = mix(mix(body.mul(airTint), reflection, reflectionWeight), color('#cfdbcf').mul(airTint), currentFoam)
+    surface.traceNormal = waterNormal;
+    surface.colorNode = mix(mix(body.mul(airTint), surfaceReflection(reflection, waterNormal, direction), reflectionWeight), color('#cfdbcf').mul(airTint), currentFoam)
       .add(color('#ffdfb4').mul(glint, airTint));
   }
 
@@ -276,7 +281,10 @@ export function makePuddles(clock) {
   // The water absorbs 12% of the light that would otherwise reach the ground.
   const opacity = mix(0.12, 1, reflectance);
   const material = new THREE.MeshBasicNodeMaterial({ transparent: true, depthWrite: false, alphaTest: 0.01 });
-  material.colorNode = reflected.rgb.mul(reflectance.div(opacity));
+  const poolNormal = normalWorldGeometry.add(vec3(ripple.x, 0, ripple.y).mul(0.025)).normalize();
+  material.traceNormal = poolNormal;
+  const direction = positionWorld.sub(cameraPosition).normalize().reflect(poolNormal);
+  material.colorNode = surfaceReflection(reflected.rgb, poolNormal, direction).mul(reflectance.div(opacity));
   material.opacityNode = pools.mul(opacity);
   material.visible = false;
   return { material, mirror };

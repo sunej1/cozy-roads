@@ -8,6 +8,7 @@ import { driverEye } from './forest.js';
 import { woodsDensity } from './aspen-woods.js';
 import { WorldView } from './world-view.js';
 import { createWorld, parseSeed } from './world.js';
+import { makeTraceLighting } from './trace-lighting.js';
 import { makeCinematic, makeStandardPowder } from './cinematic.js';
 import { LANE_CENTER, BENCHMARK_SECONDS, clamp, drive, groundPose, joinRoad, mix, newCarState, spawnStation, surfaceAt, TOUR_SPEED } from './route.js';
 import { VEHICLES, vehicleId } from './vehicles.js';
@@ -18,7 +19,7 @@ const canvas = element('view');
 let world;
 const ui = Object.fromEntries([
   'intro', 'intro-title', 'intro-description', 'start', 'auto', 'restart', 'new-world', 'pause', 'vehicle', 'vehicle-description',
-  'performance-toggle', 'performance', 'quality', 'look', 'season', 'time', 'haze', 'fog', 'rain', 'resolution', 'fps', 'median', 'p95',
+  'performance-toggle', 'performance', 'quality', 'lighting', 'look', 'season', 'time', 'haze', 'fog', 'rain', 'resolution', 'fps', 'median', 'p95',
   'freecam', 'flight-touch', 'flight-hint', 'graph', 'benchmark-status', 'benchmark', 'export', 'distance', 'biome', 'surface', 'seed', 'reverse', 'parking', 'speed', 'touch',
 ].map(id => [id, element(id)]));
 const graph = ui.graph.getContext('2d');
@@ -70,7 +71,7 @@ let needsRender = true;
 let renderer;
 let rendererName;
 let cinematic = null;
-let standardPowder;
+let standardPowder, traceLighting;
 let useCinematic = false;
 let scene;
 let landscape;
@@ -121,6 +122,7 @@ function setMode(next) {
   document.body.classList.toggle('flying', !!freecam);
   ui['benchmark'].disabled = mode === 'benchmark';
   ui.quality.disabled = mode === 'benchmark';
+  ui.lighting.disabled = mode === 'benchmark' || ui.lighting.options[1].disabled;
   ui.start.disabled = false;
   ui.auto.disabled = false;
   ui.auto.hidden = !!freecam;
@@ -354,7 +356,7 @@ function applyClimate(persist) {
 
 function applyQuality() {
   low = ui.quality.value === 'low';
-  useCinematic = ui.quality.value === 'cinematic';
+  useCinematic = ui.quality.value === 'cinematic' && ui.lighting.value === 'current';
   if (useCinematic) {
     cinematic ??= makeCinematic(renderer, scene, camera, landscape);
     resolutionBudget.reset();
@@ -364,6 +366,32 @@ function applyQuality() {
   resize();
   landscape.update(freecam ?? car, low, !isMoving());
   resetTime();
+}
+
+function showLightingMode() {
+  ui['performance-toggle'].querySelector('span').textContent =
+    ui.lighting.value === 'current' ? 'Performance' : ui.lighting.selectedOptions[0].textContent;
+}
+
+function switchLighting() {
+  const url = new URL(location.href);
+  if (ui.lighting.value === 'current') url.searchParams.delete('lighting');
+  else url.searchParams.set('lighting', ui.lighting.value);
+  history.replaceState(history.state, '', url);
+  if (ui.lighting.value === 'current') {
+    landscape.traceEnabled.value = 0;
+    traceLighting?.resetHistory();
+  }
+  showLightingMode();
+  // Keep the camera and simulation intact when changing only the secondary lighting.
+  useCinematic = ui.quality.value === 'cinematic' && ui.lighting.value === 'current';
+  if (useCinematic) {
+    cinematic ??= makeCinematic(renderer, scene, camera, landscape);
+    cinematic.resetHistory();
+    applyRenderScale();
+  } else showResolution();
+  recent.clear();
+  needsRender = true;
 }
 
 function resize() {
@@ -490,6 +518,7 @@ function finishBenchmark(cancelMessage) {
       worldSeed: world.seed,
       vehicle: selectedVehicle,
       quality: run.quality,
+      lighting: ui.lighting.value,
       timeOfDay: ui.time.value,
       season: ui.season.value,
       fog: ui.fog.value,
@@ -505,7 +534,7 @@ function finishBenchmark(cancelMessage) {
       frameTimesMs: run.frames.map(ms => Number(ms.toFixed(3))),
     };
     const stats = result.summary;
-    const preset = ui.quality.selectedOptions[0].textContent;
+    const preset = ui.quality.selectedOptions[0].textContent + ' · ' + ui.lighting.selectedOptions[0].textContent;
     ui['benchmark-status'].textContent = preset + ' · p95 '
       + stats.p95Ms.toFixed(1) + ' ms · p99 ' + stats.p99Ms.toFixed(1) + ' ms · '
       + stats.framesOver33Ms + ' frames over 33.3 ms';
@@ -533,7 +562,7 @@ function exportResult() {
   const url = URL.createObjectURL(new Blob([JSON.stringify(result, null, 2)], { type: 'application/json' }));
   const link = document.createElement('a');
   link.href = url;
-  link.download = 'cozy-roads-' + result.quality + '-benchmark.json';
+  link.download = 'cozy-roads-' + result.quality + '-' + result.lighting + '-benchmark.json';
   link.click();
   setTimeout(() => URL.revokeObjectURL(url), 1000);
 }
@@ -627,6 +656,9 @@ function frame(now) {
     if (useCinematic) {
       if (isMoving() && resolutionBudget.observe(delta)) applyRenderScale();
       cinematic.render();
+    } else if (ui.lighting.value !== 'current') {
+      traceLighting ??= makeTraceLighting(renderer, scene, camera, landscape, () => { needsRender = true; });
+      traceLighting.render(ui.lighting.value, model, ui.quality.value === 'cinematic');
     } else renderStandard();
     needsRender = false;
   }
@@ -656,6 +688,7 @@ function bindControls() {
   }
   ui.pause.addEventListener('click', pauseDrive);
   ui.quality.addEventListener('change', applyQuality);
+  ui.lighting.addEventListener('change', switchLighting);
   for (const control of [ui.season, ui.time, ui.haze, ui.fog, ui.rain]) control.addEventListener('change', () => applyClimate(true));
   ui.look.addEventListener('change', () => {
     applyLook();
@@ -675,6 +708,12 @@ function bindControls() {
     }
   });
   document.addEventListener('keydown', event => {
+    if (event.code === 'KeyL' && !event.repeat && !ui.lighting.disabled && !event.metaKey && !event.ctrlKey &&
+        !event.altKey && !(event.target instanceof HTMLSelectElement)) {
+      ui.lighting.selectedIndex = ui.lighting.selectedIndex % 3 + 1;
+      switchLighting();
+      return;
+    }
     if (event.code === 'Escape' && !event.repeat) {
       if (isMoving()) pauseDrive();
       else if (mode === 'paused') resume();
@@ -799,6 +838,11 @@ async function initialize() {
   ui.seed.textContent = 'World seed ' + world.seed;
   try { if (localStorage.getItem('cozy-roads-look') === 'classic') ui.look.value = 'classic'; } catch {}
   const query = new URLSearchParams(location.search);
+  const canTrace = rendererName === 'WebGPU' || !!renderer.getContext().getExtension('EXT_color_buffer_float');
+  for (const option of [...ui.lighting.options].slice(1)) option.disabled = !canTrace;
+  if (!canTrace) ui.lighting.title = 'Traced lighting requires floating-point render targets.';
+  if (canTrace && ['software', 'voxel', 'hybrid'].includes(query.get('lighting'))) ui.lighting.value = query.get('lighting');
+  showLightingMode();
   ui.haze.value = query.get('haze') === 'off' ? 'off' : 'on';
   if (Object.hasOwn(seasons, query.get('season'))) ui.season.value = query.get('season');
   if (Object.hasOwn(daylight, query.get('time'))) ui.time.value = query.get('time');

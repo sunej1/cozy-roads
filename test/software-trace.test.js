@@ -1,0 +1,50 @@
+import assert from 'node:assert/strict';
+import test from 'node:test';
+import { packTraceBVH } from '../src/software-trace.js';
+
+test('threaded mesh BVH stores every triangle once with enclosing bounds and valid escape addresses', () => {
+  // Interleave distant faces and coincident centroids to exercise both splits.
+  const source = new Float32Array(47 * 12);
+  for (let i = 0; i < 47; i++) {
+    const x = i % 3 === 0 ? i : -2;
+    source.set([x, 1, -7, x + 3, 1, -7, x, 2, -6, i, 0.25, 2.5], i * 12);
+  }
+  const tree = packTraceBVH(source);
+  const seen = new Set();
+  function visit(node, parent) {
+    const escape = tree[4 * node + 3], count = tree[4 * node + 7];
+    assert.ok(escape > node && escape <= tree.length / 4);
+    for (let axis = 0; axis < 3; axis++) {
+      const lo = tree[node * 4 + axis], hi = tree[node * 4 + 4 + axis];
+      assert.ok(lo <= hi);
+      if (parent !== null) {
+        assert.ok(lo >= tree[parent * 4 + axis]);
+        assert.ok(hi <= tree[parent * 4 + 4 + axis]);
+      }
+    }
+    if (count === 0) {
+      const right = visit(node + 2, node);
+      assert.equal(visit(right, node), escape);
+    } else {
+      assert.equal(escape, node + 2 + count * 3);
+      for (let i = 0; i < count; i++) {
+        const p = (node + 2 + 3 * i) * 4, id = tree[p + 3];
+        assert.ok(!seen.has(id));
+        seen.add(id);
+        for (let axis = 0; axis < 3; axis++) {
+          for (let corner = 0; corner < 3; corner++) {
+            const v = tree[p + axis] + (corner ? tree[p + 4 * corner + axis] : 0);
+            assert.equal(v, source[id * 12 + corner * 3 + axis]);
+            assert.ok(v >= tree[node * 4 + axis] && v <= tree[node * 4 + 4 + axis]);
+          }
+        }
+        assert.equal(tree[p + 7], 0.25);
+        assert.equal(tree[p + 11], 2.5);
+      }
+    }
+    return escape;
+  }
+  assert.equal(visit(0, null), tree.length / 4);
+  assert.equal(seen.size, 47);
+  assert.equal(packTraceBVH(new Float32Array()).length, 0);
+});

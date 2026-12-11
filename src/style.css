@@ -122,6 +122,7 @@ kbd {
 }
 .performance-heading { display: flex; align-items: center; justify-content: space-between; gap: 10px; }
 .performance h2 { margin: 0; font-size: 1rem; }
+.performance .lighting-choice { margin-top: 8px; justify-content: space-between; }
 .performance label { display: flex; gap: 7px; align-items: center; color: var(--muted); font-size: .82rem; }
 .performance select { min-height: 32px; padding: 4px 6px; font-size: .82rem; }
 .secondary { margin: 9px 0; color: var(--muted); font-size: .81rem; line-height: 1.4; }

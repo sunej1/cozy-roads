@@ -48,7 +48,7 @@ function makeVehicle(root) {
   const shadow = new THREE.Mesh(new THREE.PlaneGeometry(width, length).rotateX(-Math.PI / 2), shadowMaterial);
   root.rotation.order = 'YXZ';
   return {
-    root,
+    root, bounds,
     lampMount: new THREE.Vector3(width * 0.36, bounds.min.y + height * 0.48, bounds.min.z + 0.17),
     tires,
     grassFootprint: {

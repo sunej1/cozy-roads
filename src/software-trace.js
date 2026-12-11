@@ -1,0 +1,148 @@
+import { traceFunction } from './trace-function.js';
+import { DataTexture, FloatType, RGBAFormat } from 'three/webgpu';
+import { If, Loop, float, int, ivec2, texture, uniform, vec3, vec4 } from 'three/tsl';
+
+const WIDTH = 512;
+const LEAF_SIZE = 4;
+
+// Nodes store two box corners, a forward escape address and a triangle count.
+// A leaf packs three texels per triangle: origin, edges, and RGB in their spare W lanes.
+export function packTraceBVH(triangles) {
+  const count = triangles.length / 12;
+  if (!Number.isInteger(count)) throw new RangeError('Expected 12 floats per tracing triangle');
+  if (!count) return new Float32Array();
+  const order = new Uint32Array(count);
+  const bounds = new Float32Array(count * 6);
+  for (let i = 0; i < count; i++) {
+    order[i] = i;
+    for (let axis = 0; axis < 3; axis++) {
+      const p = i * 12 + axis;
+      const a = triangles[p], b = triangles[p + 3], c = triangles[p + 6];
+      bounds[i * 6 + axis] = Math.min(a, b, c);
+      bounds[i * 6 + 3 + axis] = Math.max(a, b, c);
+    }
+  }
+
+  const packed = new Float32Array((count * 3 + (2 * count - 1) * 2) * 4);
+  let next = 0;
+  function build(start, end) {
+    const header = next;
+    next += 8;
+    for (let axis = 0; axis < 3; axis++) {
+      let lo = Infinity, hi = -Infinity;
+      for (let i = start; i < end; i++) {
+        const p = order[i] * 6 + axis;
+        lo = Math.min(lo, bounds[p]);
+        hi = Math.max(hi, bounds[p + 3]);
+      }
+      // Keep a parallel ray lying on a box face inside the slab.
+      packed[header + axis] = lo - 0.0001;
+      packed[header + 4 + axis] = hi + 0.0001;
+    }
+
+    if (end - start <= LEAF_SIZE) {
+      packed[header + 7] = end - start;
+      for (let i = start; i < end; i++) {
+        const p = order[i] * 12;
+        for (let axis = 0; axis < 3; axis++) {
+          packed[next + axis] = triangles[p + axis];
+          packed[next + 4 + axis] = triangles[p + 3 + axis] - triangles[p + axis];
+          packed[next + 8 + axis] = triangles[p + 6 + axis] - triangles[p + axis];
+        }
+        packed[next + 3] = triangles[p + 9];
+        packed[next + 7] = triangles[p + 10];
+        packed[next + 11] = triangles[p + 11];
+        next += 12;
+      }
+    } else {
+      let axis = 0;
+      for (let j = 1; j < 3; j++) {
+        if (packed[header + 4 + j] - packed[header + j] > packed[header + 4 + axis] - packed[header + axis]) axis = j;
+      }
+      const split = packed[header + axis] + packed[header + 4 + axis];
+      let middle = start;
+      for (let i = start; i < end; i++) {
+        const id = order[i], p = id * 6 + axis;
+        if (bounds[p] + bounds[p + 3] < split) {
+          order[i] = order[middle];
+          order[middle++] = id;
+        }
+      }
+      if (Math.min(end - middle, middle - start) < (end - start) / 16) middle = (end + start) >>> 1;
+      build(start, middle);
+      build(middle, end);
+    }
+    packed[header + 3] = next / 4;
+  }
+  build(0, count);
+  return packed.subarray(0, next);
+}
+
+function makeAtlas(rows) {
+  const map = new DataTexture(new Float32Array(WIDTH * rows * 4), WIDTH, rows, RGBAFormat, FloatType);
+  map.name = 'Software ray BVH';
+  map.needsUpdate = true;
+  return map;
+}
+
+export function makeSoftwareTrace() {
+  const atlas = texture(makeAtlas(1));
+  const end = uniform(0, 'int');
+  const load = address => atlas.load(ivec2(address.bitAnd(WIDTH - 1), address.shiftRight(9)));
+
+  const trace = traceFunction(([origin, direction, aperture, maxDistance]) => {
+    const address = int(0).toVar();
+    const closest = float(maxDistance).toVar();
+    const hit = vec4(0).toVar();
+    const inverse = direction.lessThan(0).select(vec3(-1), vec3(1)).div(direction.abs().max(1e-8)).toVar();
+    Loop(address.lessThan(end), () => {
+      const low = load(address).toVar(), high = load(address.add(1)).toVar();
+      const t0 = low.xyz.sub(origin).mul(inverse).toVar(), t1 = high.xyz.sub(origin).mul(inverse).toVar();
+      const near = t0.min(t1), far = t0.max(t1);
+      const entry = near.x.max(near.y, near.z, 0);
+      const exit = far.x.min(far.y, far.z, closest);
+      // Misses jump over the whole subtree; an accepted internal node falls through to its first child.
+      const first = address.add(2).toVar();
+      address.assign(int(low.w));
+      If(entry.lessThanEqual(exit), () => {
+        If(high.w.equal(0), () => {
+          address.assign(first);
+        }).Else(() => {
+          Loop({ start: int(0), end: int(high.w), type: 'int' }, ({ i }) => {
+            const p = first.add(i.mul(3)).toVar();
+            const a = load(p).toVar(), e1 = load(p.add(1)).toVar(), e2 = load(p.add(2)).toVar();
+            const h = direction.cross(e2.xyz).toVar();
+            const det = e1.xyz.dot(h).toVar();
+            If(det.abs().greaterThan(1e-8), () => {
+              const t = origin.sub(a.xyz).toVar(), q = t.cross(e1.xyz).toVar();
+              const u = t.dot(h).div(det), v = direction.dot(q).div(det);
+              const distance = e2.xyz.dot(q).div(det).toVar();
+              If(u.greaterThanEqual(0).and(v.greaterThanEqual(0)).and(u.add(v).lessThanEqual(1))
+                .and(distance.greaterThan(0.0001)).and(distance.lessThan(closest)), () => {
+                closest.assign(distance);
+                hit.assign(vec4(a.w, e1.w, e2.w, 1));
+              });
+            });
+          });
+        });
+      });
+    });
+    return hit;
+  }, { return: 'vec4', origin: 'vec3', direction: 'vec3', aperture: 'float', maxDistance: 'float' });
+
+  function upload(packed) {
+    const rows = Math.ceil(packed.length / (4 * WIDTH));
+    if (rows > atlas.value.image.height) {
+      atlas.value.dispose();
+      atlas.value = makeAtlas(2 ** Math.ceil(Math.log2(rows)));
+    }
+    atlas.value.image.data.set(packed);
+    atlas.value.needsUpdate = true;
+    end.value = packed.length / 4;
+  }
+  return {
+    trace, upload,
+    update: triangles => upload(packTraceBVH(triangles)),
+    dispose() { atlas.value.dispose(); },
+  };
+}

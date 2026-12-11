@@ -600,6 +600,10 @@ export class WorldView {
     for (const material of [grassMaterial, grassImpostor.material, bladeMaterial, flowerMaterial, aspenMaterial, ...broadleafSpecies.map(species => this.treeImpostors[species].material)]) {
       material.emissiveNode = diffuseColor.rgb.mul(backlight.mul(sunlight, 0.53).add(0.19).mul(this.airTint));
     }
+    this.traceCenter = uniform(new THREE.Vector3());
+    this.traceEnabled = uniform(0);
+    const offset = positionWorld.sub(this.traceCenter).abs();
+    const traceRegion = smoothstep(44, 62, offset.x.max(offset.y, offset.z)).oneMinus().mul(this.traceEnabled);
     this.water = makeWater(sunlight, assets.gravel, this.skyProbe.sample, this.sunDirection, this.airTint);
     // The half-resolution lake keeps the meadow clumps. Individual blades only resolve in the main view.
     camera.layers.enable(MEADOW_DETAIL_LAYER);
@@ -612,7 +616,7 @@ export class WorldView {
     this.lowSun.castShadow = true;
     this.lowSun.shadow.shadowNode = sunlight;
     this.lowSun.visible = false;
-    this.sun.shadow.shadowNode = shadow(this.sun).mul(sunlight);
+    this.sun.shadow.shadowNode = mixColor(shadow(this.sun), vec3(1), traceRegion).mul(sunlight);
     this.sun.shadow.mapSize.set(2048, 2048);
     Object.assign(this.sun.shadow.camera, { left: -56, right: 56, top: 56, bottom: -56, near: 10, far: 285 });
     this.sun.shadow.camera.updateProjectionMatrix();
@@ -642,13 +646,13 @@ export class WorldView {
 
     const detail = band === 0 ? wayside(world, tile, id, rock, this.rockMaterial) : [];
     for (const mesh of detail) chunk.add(mesh);
-    let pools;
+    let pools, rails = [];
     if (band === 0) {
       const road = new THREE.Mesh(roadGeometry(world, id), this.roadMaterial);
       pools = new THREE.Mesh(puddleGeometry(world, tile, id), this.puddles.material);
       const lines = new THREE.Mesh(markings(world, start, end), this.markingMaterial);
       road.receiveShadow = lines.receiveShadow = true;
-      const rails = railing(world, tile, id, start, end);
+      rails = railing(world, tile, id, start, end);
       rails.forEach(rail => { rail.castShadow = rail.receiveShadow = true; });
       chunk.add(road, pools, lines, delineators(world, start, end), ...rails);
     }
@@ -657,7 +661,7 @@ export class WorldView {
     trees.castShadow = rocks.castShadow = true;
     trees.receiveShadow = rocks.receiveShadow = shrubs.receiveShadow = true;
     chunk.add(trees, ...broadleaves, rocks, nearStones, ...scanned, shrubs);
-    this.chunks.set(id + ':' + band, { id, band, tile, chunk, groundMesh, outcrops: new Map(), pools, detail, trees, broadleaves, rocks, nearStones, scanned, shrubs, treeCount: trees.count });
+    this.chunks.set(id + ':' + band, { id, band, tile, chunk, groundMesh, outcrops: new Map(), pools, rails, detail, trees, broadleaves, rocks, nearStones, scanned, shrubs, treeCount: trees.count });
     this.scene.add(chunk);
     this.terrainRevision++;
   }

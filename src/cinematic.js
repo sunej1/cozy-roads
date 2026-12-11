@@ -9,7 +9,7 @@ import { taau } from 'three/addons/tsl/display/TAAUNode.js';
 
 // Accumulate optical depth in a separate color target. Overlapping billows add in any order,
 // and the opaque scene supplies all depth, normals and motion used for temporal reconstruction.
-function powderPipeline(renderer, camera, beauty, sceneColor, landscape) {
+export function powderPipeline(renderer, camera, beauty, sceneColor, landscape) {
   const density = pass(landscape.seasonalGround.puffs, camera, { samples: 0, depthBuffer: false });
   density.contextNode = context({ powderDepth: () => texture(beauty.getTexture('depth'), screenUV).r });
   const transmission = density.getTextureNode().r.negate().exp();
@@ -56,21 +56,25 @@ export function makeCinematic(renderer, scene, camera, landscape) {
   bounce.thickness.value = 0.58;
   bounce.giIntensity.value = 4.8;
 
-  const sunbeams = godrays(depth, camera, sun);
+  const indirect = bounce.getGINode().rgb.min(0.20).mul(0.36);
+  const contact = bounce.getAONode().r.mul(0.47).add(0.53);
+  const lit = base.rgb.mul(contact, sunContact.r).add(indirect, reflection.rgb.mul(normals.a));
+  return cinematicFinish(renderer, camera, landscape, beauty, mix(base.rgb, lit, motion.z), motion);
+}
+
+export function cinematicFinish(renderer, camera, landscape, beauty, fogged, motion) {
+  const base = beauty.getTextureNode(), depth = beauty.getTextureNode('depth');
+  const sunbeams = godrays(depth, camera, landscape.sun);
   sunbeams.resolutionScale = 0.38;
   sunbeams.raymarchSteps.value = 25;
   sunbeams.density.value = 0.48;
   sunbeams.maxDensity.value = 0.14;
   sunbeams.distanceAttenuation.value = 1.1;
-
+  const air = color('#ffdaa7').mul(sunbeams.r, 0.23, motion.z);
   const glare = bloom(base, 0.17, 0.40, 1.34).setResolutionScale(0.33);
   const highlight = glare.rgb.div(glare.rgb.mul(15).add(1));
-  const indirect = bounce.getGINode().rgb.min(0.20).mul(0.36);
-  const contact = bounce.getAONode().r.mul(0.47).add(0.53);
-  const air = color('#ffdaa7').mul(sunbeams.r).mul(0.23);
-  const lit = base.rgb.mul(contact, sunContact.r).add(indirect, air, reflection.rgb.mul(normals.a));
   // Reproject the lit scene so the half-resolution lighting samples share the surface's history.
-  const shaded = rtt(vec4(mix(base.rgb, lit, motion.z).add(highlight), base.a), null, null, { depthBuffer: false });
+  const shaded = rtt(vec4(fogged.add(air, highlight), base.a), null, null, { depthBuffer: false });
   const resolve = taau(shaded, depth, motion, camera);
   resolve.currentFrameWeight = 0.105;
   // Moving drops need current-frame color; the scene depth behind them belongs to the background.
@@ -84,6 +88,7 @@ export function makeCinematic(renderer, scene, camera, landscape) {
         powder.render();
       } else pipeline.render();
     },
+    resetHistory() { resolve.setSize(1, 1); },
     setScale(scale) {
       beauty.setResolutionScale(scale);
       shaded.setResolutionScale(scale);
