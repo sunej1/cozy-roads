@@ -18,6 +18,7 @@ export function fitLeafTriangle(a, b, c, alphaAt) {
     }
   }
   if (!coverage) return false;
+  if (coverage === steps * steps) return true;
   const scale = Math.sqrt(coverage / (steps * steps));
   const centre = a.clone().multiplyScalar(1 - (u+v)/coverage)
     .addScaledVector(b, u/coverage).addScaledVector(c, v/coverage);
@@ -30,14 +31,21 @@ const templates = new WeakMap();
 const linear = Float32Array.from({ length: 256 }, (_, i) =>
   new Color().setRGB(i/255, 0, 0, SRGBColorSpace).r);
 
-export function treeTraceGeometry(mesh, deciduous, pixels) {
+function texel({ width, height }, u, v) {
+  const x = Math.floor((u - Math.floor(u)) * width);
+  const y = height - 1 - Math.floor((v - Math.floor(v)) * height);
+  return 4 * (y * width + x);
+}
+
+export function treeTraceGeometry(mesh, deciduous, pixels, barkMaps) {
   const geometry = mesh.geometry;
   if (templates.has(geometry)) return templates.get(geometry);
-  const { position, uv } = geometry.attributes;
+  const { position, uv, normal } = geometry.attributes;
   const { index } = geometry;
   const a = new Vector3(), b = new Vector3(), c = new Vector3();
-  const branches = [], leaves = [], pigment = [];
-  const { width, height } = mesh.material.map.image;
+  const branches = [], leaves = [], pigment = [], wood = [], needleNormals = [];
+  const axis = new Vector3(), n = new Vector3();
+  const atlas = mesh.material.map.image;
   const cutoff = mesh.material.alphaTest * 255;
   for (let i = 0; i < (index?.count ?? position.count); i += 3) {
     const j = index ? index.getX(i) : i;
@@ -48,12 +56,27 @@ export function treeTraceGeometry(mesh, deciduous, pixels) {
     c.fromBufferAttribute(position, l);
     const bark = deciduous && uv.getX(j) > 0.73;
     let red = 0, green = 0, blue = 0, count = 0;
-    if (!bark && !fitLeafTriangle(a, b, c, (s, t) => {
+    if ((!bark || barkMaps) && !fitLeafTriangle(a, b, c, (s, t) => {
       const u = (1-s-t)*uv.getX(j) + s*uv.getX(k) + t*uv.getX(l);
       const v = (1-s-t)*uv.getY(j) + s*uv.getY(k) + t*uv.getY(l);
-      const x = Math.floor((u - Math.floor(u)) * width);
-      const y = height - 1 - Math.floor((v - Math.floor(v)) * height);
-      const p = 4 * (y * width + x);
+      if (bark) {
+        // Match the cylindrical UV bands used by the primary bark shader.
+        // Pale stems have fine maple relief under their light outer skin.
+        const scan = u > 1 && u < 2 ? barkMaps.oak : barkMaps.maple;
+        const p = texel(scan, (u-0.77)*5, v*0.86);
+        let r = linear[scan.data[p]], g = linear[scan.data[p+1]], b = linear[scan.data[p+2]];
+        if (u < 1) {
+          const shade = 0.83 + 0.45*(r*0.2126 + g*0.7152 + b*0.0722);
+          const t = texel(atlas, u, v);
+          r = linear[pixels[t]] * shade;
+          g = linear[pixels[t+1]] * shade;
+          b = linear[pixels[t+2]] * shade;
+        }
+        red += r; green += g; blue += b;
+        count++;
+        return 1;
+      }
+      const p = texel(atlas, u, v);
       if (pixels[p+3] < cutoff) return 0;
       // Integrate the visible texels in linear light. The fitted area
       // already carries coverage, so holes never dim the leaf a second time.
@@ -63,12 +86,19 @@ export function treeTraceGeometry(mesh, deciduous, pixels) {
       count++;
       return 1;
     })) continue;
-    if (!bark) pigment.push(red/count, green/count, blue/count);
+    if (!deciduous && normal) {
+      axis.fromBufferAttribute(normal, j).add(n.fromBufferAttribute(normal, k))
+        .add(n.fromBufferAttribute(normal, l)).normalize();
+      needleNormals.push(axis.x, axis.y, axis.z);
+    }
+    if (count) (bark ? wood : pigment).push(red/count, green/count, blue/count);
     (bark ? branches : leaves).push(a.x,a.y,a.z,b.x,b.y,b.z,c.x,c.y,c.z);
   }
   const surface = data => new BufferGeometry().setAttribute('position', new Float32BufferAttribute(data, 3));
   const result = { branches: surface(branches), leaves: surface(leaves) };
   // The proxy is unindexed. Each group of three vertices has one RGB.
+  if (wood.length) result.branches.userData.faceColors = Float32Array.from(wood);
+  if (needleNormals.length) result.leaves.userData.needleNormals = Float32Array.from(needleNormals);
   result.leaves.userData.deciduous = deciduous;
   result.leaves.userData.faceColors = Float32Array.from(pigment);
   templates.set(geometry, result);

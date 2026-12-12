@@ -1,15 +1,15 @@
 // A camera-local lighting scene. Both tracers receive the same world-aligned triangles and surface colors.
-import { Color, DoubleSide, ConeGeometry, CylinderGeometry, IcosahedronGeometry, Matrix4, SRGBColorSpace, Vector2, Vector3 } from 'three/webgpu';
+import { Color, DoubleSide, ConeGeometry, CylinderGeometry, IcosahedronGeometry, Matrix3, Matrix4, SRGBColorSpace, Vector2, Vector3 } from 'three/webgpu';
 import { treeTraceGeometry } from './trace-tree.js';
 import { TERRAIN_STEP } from './terrain.js';
-import { CHUNK_LENGTH, ROAD_EDGE } from './route.js';
+import { CHUNK_LENGTH, ROAD_EDGE, smooth } from './route.js';
 
 const fir = new ConeGeometry(2.1, 7.7, 6).translate(0, 4.4, 0);
 const crown = new IcosahedronGeometry(1).scale(2.5, 2.9, 2.5).translate(0, 5.0, 0);
 const trunk = new CylinderGeometry(0.10, 0.21, 4.9, 5).translate(0, 2.45, 0);
 const colors = Object.fromEntries(Object.entries({
   grass: '#82905b', snow: '#c9d2dc', rock: '#90877e', road: '#45464a', gravel: '#938979',
-  fir: '#39593d', leaf: '#769455', bark: '#857461', rail: '#939e9c',
+  frost: '#d6e1e8', white: '#ffffff', fir: '#39593d', leaf: '#769455', bark: '#857461', rail: '#939e9c',
 }).map(([key, hex]) => [key, new Color(hex)]));
 
 export const riverStoneAlbedo = colors.rock;
@@ -64,7 +64,7 @@ function capAlbedo(color) {
 
 export function buildTraceScene(landscape, origin, chunks) {
   const data = [], a = new Vector3(), b = new Vector3(), c = new Vector3();
-  const matrix = new Matrix4();
+  const matrix = new Matrix4(), normalMatrix = new Matrix3(), needle = new Vector3();
   const { sun, skyLight, sunDirection, season } = landscape;
   function emit(albedo) {
     for (const axis of ['x', 'y', 'z']) {
@@ -77,7 +77,8 @@ export function buildTraceScene(landscape, origin, chunks) {
     if (!mesh.count) return;
     const uv = map && geometry.getAttribute('uv');
     const color = mesh.material?.vertexColors && geometry.getAttribute('color');
-    const leafColors = season !== 'winter' && geometry.userData?.faceColors;
+    const faceColors = geometry.userData?.faceColors;
+    const frosted = season === 'winter' && geometry.userData?.needleNormals;
     const positions = geometry.getAttribute('position'), index = geometry.index;
     const length = index?.count ?? positions.count;
     for (let i = 0; i < mesh.count; i++) {
@@ -85,14 +86,15 @@ export function buildTraceScene(landscape, origin, chunks) {
       const e = matrix.elements;
       e[12] -= origin.x; e[13] -= origin.y; e[14] -= origin.z;
       if (Math.max(Math.abs(e[12]), Math.abs(e[14])) > 80 || Math.abs(e[13]) > 96) continue;
+      if (frosted) normalMatrix.getNormalMatrix(matrix);
       reflected.copy(albedo);
       if (useTint && mesh.instanceColor) {
         mesh.getColorAt(i, tint);
         // The forest shader cancels its authored fall palette in green
         // seasons, but ordinary roadside aspens keep their individual tint.
-        const fallPalette = leafColors && geometry.userData.deciduous && tint.r >= 1.65;
+        const fallPalette = faceColors && geometry.userData.deciduous && tint.r >= 1.65;
         if (!fallPalette || season === 'autumn') reflected.multiply(tint);
-        if (!leafColors) capAlbedo(reflected);
+        if (!faceColors) capAlbedo(reflected);
       }
       for (let j = 0; j < length; j += 3) {
         const u = index ? index.getX(j) : j;
@@ -102,7 +104,16 @@ export function buildTraceScene(landscape, origin, chunks) {
         b.fromBufferAttribute(positions, v).applyMatrix4(matrix);
         c.fromBufferAttribute(positions, w).applyMatrix4(matrix);
         pigment.copy(reflected);
-        if (leafColors) capAlbedo(pigment.multiply(tint.fromArray(leafColors, j)));
+        if (faceColors) {
+          tint.fromArray(faceColors, j);
+          if (frosted) {
+            // The fir shader deposits snow according to the upward component
+            // of the authored needle normal, including trunk lean and scale.
+            needle.fromArray(frosted, j).applyNormalMatrix(normalMatrix);
+            tint.lerp(colors.frost, 0.79 * smooth(0.12, 0.62, needle.y + tint.g*0.65));
+          }
+          capAlbedo(pigment.multiply(tint));
+        }
         if (color) {
           pigment.r *= (color.getX(u)+color.getX(v)+color.getX(w))/3;
           pigment.g *= (color.getY(u)+color.getY(v)+color.getY(w))/3;
@@ -165,20 +176,22 @@ export function buildTraceScene(landscape, origin, chunks) {
   for (const mesh of grasses) instances(mesh, mesh.geometry, mesh.material.color);
   const treeStart = data.length / 12;
   const foliage = [];
+  const layer = ({ image }) => ({ width: image.width, height: image.height, data: imagePixels(image) });
+  const bark = landscape.barkMaps && { oak: layer(landscape.barkMaps.oak), maple: layer(landscape.barkMaps.maple) };
   for (const { trees, broadleaves } of chunks) {
     for (const mesh of [trees, ...broadleaves]) {
       if (!mesh.count) continue;
       const deciduous = mesh !== trees;
       const detailed = !landscape.low && mesh.material?.map?.image && !mesh.geometry.isPlaneGeometry &&
         (deciduous ? mesh.geometry.userData.crownCenters : mesh.geometry === landscape.conifer);
-      const template = detailed ? treeTraceGeometry(mesh, deciduous, imagePixels(mesh.material.map.image)) : null;
+      const template = detailed ? treeTraceGeometry(mesh, deciduous, imagePixels(mesh.material.map.image), bark) : null;
       if (deciduous) {
-        instances(mesh, template?.branches ?? trunk, colors.bark);
+        instances(mesh, template?.branches ?? trunk, template && bark ? colors.white : colors.bark);
         if (season !== 'winter') foliage.push(template
           ? [mesh, template.leaves, mesh.material.color, true]
           : [mesh, crown, colors.leaf, season === 'autumn']);
       } else {
-        const base = season === 'winter' ? colors.snow : template ? mesh.material.color : colors.fir;
+        const base = template ? colors.white : season === 'winter' ? colors.snow : colors.fir;
         foliage.push([mesh, template?.leaves ?? fir, base, true]);
       }
     }

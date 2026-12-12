@@ -46,3 +46,38 @@ test('foliage integrates only visible texture samples in linear light', () => {
   assert.ok(Math.abs(cut.userData.faceColors[0] - 0.21586) < 1e-5);
   assert.equal(cut.userData.faceColors[2], 0);
 });
+
+test('branch radiance comes from the bark scan selected by the species UV band', () => {
+  const geometry = new BufferGeometry();
+  const bands = [0.81, 1.81, 2.81];
+  geometry.setAttribute('position', new Float32BufferAttribute(bands.flatMap(x =>
+    [x,0,0, x+1,0,0, x,1,0]), 3));
+  geometry.setAttribute('uv', new Float32BufferAttribute(bands.flatMap(x =>
+    [x,0.1, x,0.1, x,0.1]), 2));
+  const mesh = { geometry, material: { alphaTest: 0.4, map: { image: { width: 1, height: 1 } } } };
+  const layer = rgb => ({ width: 1, height: 1, data: new Uint8Array([...rgb, 255]) });
+  const bark = { maple: layer([255,0,0]), oak: layer([0,255,0]) };
+  const { branches, leaves } = treeTraceGeometry(mesh, true, layer([0,0,255]).data, bark);
+  assert.equal(leaves.attributes.position.count, 0);
+  const colors = branches.userData.faceColors;
+  assert.deepEqual([...colors.slice(0,2)], [0,0]);
+  assert.ok(Math.abs(colors[2] - (0.83 + 0.45*0.2126)) < 1e-5);
+  assert.deepEqual([...colors.slice(3)], [0,1,0, 1,0,0]);
+});
+
+test('fir snow uses the needle normals of surviving faces after cutout fitting', () => {
+  const geometry = new BufferGeometry();
+  geometry.setAttribute('position', new Float32BufferAttribute([
+    0,0,0, 1,0,0, 0,1,0, 0,1,0, 1,1,0, 0,2,0,
+  ], 3));
+  geometry.setAttribute('normal', new Float32BufferAttribute([
+    0,-1,0, 0,-1,0, 0,-1,0, 1,0,0, 0,1,0, -1,0,0,
+  ], 3));
+  geometry.setAttribute('uv', new Float32BufferAttribute([
+    0.1,0.2, 0.1,0.3, 0.2,0.2, 0.1,0.7, 0.1,0.8, 0.2,0.7,
+  ], 2));
+  const mesh = { geometry, material: { alphaTest: 0.23, map: { image: { width: 1, height: 2 } } } };
+  const { leaves } = treeTraceGeometry(mesh, false, new Uint8Array([0,255,0,255, 0,0,0,0]));
+  assert.deepEqual([...leaves.userData.faceColors], [0,1,0]);
+  assert.deepEqual([...leaves.userData.needleNormals], [0,1,0]);
+});

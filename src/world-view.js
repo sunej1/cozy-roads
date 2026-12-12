@@ -508,6 +508,7 @@ export class WorldView {
     const bark = uv().x.greaterThan(0.73);
     // The three UV ranges identify stem species; local cylinder UVs wrap a full bark scan.
     const barkUV = vec2(uv().x.sub(0.77).mul(5), uv().y.mul(0.86));
+    this.barkMaps = { oak: assets.oak, maple: assets.maple };
     const oakBark = texture(assets.oak, barkUV), mapleBark = texture(assets.maple, barkUV);
     const isMaple = uv().x.greaterThan(2), isAspen = uv().x.lessThan(1);
     const scanned = isMaple.select(mapleBark.rgb, oakBark.rgb);
