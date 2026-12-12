@@ -114,6 +114,24 @@ export function groundSkyShare({ sunY, rain, moving, up, roughness, albedo, gap,
   return support.mul(mix(mix(0.16, 0.275, dark), mix(0.12, 0.21, dark), moving));
 }
 
+// A shadow attenuates fine pavement texture with the light. A large
+// additive offset would leave bright grains in nearly black shadows.
+// Keep the wider range for light added to dark paint, and for stills.
+function lightingOffset(change, moving) {
+  const shadow = mix(0.035, 0.002, moving);
+  return mix(vec3(shadow), vec3(0.035), change.greaterThanEqual(vec3(0)).toVec3());
+}
+
+export function lightingStops(base, lit, moving) {
+  const offset = lightingOffset(lit.sub(base), moving);
+  return lit.add(offset).div(base.add(offset)).log2();
+}
+
+export function applyLightingStops(base, stops, moving) {
+  const offset = lightingOffset(stops, moving);
+  return base.add(offset).mul(stops.exp2()).sub(offset).clamp(0, 65504);
+}
+
 // Visit every eighth of both axes exactly once per cycle. Keep each
 // sample strictly inside its stratum, including along the viewport edge.
 export function traceOffset(frame, target) {
@@ -577,7 +595,11 @@ export function makeTraceLighting(renderer, scene, camera, landscape, requestFra
       // Weight the fraction of blocked sky per channel. Only the diffuse
       // environment term can be removed, even on glowing or directly lit paint.
       const lost = indirect.mul(occluded.div(open.max(0.00001)).min(1)).toVar();
-      delta.addAssign(bounce.mul(albedo, 0.96).div(totalWeight));
+      // Contact rays contribute to every lobe that shares this hemisphere.
+      // Normalize once so the rough reflection cannot gain energy as the
+      // four extra samples fade in beside the car.
+      const meanBounce = bounce.div(totalWeight).toVar();
+      delta.addAssign(meanBounce.mul(albedo, 0.96));
       If(response.leaf, () => {
         // Integrate the reverse hemisphere separately. An occluding twig can
         // block the skylight behind a leaf while its camera side stays open.
@@ -624,13 +646,13 @@ export function makeTraceLighting(renderer, scene, camera, landscape, requestFra
       });
       // Reuse the cosine integral for light redistributed between facets.
       // The hemisphere fill does not belong to the specular environment.
-      const irradiance = bounce.add(reflectedSky).div(totalWeight).toVar();
+      const irradiance = meanBounce.add(reflectedSky.div(totalWeight)).toVar();
       const glass = sampleMotion.z.lessThan(0).and(layered);
       const fresnel = mix(vec3(0.04), paint, glass.select(0, response.metalness));
       // The broad lobe returns incident bounce in place of blocked sky.
       // Glass has a distinct transmission path and carries no such probe.
       const broad = broadWeight(response.roughness, response.leaf.or(layered));
-      delta.addAssign(bounce.mul(fresnel, broad).div(float(rayCount)));
+      delta.addAssign(meanBounce.mul(fresnel, broad));
       const visibility = layered.select(response.opacity, 1).toVar();
       const glossLayer = visibility.toVar();
       If(glass, () => {
@@ -678,9 +700,7 @@ export function makeTraceLighting(renderer, scene, camera, landscape, requestFra
     if (fullResolution) {
       const air = traceAir(landscape, sampleView, viewToWorld, sunRGB, sunOcclusion, phase, beamQuery, skyRGB, voxels.trace, sunDepth, rear, fromCar, airSteps).toVar();
       const lit = sampleBase.rgb.add(delta).mul(air.a).add(air.rgb).clamp(0, 65504).toVar();
-      // Reconstruct a multiplicative lighting change in stops. The small
-      // toe keeps shafts and lens reflections visible on near-black paint.
-      const relative = lit.add(0.035).div(sampleBase.rgb.add(0.035)).log2();
+      const relative = lightingStops(sampleBase.rgb, lit, landscape.traceMotion);
       return reconstruct.greaterThan(0).select(vec4(relative, sampleView.z), vec4(lit, 1));
     }
     // Upsample the relative change in lighting. A bright leaf must not dye an adjacent dark pixel.
@@ -737,7 +757,8 @@ export function makeTraceLighting(renderer, scene, camera, landscape, requestFra
         sum.addAssign(valid.select(tap.rgb.mul(w), vec3(0)));
         weight.addAssign(valid.select(w, 0));
       }
-      result.assign(base.rgb.add(0.035).mul(sum.div(weight.max(0.008)).exp2()).sub(0.035).clamp(0,65504));
+      const stops = sum.div(weight.max(0.008)).toVar();
+      result.assign(applyLightingStops(base.rgb, stops, landscape.traceMotion));
     });
     return vec4(result, 1);
   })(), null, null, { depthBuffer: false, generateMipmaps: true, minFilter: LinearMipmapLinearFilter });

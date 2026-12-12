@@ -30,7 +30,7 @@ import { makeTracePass } from '../src/trace-pass.js';
 import { connectSun, filteredWave, mirrorProjection, waveNormal } from '../src/trace-water.js';
 import { cameraResponse, makeExposure } from '../src/exposure.js';
 import { makeSoftwareTrace, packTraceBVH } from '../src/software-trace.js';
-import { groundSkyShare, pavementNormal, sceneQuery } from '../src/trace-lighting.js';
+import { applyLightingStops, groundSkyShare, lightingStops, pavementNormal, sceneQuery } from '../src/trace-lighting.js';
 import { CAR_TRACE_SCALE } from '../src/trace-scene.js';
 import { Weather } from '../src/weather.js';
 import { frontEmission, headlightBounce } from '../src/trace-lamps.js';
@@ -67,6 +67,19 @@ async function checkFrameEdges(renderer) {
     if (toward !== 255 || above !== 255 || behind < 50 || behind > 60) {
       throw new Error('Pavement hemisphere ' + [toward,behind,above]);
     }
+    // An almost fully occluded texel should darken a neighbouring
+    // grain as well. Added light and an unchanged channel must round trip.
+    const sampled = vec3(0.01, 0, 0.25), lit = vec3(0, 0.5, 0.25);
+    const neighbor = vec3(0.04, 0, 0.25);
+    const restore = moving => applyLightingStops(neighbor, lightingStops(sampled, lit, moving), moving);
+    material.fragmentNode = vec4(restore(float(1)), restore(float(0)).x.mul(10));
+    material.needsUpdate = true;
+    new QuadMesh(material).render(renderer);
+    const [grain, added, same, paused] = await renderer.readRenderTargetPixelsAsync(target,0,0,4,4);
+    if (Math.abs(grain - 1) > 1 || Math.abs(added - 128) > 1 || Math.abs(same - 64) > 1 || Math.abs(paused - 60) > 1) {
+      throw new Error('Lighting reconstruction ' + [grain, added, same, paused]);
+    }
+    log('Shadowed pavement, additive light and paused reconstruction passed');
     const retained = overrides => groundSkyShare({
       sunY: float(0.205), rain: float(0), moving: float(1), up: float(1), roughness: float(0.9),
       albedo: vec3(0.05), gap: float(2), excluded: bool(false), ...overrides,
