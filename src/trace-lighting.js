@@ -620,11 +620,28 @@ export function makeTraceLighting(renderer, scene, camera, landscape, requestFra
         const glossy = integrateGloss(pos, facing, v, tangent, bitangent, response.roughness, fresnel, phase.add(1.618034), irradiance);
         specular.assign(glossy.mul(glossWeight(response.roughness), glossLayer));
       });
+      // Low-angle sunlight leaves rough ground lit mostly by the sky.
+      // Sparse cones overestimate how much of that sky is blocked,
+      // especially on asphalt where the broad reflection dominates.
+      // Retain some of the filtered environment for rough ground at low
+      // sun. Fade back to full occlusion at the chassis contact patch.
+      const local = toCar.mul(vec4(pos, 1)).xyz.toVar();
+      const gap = min.sub(local).max(local.sub(max)).max(0).length();
+      const lowSun = smoothstep(0.22, 0.38, sun.y).oneMinus().mul(landscape.weather.rain.oneMinus());
+      const ground = smoothstep(0.1, 0.65, facing.y).mul(smoothstep(0.45, 0.8, response.roughness));
+      const support = lowSun.mul(ground, smoothstep(0.25, 1.35, gap),
+        response.leaf.or(sampleMotion.z.lessThan(0)).or(layered).select(0, 1)).toVar();
+      const asphalt = smoothstep(0.06, 0.32, albedo.r.max(albedo.g, albedo.b)).oneMinus();
+      const retained = mix(0.32, 0.55, asphalt).mul(mix(0.5, 1, landscape.traceMotion));
+      // Apply the same share to incoming bounce and displaced skylight.
+      // Preserve directional lights, rear lamps and sharp reflections.
+      const confidence = support.mul(retained).oneMinus().toVar();
+      delta.mulAssign(confidence);
       delta.addAssign(rear.shade(pos, facing, eye.negate(), albedo, fresnel, response.roughness));
       // Rounding a fully occluded surface must never erase independent
       // glossy paths or double-subtract the part shadowed by the sun.
       const attenuation = visibility.mul(transmission, sampleMotion.z.abs()).toVar();
-      const removed = lost.mul(layered.select(attenuation, 1)).min(sampleBase.rgb.sub(shadowed).max(0));
+      const removed = lost.mul(confidence, layered.select(attenuation, 1)).min(sampleBase.rgb.sub(shadowed).max(0));
       delta.assign(delta.mul(attenuation).sub(removed).add(
         specular.mul(transmission).add(top).mul(sampleMotion.z.abs(), sampleMotion.z.lessThan(0).select(localGloss, 1))).sub(shadowed).mul(edge));
     });
