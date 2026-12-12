@@ -38,7 +38,7 @@ export const foliageCutoff = Fn((_, { renderer }) => {
 grassMaterial.alphaTestNode = foliageCutoff;
 for (const material of [coniferMaterial, aspenMaterial]) {
   // Thin only the foliage between the chase camera and the vehicle.
-  material.alphaTestNode = Fn(() => {
+  material.alphaTestNode = Fn((_, { context }) => {
     const threshold = float(foliageCutoff).toVar();
     const relative = positionWorld.sub(cameraPosition);
     If(dot(relative, relative).lessThan(121), () => {
@@ -51,7 +51,11 @@ for (const material of [coniferMaterial, aspenMaterial]) {
         const clearance = relative.sub(sight.mul(t)).length();
         visible.mulAssign(smoothstep(radius, radius.add(0.75), clearance));
       });
-      If(visible.lessThanEqual(interleavedGradientNoise(screenCoordinate.xy)), () => { threshold.assign(1); });
+      // Fade the last few near-camera samples to zero before they
+      // resolve as isolated coloured dots against a bright sky. Keep
+      // the coverage pattern fixed during the traced accumulation.
+      const coverage = context.traceReflection ? smoothstep(0.32, 1, visible) : visible;
+      If(coverage.lessThanEqual(interleavedGradientNoise(screenCoordinate.xy)), () => { threshold.assign(1); });
     });
     return threshold;
   })();
