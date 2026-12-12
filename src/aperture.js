@@ -1,4 +1,5 @@
-import { Fn, Loop, float, int, screenUV, smoothstep, vec2, vec3 } from 'three/tsl';
+import { Vector2 } from 'three/webgpu';
+import { Fn, Loop, int, screenUV, uniform, uniformArray, vec2, vec3 } from 'three/tsl';
 
 // Fraunhofer tail of a regular octagon with unit opening diameter.
 // An opposing pair of edges contributes sinc² across the spike and
@@ -14,17 +15,48 @@ const blades = Array.from({ length: 4 }, (_, i) => {
 });
 
 // A 36 mm wide, 16:9 sensor at f/2.8. Wavelengths are in mm.
+// Keep the sharp core pixel-exact. Pool distant taps into progressively
+// wider intervals with the same mass and first radial moment. This keeps
+// the chromatic energy constant as the image size changes.
+const samples = 20;
+export function apertureTaps(height) {
+  const radius = Math.min(256, Math.max(12, height * 0.14));
+  const taps = [];
+  for (let first = 1; first < Math.floor(radius);) {
+    const next = Math.min(Math.floor(radius), first < 8 ? first + 1 : Math.ceil(first * 1.32));
+    let mass = 0, moment = 0;
+    for (let r = first; r < next; r++) {
+      const t = Math.max(0, (r/radius - 0.65)/0.35);
+      const weight = (1 - t*t*(3 - 2*t))/(r*r);
+      mass += weight;
+      moment += weight * r;
+    }
+    taps.push(new Vector2(moment/mass, mass));
+    first = next;
+  }
+  return taps;
+}
+
 export function diffraction(source) {
+  const taps = Array.from({ length: samples }, () => new Vector2());
+  const count = uniform(0, 'int');
+  let height;
+  const table = uniformArray(taps, 'vec2').onRenderUpdate(() => {
+    if (height === source.value.image.height) return;
+    height = source.value.image.height;
+    const kernel = apertureTaps(height);
+    for (let i = 0; i < kernel.length; i++) taps[i].copy(kernel[i]);
+    count.value = kernel.length;
+  });
   return Fn(() => {
     const size = source.size().xy.toVec2().toVar();
     const scale = size.y.mul(2.8 * coefficient / 20.25);
     const spectral = vec3(0.00062, 0.00054, 0.00046).mul(scale);
-    const radius = size.y.mul(0.14).clamp(12, 256).toVar();
     const centre = source.rgb.toVar();
     const change = vec3(0).toVar();
-    Loop({ start: int(1), end: int(radius), type: 'int' }, ({ i }) => {
-      const r = float(i);
-      const weight = smoothstep(0.65, 1, r.div(radius)).oneMinus().div(r.pow2());
+    Loop({ start: int(0), end: count, type: 'int' }, ({ i }) => {
+      const tap = table.element(i).toVar();
+      const r = tap.x, weight = tap.y;
       const ring = vec3(0).toVar();
       for (const direction of blades) {
         const offset = vec2(...direction).mul(r).div(size);
