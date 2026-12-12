@@ -48,6 +48,7 @@ export function unpackResponse(data) {
   const layer = blue.mod(128);
   const response = bits.div(128).floor().div(127);
   return {
+    layer,
     leaf: data.x.lessThan(0),
     roughness: response.x,
     metalness: response.y,
@@ -61,5 +62,10 @@ export function unpackResponse(data) {
 // Opaque surfaces use three bits for coating strength and four for the
 // square root of roughness. Transparent glass uses these bits for coverage.
 export function coatCode(strength, rough) {
-  return strength.clamp(0,1).mul(7).round().mul(16).add(rough.clamp(0,1).sqrt().mul(15).round());
+  const coat = strength.clamp(0,1).mul(7).round();
+  return coat.greaterThan(0).select(coat.mul(16).add(rough.clamp(0,1).sqrt().mul(15).round()), float(0));
 }
+
+// Zero-strength coatings have no roughness response. Reserve one of their
+// unused codes for depth-writing snow. Glass still uses all 128 codes.
+export const SNOW_LAYER = 1;

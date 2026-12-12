@@ -15,7 +15,7 @@ import { waterLighting } from './trace-water.js';
 import { makeRearLighting } from './trace-rear.js';
 import { frontEmission, headlightBounce } from './trace-lamps.js';
 import { SCATTER_RANGE, fogTransmission, reflectionAir, solarDepth, traceAir } from './trace-air.js';
-import { coatCode, packDiffuse, unpackDiffuse, packResponse, unpackResponse } from './trace-material.js';
+import { SNOW_LAYER, coatCode, packDiffuse, unpackDiffuse, packResponse, unpackResponse } from './trace-material.js';
 import { cameraResponse, makeExposure } from './exposure.js';
 import { smooth } from './route.js';
 import { daylight } from './climate.js';
@@ -263,7 +263,7 @@ export function makeTraceLighting(renderer, scene, camera, landscape, requestFra
   const materialResponse = Fn((_, { material }) => {
     if (physical(material)) {
       let sunlight = sunDiffuse.add(sunSpecular).sub(lamps).max(0);
-      let code = float(0);
+      let code = float(material.userData.snow ? SNOW_LAYER : 0);
       if (material.clearcoat > 0) {
         sunlight = sunlight.mul(coatTransmission()).add(coat.sub(priorCoat).mul(clearcoat));
         code = coatCode(clearcoat, clearcoatRoughness);
@@ -550,17 +550,21 @@ export function makeTraceLighting(renderer, scene, camera, landscape, requestFra
       const contact = drivingCombined.and(sampleMotion.z.greaterThan(0));
       const detailLevel = contact.select(smoothstep(0.45, 1.8, gap).oneMinus()
         .mul(smoothstep(0.25, 0.65, facing.y)), float(0)).toVar();
-      const sampleCount = rayCount.add(detailLevel.greaterThan(0).select(int(contactRays), int(0))).toVar();
-      const totalWeight = float(rayCount).add(detailLevel.mul(contactRays)).toVar();
+      // Two directions can both land under a guardrail and leave a
+      // dark stripe on the snow. Keep the extra cones on that layer.
+      const snow = contact.and(landscape.winter.greaterThan(0)).and(layered.not()).and(response.layer.equal(SNOW_LAYER));
+      const diffuseCount = snow.select(int(4), rayCount).toVar();
+      const sampleCount = diffuseCount.add(detailLevel.greaterThan(0).select(int(contactRays), int(0))).toVar();
+      const totalWeight = float(diffuseCount).add(detailLevel.mul(contactRays)).toVar();
       // Integrate a cosine-weighted hemisphere. A hit replaces the corresponding
       // part of the sky and hemisphere lights, including when the hit is black.
       const reflectedSky = vec3(0).toVar();
       const bounce = vec3(0).toVar(), open = vec3(0).toVar(), occluded = vec3(0).toVar();
       Loop({ start: int(0), end: sampleCount, type: 'int' }, ({ i }) => {
-        const additional = i.greaterThanEqual(rayCount);
+        const additional = i.greaterThanEqual(diffuseCount);
         const share = additional.select(detailLevel, float(1)).toVar();
-        const r2 = additional.select(float(i.sub(rayCount)).add(radial).div(contactRays),
-          float(i).add(radial).div(float(rayCount))).toVar();
+        const r2 = additional.select(float(i.sub(diffuseCount)).add(radial).div(contactRays),
+          float(i).add(radial).div(float(diffuseCount))).toVar();
         const angle = float(i).mul(2.39996323).add(phase).toVar();
         const dir = facing.mul(r2.oneMinus().sqrt()).add(
           tangent.mul(angle.cos()).add(bitangent.mul(angle.sin())).mul(r2.sqrt())).normalize().toVar();
