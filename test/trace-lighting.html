@@ -4,13 +4,16 @@
 <title>Cozy Roads lighting checks</title>
 <pre></pre>
 <script type="module">
-import { Matrix4, HalfFloatType, NearestFilter, NodeMaterial, QuadMesh, RenderTarget, WebGPURenderer } from 'three/webgpu';
+import { Matrix4, Scene, HalfFloatType, NearestFilter, NodeMaterial, QuadMesh, RenderTarget, WebGPURenderer } from 'three/webgpu';
 import { Fn, screenUV, texture, uniform, vec3, vec4 } from 'three/tsl';
 import { packDiffuse, unpackDiffuse, packResponse, unpackResponse } from '../src/trace-material.js';
 import { makeExposure } from '../src/exposure.js';
 import { makeSoftwareTrace } from '../src/software-trace.js';
 import { sceneQuery } from '../src/trace-lighting.js';
 import { CAR_TRACE_SCALE } from '../src/trace-scene.js';
+import { Weather } from '../src/weather.js';
+import { headlightBounce } from '../src/trace-lamps.js';
+import { bakeTraceScene } from '../src/trace-radiance.js';
 import { makeVoxelTrace } from '../src/voxel-trace.js';
 
 // Run with the Vite dev server. Testing the compiled fragment shader catches
@@ -77,6 +80,48 @@ async function checkClosest(renderer) {
     target.dispose();
     vehicle.dispose();
     scenery.dispose();
+  }
+}
+
+async function checkHeadlights(renderer) {
+  const mesh = makeSoftwareTrace();
+  const weather = new Weather(new Scene());
+  for (const { light } of weather.headlights) light.position.set(0, 1, 0);
+  const visible = (beam, position, offset) => {
+    const blocked = mesh.blocked(position, offset.normalize(), offset.length().sub(0.1));
+    return blocked.oneMinus().mul(beam);
+  };
+  const trace = mesh.relitTrace(headlightBounce(weather, vec3(0), visible));
+  const material = new NodeMaterial();
+  material.fragmentNode = Fn(() => trace(vec3(0, 2, -8), vec3(0, -1, 0), 0, 4, false))();
+  const quad = new QuadMesh(material);
+  const target = new RenderTarget(4, 4, { depthBuffer: false });
+  const road = [-2, 0, -10, 0, 0, -6, 2, 0, -10, 0.2, 0.4, 0.8];
+  const wall = [-2, -1, -4, 2, -1, -4, 0, 3, -4, 0, 0, 0];
+  const dark = [0, 0, 0];
+  const light = { origin: dark, direction: [0, 1, 0], sun: dark, sky: dark, ground: dark };
+  renderer.setRenderTarget(target);
+  try {
+    for (const [on, obstructed] of [[false, false], [true, false], [true, true]]) {
+      const triangles = new Float32Array(obstructed ? [...road, ...wall] : road);
+      const data = bakeTraceScene({ triangles, treeStart: triangles.length / 12, light });
+      mesh.upload(data.mesh, data.materials);
+      weather.setHeadlights(on);
+      quad.render(renderer);
+      const [r, g, b] = await renderer.readRenderTargetPixelsAsync(target, 0, 0, 4, 4);
+      if (on && !obstructed ? !(r > 35 && g > r && b > g) : r+g+b > 0) {
+        throw new Error('Headlight bounce failed ' + [on, obstructed, r, g, b]);
+      }
+      log('Headlight bounce passed with RGB ' + [r, g, b]);
+    }
+  } finally {
+    renderer.setRenderTarget(null);
+    weather.ground.dispose();
+    weather.shower.geometry.dispose();
+    weather.shower.material.dispose();
+    target.dispose();
+    material.dispose();
+    mesh.dispose();
   }
 }
 
@@ -172,6 +217,7 @@ try {
       log(forceWebGL ? 'WebGL 2' : 'WebGPU');
       await checkSun(renderer);
       await checkClosest(renderer);
+      await checkHeadlights(renderer);
       await checkExposure(renderer);
       await checkDiffuse(renderer);
     } finally {

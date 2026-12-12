@@ -86,6 +86,9 @@ export function bakeTraceScene({ triangles, treeStart, leafStart = Infinity, lig
   const count = triangles.length / 12;
   const addresses = new Uint32Array(count);
   const mesh = packTraceBVH(triangles, treeStart, addresses);
+  // Append material data after the BVH in the same texture. Every triangle
+  // spans three texels, so floor(address / 3) is unique even across headers.
+  const materials = new Float32Array(4 * Math.ceil(mesh.length / 12));
   const sun = new Vector3().fromArray(light.direction);
   const point = new Vector3(), normal = new Vector3(), ray = new Vector3();
   const tangent = new Vector3(), bitangent = new Vector3();
@@ -99,6 +102,9 @@ export function bakeTraceScene({ triangles, treeStart, leafStart = Infinity, lig
     // Leaf cards scatter on both sides. Sample the upper hemisphere so a
     // downward winding cannot turn a sunlit leaf black in a reflection.
     const leaf = i >= leafStart;
+    const slot = 4 * Math.floor(p / 12);
+    for (let c = 0; c < 3; c++) materials[slot+c] = triangles[i*12+9+c];
+    materials[slot+3] = Number(leaf);
     if (leaf && normal.y < 0) normal.negate();
     point.fromArray(mesh, p).addScaledVector(tangent, 1/3).addScaledVector(bitangent, 1/3)
       .addScaledVector(normal, 0.012);
@@ -159,5 +165,5 @@ export function bakeTraceScene({ triangles, treeStart, leafStart = Infinity, lig
   for (let i = treeStart; i < count; i++) mesh[addresses[i]+3] = -1 - mesh[addresses[i]+3];
   const solids = solidOpacityBytes();
   const voxels = bakeVoxels(triangles, undefined, { solids, treeStart, porousStart: treeStart });
-  return { mesh, voxels, solids };
+  return { mesh, materials, voxels, solids };
 }

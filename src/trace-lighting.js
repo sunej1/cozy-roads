@@ -1,3 +1,4 @@
+import { headlightBounce } from './trace-lamps.js';
 import { traceAir } from './trace-air.js';
 import { packDiffuse, unpackDiffuse, packResponse, unpackResponse } from './trace-material.js';
 import { makeExposure } from './exposure.js';
@@ -75,7 +76,7 @@ export function makeTraceLighting(renderer, scene, camera, landscape, requestFra
   const toCar = uniform(new Matrix4());
   const min = uniform(new Vector3()), max = uniform(new Vector3());
   const rearMount = uniform(new Vector3()), rearPower = uniform(0);
-  const meshQuery = sceneQuery(mesh.trace, carMesh, toCar, min, max, 0.025, 0.025);
+  const meshShadow = sceneQuery(mesh.trace, carMesh, toCar, min, max, 0.025, 0.025);
   const coneQuery = sceneQuery(voxels.trace, carVoxels, toCar, min, max, 1.25, 0.07);
   const coneSun = sceneQuery(voxels.sunTrace, carVoxels, toCar, min, max, 1.25, 0.07);
   const projection = uniform(camera.projectionMatrixInverse), viewToWorld = uniform(camera.matrixWorld);
@@ -134,18 +135,6 @@ export function makeTraceLighting(renderer, scene, camera, landscape, requestFra
   const rayCount = uniform(4, 'int'), diskCount = uniform(1, 'int'), glossCount = uniform(2, 'int'), phase = uniform(0);
   const radial = uniform(0.5);
   const method = uniform(0, 'int'); // 0 software, 1 voxel, 2 combined
-  const query = traceFunction(([p, normal, direction, aperture, distance, useCones]) => {
-    const hit = vec4(0).toVar();
-    If(useCones, () => { hit.assign(coneQuery(p, normal, direction, aperture, distance, false)); })
-      .Else(() => { hit.assign(meshQuery(p, normal, direction, aperture, distance, false)); });
-    return hit;
-  }, { p: 'vec3', normal: 'vec3', direction: 'vec3', aperture: 'float', distance: 'float', useCones: 'bool', return: 'vec4' });
-  const sunOcclusion = traceFunction(([p, n, direction, skipTrees]) => {
-    const blocked = float(0).toVar();
-    If(method.equal(1), () => { blocked.assign(coneSun(p, n, direction, 0.0093, 84, skipTrees).a); })
-      .Else(() => { blocked.assign(meshQuery(p, n, direction, 0.0093, 84, skipTrees).a); });
-    return blocked;
-  }, { p: 'vec3', n: 'vec3', direction: 'vec3', skipTrees: 'bool', return: 'float' });
   // Cast toward the receiving surface, omitting the chassis that houses each lamp.
   // Rays stop just before the receiver to avoid a road face blocking its own light.
   const beamQuery = traceFunction(([beam, source, offset]) => {
@@ -156,11 +145,25 @@ export function makeTraceLighting(renderer, scene, camera, landscape, requestFra
       .and(landscape.traceEnabled.greaterThan(0)), () => {
       const end = local.add(offset).abs();
       const coverage = smoothstep(50, 63, end.x.max(end.y, end.z, local.x.abs(), local.y.abs(), local.z.abs())).oneMinus();
-      const blocker = mesh.trace(local, offset.div(distance), 0, distance.sub(0.10), false);
-      result.mulAssign(blocker.a.mul(coverage).oneMinus());
+      const blocker = mesh.blocked(local, offset.div(distance), distance.sub(0.10));
+      result.mulAssign(blocker.mul(coverage).oneMinus());
     });
     return result;
   }, { beam: 'float', source: 'vec3', offset: 'vec3', return: 'float' });
+  const illuminated = mesh.relitTrace(headlightBounce(landscape.weather, center, beamQuery));
+  const meshQuery = sceneQuery(illuminated, carMesh, toCar, min, max, 0.025, 0.025);
+  const query = traceFunction(([p, normal, direction, aperture, distance, useCones]) => {
+    const hit = vec4(0).toVar();
+    If(useCones, () => { hit.assign(coneQuery(p, normal, direction, aperture, distance, false)); })
+      .Else(() => { hit.assign(meshQuery(p, normal, direction, aperture, distance, false)); });
+    return hit;
+  }, { p: 'vec3', normal: 'vec3', direction: 'vec3', aperture: 'float', distance: 'float', useCones: 'bool', return: 'vec4' });
+  const sunOcclusion = traceFunction(([p, n, direction, skipTrees]) => {
+    const blocked = float(0).toVar();
+    If(method.equal(1), () => { blocked.assign(coneSun(p, n, direction, 0.0093, 84, skipTrees).a); })
+      .Else(() => { blocked.assign(meshShadow(p, n, direction, 0.0093, 84, skipTrees).a); });
+    return blocked;
+  }, { p: 'vec3', n: 'vec3', direction: 'vec3', skipTrees: 'bool', return: 'float' });
   beauty.contextNode = context({
     traceBeam: (beam, origin, offset) => beamQuery(beam, origin, offset),
     traceRain: (p, toEye) => {
@@ -317,7 +320,7 @@ export function makeTraceLighting(renderer, scene, camera, landscape, requestFra
             const spill = projected.mul(rearPower, 0.055 / Math.PI).div(r2.add(0.055));
             If(spill.greaterThan(0.0001), () => {
               const toward = toCar.transpose().mul(vec4(outgoing.negate(), 0)).xyz;
-              const blocked = mesh.trace(pos.add(facing.mul(0.03)), toward, 0, r2.sqrt().sub(0.08), false).a;
+              const blocked = mesh.blocked(pos.add(facing.mul(0.03)), toward, r2.sqrt().sub(0.08));
               delta.addAssign(albedo.mul(vec3(1, 0.012, 0.004), spill, blocked.oneMinus()));
             });
           }
@@ -383,7 +386,7 @@ export function makeTraceLighting(renderer, scene, camera, landscape, requestFra
   try {
     worker = new Worker(new URL('./trace-worker.js', import.meta.url), { type: 'module' });
     worker.onmessage = ({ data }) => {
-      mesh.upload(data.mesh); voxels.upload(data.voxels, data.solids);
+      mesh.upload(data.mesh, data.materials); voxels.upload(data.voxels, data.solids);
       center.value.copy(pending.origin);
       bakedClimate = pending.climate;
       buildSeconds = Math.min(1.5, (performance.now() - pending.start) / 1000);
@@ -423,7 +426,7 @@ export function makeTraceLighting(renderer, scene, camera, landscape, requestFra
           worker.postMessage(data, [data.triangles.buffer]);
         } else {
           const result = bakeTraceScene(data);
-          mesh.upload(result.mesh); voxels.upload(result.voxels, result.solids);
+          mesh.upload(result.mesh, result.materials); voxels.upload(result.voxels, result.solids);
           center.value.copy(snapped); bakedClimate = climate;
         }
       }

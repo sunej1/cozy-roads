@@ -1,6 +1,6 @@
 import { traceFunction } from './trace-function.js';
 import { DataTexture, FloatType, RGBAFormat } from 'three/webgpu';
-import { If, Loop, float, int, ivec2, texture, uniform, vec3, vec4 } from 'three/tsl';
+import { If, Loop, float, int, ivec2, texture, uniform, vec2, vec3, vec4 } from 'three/tsl';
 
 const WIDTH = 512;
 const LEAF_SIZE = 4;
@@ -92,10 +92,11 @@ export function makeSoftwareTrace() {
   const end = uniform(0, 'int');
   const load = address => atlas.load(ivec2(address.bitAnd(WIDTH - 1), address.shiftRight(9)));
 
-  const closestHit = traceFunction(([origin, direction, aperture, maxDistance, skipTrees]) => {
+  const layout = { origin: 'vec3', direction: 'vec3', aperture: 'float', maxDistance: 'float', skipTrees: 'bool' };
+  const intersect = traceFunction(([origin, direction, aperture, maxDistance, skipTrees]) => {
     const address = int(0).toVar();
     const closest = float(maxDistance).toVar();
-    const hit = vec4(0).toVar();
+    const face = int(-1).toVar();
     const inverse = direction.lessThan(0).select(vec3(-1), vec3(1)).div(direction.abs().max(1e-8)).toVar();
     Loop(address.lessThan(end), () => {
       const low = load(address).toVar(), high = load(address.add(1)).toVar();
@@ -122,31 +123,60 @@ export function makeSoftwareTrace() {
               If(u.greaterThanEqual(0).and(v.greaterThanEqual(0)).and(u.add(v).lessThanEqual(1))
                 .and(distance.greaterThan(0.0001)).and(distance.lessThan(closest)), () => {
                 closest.assign(distance);
-                hit.assign(vec4(a.w.lessThan(0).select(a.w.negate().sub(1), a.w), e1.w, e2.w, distance));
+                face.assign(p);
               });
             });
           });
         });
       });
     });
-    return hit;
-  }, { return: 'vec4', origin: 'vec3', direction: 'vec3', aperture: 'float', maxDistance: 'float', skipTrees: 'bool' });
+    return vec2(float(face), closest);
+  }, { ...layout, return: 'vec2' });
 
-  function upload(packed) {
-    const rows = Math.ceil(packed.length / (4 * WIDTH));
+  // Fetch material and radiance only once at the closest hit. A secondary
+  // light can trace visibility through intersect() without shader recursion.
+  function makeHit(relight) {
+    return traceFunction(([origin, direction, aperture, reach, skipTrees]) => {
+      const result = intersect(origin, direction, aperture, reach, skipTrees).toVar();
+      const hit = vec4(0).toVar();
+      If(result.x.greaterThanEqual(0), () => {
+        const p = int(result.x).toVar();
+        const red = load(p).w.toVar(), e1 = load(p.add(1)).toVar(), e2 = load(p.add(2)).toVar();
+        const light = vec3(red.lessThan(0).select(red.negate().sub(1), red), e1.w, e2.w).toVar();
+        if (relight) {
+          const material = load(end.add(p.div(3)));
+          const normal = e1.xyz.cross(e2.xyz).normalize();
+          const position = origin.add(direction.mul(result.y));
+          light.addAssign(relight(position, normal, material, direction));
+        }
+        hit.assign(vec4(light, result.y));
+      });
+      return hit;
+    }, { ...layout, return: 'vec4' });
+  }
+  const closestHit = makeHit();
+  const opaque = query => (...args) => {
+    const hit = query(...args).toVar();
+    return vec4(hit.rgb, hit.a.greaterThan(0).select(1, 0));
+  };
+
+  function upload(packed, materials) {
+    const rows = Math.ceil((packed.length + (materials?.length ?? 0)) / (4 * WIDTH));
     if (rows > atlas.value.image.height) {
       atlas.value.dispose();
       atlas.value = makeAtlas(2 ** Math.ceil(Math.log2(rows)));
     }
     atlas.value.image.data.set(packed);
+    if (materials) atlas.value.image.data.set(materials, packed.length);
     atlas.value.needsUpdate = true;
     end.value = packed.length / 4;
   }
   return {
     closestHit, upload,
-    trace(...args) {
-      const hit = closestHit(...args).toVar();
-      return vec4(hit.rgb, hit.a.greaterThan(0).select(1, 0));
+    trace: opaque(closestHit),
+    relitTrace: relight => opaque(makeHit(relight)),
+    blocked(origin, direction, reach) {
+      return intersect(origin, direction, 0, reach, false).x.greaterThanEqual(0).select(1, 0);
     },
     update: (triangles, treeStart) => upload(packTraceBVH(triangles, treeStart)),
     dispose() { atlas.value.dispose(); },

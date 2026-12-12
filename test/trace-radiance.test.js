@@ -53,3 +53,18 @@ test('a ridge and wrapping cloud mask attenuate secondary light in world coordin
   assert.equal(skyVisibility(scene, new Vector3(0, 50, 0)), 0.4);
   assert.equal(skyVisibility({ ...scene, origin: [-5000, 0, -7100] }, new Vector3(5000, 50, 7100)), 0.4);
 });
+
+test('material lookup by packed triangle address preserves dark paint and foliage through BVH sorting', () => {
+  const faces = [7, 2, 8, 4, 5, 1, 9, 3, 6].flatMap(y => floor(y, [y/10, 0.5, 1]));
+  const { mesh, materials } = bakeTraceScene({
+    triangles: new Float32Array(faces), treeStart: 5, leafStart: 6, light: { ...light, sun: black },
+  });
+  const origin = new Vector3(), up = new Vector3(0, 1, 0);
+  for (let y = 1; y <= 9; y++) {
+    const p = intersect(mesh, origin.setY(y - 0.5), up, 1);
+    const slot = 4 * Math.floor(p / 12);
+    assert.ok(Math.abs(materials[slot] - y/10) < 1e-6);
+    assert.equal(materials[slot+3], Number([9, 3, 6].includes(y)));
+    assert.equal(mesh[p+7], 0);
+  }
+});
