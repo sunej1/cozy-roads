@@ -1,3 +1,4 @@
+import { accumulateSky } from './sky-radiance.js';
 import { DataUtils, Vector3 } from 'three/webgpu';
 import { CLOUD_BOTTOM, CLOUD_TOP, CLOUD_LAYERS, CLOUD_SCALE_X, CLOUD_SCALE_Z, WIND_X, WIND_Z, CLOUD_WIDTH } from './cloud-field.js';
 import { bankDensity, bankSun } from './trace-mist.js';
@@ -128,6 +129,11 @@ export function bakeTraceScene({ triangles, treeStart = triangles.length / 12, l
   const links = new Int32Array(size * RAYS);
   const segment = light.bank ? { length: 0 } : null;
   const transmission = light.bank ? new Float32Array(links.length) : null;
+  const openSky = new Float64Array(3);
+  // The worker budgets 0.42 times the hemisphere light for sky. Retain
+  // the analytic Lambert term (1/pi) and distribute just the excess over
+  // the measured sky, so a sunlit opening cannot retint the whole forest.
+  const directional = light.probe ? 1-1/(Math.PI*0.42) : 0;
   function gather(p, side) {
     point.fromArray(mesh, p).addScaledVector(tangent, 1/3).addScaledVector(bitangent, 1/3)
       .addScaledVector(normal, 0.012);
@@ -142,6 +148,7 @@ export function bakeTraceScene({ triangles, treeStart = triangles.length / 12, l
     }
     if (side >= roadStart && side < riverStart) directRoad[side-roadStart] = direct;
     let sky = 0, ground = 0;
+    openSky.fill(0);
     for (let j = 0; j < RAYS; j++) {
       const [u, v, w] = samples[j];
       ray.copy(axisX).multiplyScalar(u).addScaledVector(axisY, v).addScaledVector(normal, w);
@@ -150,6 +157,7 @@ export function bakeTraceScene({ triangles, treeStart = triangles.length / 12, l
       if (hit < 0) {
         const above = smooth(-0.14, 0.14, ray.y);
         sky += above / RAYS;
+        if (above && light.probe) accumulateSky(light.probe,ray,above/RAYS,openSky);
         ground += (1 - above) / RAYS;
       } else if (segment) {
         // Reuse the same transmittance for every bounce. Long links can
@@ -165,7 +173,8 @@ export function bakeTraceScene({ triangles, treeStart = triangles.length / 12, l
       }
     }
     for (let c = 0; c < 3; c++) {
-      source[3*side+c] = light.sun[c]*direct + light.sky[c]*sky + light.ground[c]*ground;
+      const exposed = sky + directional*(openSky[c]-sky);
+      source[3*side+c] = light.sun[c]*direct + light.sky[c]*exposed + light.ground[c]*ground;
     }
   }
   for (let i = 0; i < count; i++) {

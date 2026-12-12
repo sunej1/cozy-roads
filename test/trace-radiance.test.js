@@ -1,3 +1,4 @@
+import { skyDistribution } from '../src/sky-radiance.js';
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { DataUtils, Vector3 } from 'three/webgpu';
@@ -106,4 +107,31 @@ test('bank extinction applies on the solar leg and separately to each diffuse li
   assert.ok(Math.abs(triangles[21]/first - passed) < 1e-5);
   assert.ok(Math.abs(triangles[9]/first - (1+0.5*passed**2)) < 1e-5);
   assert.equal(triangles[22]+triangles[23], 0);
+});
+
+test('diffuse escape picks up directional sky colour without moving the grey point', () => {
+  // A colour split across the east and west cube faces. A neutral field
+  // should reproduce the existing grey hemisphere on either side.
+  const faces = [2,0.5,1,null,1,1].map(r => {
+    if (!r) return null;
+    const data = new Uint16Array(64*64*4);
+    for (let i=0; i<data.length; i+=4) {
+      data[i] = DataUtils.toHalfFloat(r);
+      data[i+1] = DataUtils.toHalfFloat(1);
+      data[i+2] = DataUtils.toHalfFloat(1/r);
+    }
+    return data;
+  });
+  const probe = skyDistribution(faces,false);
+  const wall = (sign,probe) => {
+    const triangles = new Float32Array([0,-10*sign,-10, 0,10*sign,-10, 0,0,20, ...white]);
+    bakeTraceScene({ triangles, light: { ...light, sky: white, sun: black, probe } });
+    return triangles.slice(9);
+  };
+  for (const sign of [1,-1]) {
+    const [r,g,b] = wall(sign,probe);
+    assert.ok((r-b)*sign>0.01);
+    assert.equal(g,wall(sign,null)[1]);
+  }
+  assert.equal(skyDistribution(faces.map(face => face?.fill(0)),false),null);
 });

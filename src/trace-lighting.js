@@ -675,7 +675,7 @@ export function makeTraceLighting(renderer, scene, camera, landscape, requestFra
     };
   } catch { /* Workerless environments build the same cache synchronously. */ }
 
-  function update(model) {
+  async function update(model) {
     if (landscape.winter.value) landscape.snow.updateShadowHeights();
     const climate = [landscape.season, landscape.timeOfDay, landscape.cozy.value, landscape.weather.rain.value, landscape.weather.fog.value].join('/');
     const now = performance.now(), dt = (now - lastTime) / 1000;
@@ -718,7 +718,9 @@ export function makeTraceLighting(renderer, scene, camera, landscape, requestFra
       const changed = refresh || entries.length !== nearby.length || nearby.some((v, i) => v !== entries[i]);
       if (changed) {
         cloudTime = landscape.clouds.clock.value;
+        const probe = landscape.skyProbe.distribution(renderer);
         const data = buildTraceScene(landscape, snapped, nearby);
+        data.light.probe = await probe;
         if (worker) {
           pending = { origin: snapped.clone(), climate, start: now };
           worker.postMessage(data, [data.triangles.buffer]);
@@ -776,7 +778,7 @@ export function makeTraceLighting(renderer, scene, camera, landscape, requestFra
     resetHistory() { previousMode = null; lastTime = undefined; },
     async render(mode, model, useCinematic = false) {
       method.value = mode === 'software' ? 0 : mode === 'voxel' ? 1 : 2;
-      update(model);
+      await update(model);
       const next = [mode, useCinematic, carLight, model.root.id, landscape.traceEnabled.value,
         landscape.weather.fog.value, landscape.haze.value, landscape.low].join('/');
       // Streaks scatter light along a transparent path. Keep the opaque scene's

@@ -1,3 +1,4 @@
+import { skyDistribution } from './sky-radiance.js';
 import * as THREE from 'three/webgpu';
 import { solarProfile } from './solar-disc.js';
 import { mirrorProjection } from './trace-water.js';
@@ -81,10 +82,18 @@ export function skyEnvironment(sky) {
   // The direct light supplies the sharp solar highlight. Limit its energy in the low-resolution probe.
   const broadLight = radiance.div(radiance.r.max(radiance.g).max(radiance.b).div(3).max(1));
   material.colorNode = mix(ground, broadLight, smoothstep(-0.14, -0.015, sight.y));
-  let capturedAt = -Infinity;
+  let capturedAt = -Infinity, distribution;
   return {
     dome, texture: target.texture,
     sample: (direction, lod = 2) => cubeTexture(target.texture, direction).level(lod).rgb,
+    distribution(renderer) {
+      // Read once per captured sky, only when a worker bake asks for it.
+      // The bottom face contains only the analytic ground term.
+      distribution ??= Promise.all([0,1,2,null,4,5].map(face => face === null ? null :
+        renderer.readRenderTargetPixelsAsync(target,0,0,size,size,0,face)))
+        .then(faces => skyDistribution(faces, renderer.coordinateSystem === THREE.WebGPUCoordinateSystem));
+      return distribution;
+    },
     follow(renderer, position, time) {
       // Measure movement in cloud coordinates. Refresh after a quarter
       // of a central cubemap texel at the nearest cloud altitude. Wind
@@ -102,6 +111,7 @@ export function skyEnvironment(sky) {
       dome.position.copy(position);
       camera.update(renderer, capture);
       capturedAt = time;
+      distribution = undefined;
     },
   };
 }

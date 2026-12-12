@@ -5,7 +5,8 @@
 <pre></pre>
 <script type="module">
 import { Color, Vector4, Data3DTexture, RGFormat, RepeatWrapping, PlaneGeometry, DataUtils, LinearFilter, DataTexture, RedFormat, FloatType, Vector2, PerspectiveCamera, Vector3, WebGLCoordinateSystem, Matrix4, Scene, HalfFloatType, NearestFilter, NodeMaterial, QuadMesh, RenderTarget, WebGPURenderer } from 'three/webgpu';
-import { bool, float, Fn, ivec2, Loop, screenUV, texture, uniform, vec2, vec3, vec4 } from 'three/tsl';
+import { cameraPosition, positionWorld, bool, float, Fn, ivec2, Loop, screenUV, texture, uniform, vec2, vec3, vec4 } from 'three/tsl';
+import { accumulateSky } from '../src/sky-radiance.js';
 import { plateLight, addPlateLight } from '../src/plate-light.js';
 import { clampFrameLoads } from '../src/cinematic.js';
 import { diffraction } from '../src/aperture.js';
@@ -1435,6 +1436,36 @@ async function checkAperture(renderer) {
   }
 }
 
+async function checkSkyDistribution(renderer) {
+  const sky = makeSky();
+  const dir = positionWorld.sub(cameraPosition).normalize();
+  const eye = new Vector3(510,4,-3100);
+  const sign = uniform(1);
+  sky.material.colorNode = vec4(dir.x.mul(sign,0.5).add(1),1,dir.z.mul(0.5).add(1),1);
+  const probe = skyEnvironment(sky);
+  try {
+    for (const polarity of [1,-1]) {
+      sign.value = polarity;
+      probe.update(renderer,eye,new Color(),0);
+      const measured = await probe.distribution(renderer);
+      if (!measured || measured !== await probe.distribution(renderer)) throw new Error('Missing or stale sky probe');
+      for (const axis of [[1,0.5,0.3],[-1,0.3,-0.6],[0.6,0.5,1],[-0.5,0.4,-1],[0.4,1,-0.65]]) {
+        const ray = new Vector3(...axis).normalize();
+        const value = [0,0,0];
+        accumulateSky(measured,ray,1,value);
+        const expected = [1+ray.x*0.5*polarity,1,1+ray.z*0.5];
+        if (value.some((x,i) => !(Math.abs(x-expected[i]) < 0.01))) {
+          throw new Error('Directional sky ' + [axis,value,expected]);
+        }
+      }
+    }
+    log('Directional sky readback and refresh passed on five cube faces');
+  } finally {
+    sky.material.dispose();
+    sky.geometry.dispose();
+  }
+}
+
 async function checkSolarProfile(renderer) {
   // Integrate the visible disc as well as its sampled shadow distribution.
   // r^2 should average 1/(2+alpha/2) for an intensity proportional to mu^alpha.
@@ -1595,6 +1626,7 @@ try {
       log(forceWebGL ? 'WebGL 2' : 'WebGPU');
       await checkAperture(renderer);
       await checkSolarProfile(renderer);
+      await checkSkyDistribution(renderer);
       await checkStars(renderer);
       await checkCloudCover(renderer);
       await checkFrameEdges(renderer);
