@@ -1,4 +1,4 @@
-import { BufferGeometry, Float32BufferAttribute, Vector3 } from 'three/webgpu';
+import { BufferGeometry, Color, Float32BufferAttribute, SRGBColorSpace, Vector3 } from 'three/webgpu';
 
 // The raster trees use cutout leaf cards. A solid triangle for each card would close
 // every gap. Estimate opacity and its first spatial moment on the source atlas, then
@@ -27,13 +27,16 @@ export function fitLeafTriangle(a, b, c, alphaAt) {
 }
 
 const templates = new WeakMap();
+const linear = Float32Array.from({ length: 256 }, (_, i) =>
+  new Color().setRGB(i/255, 0, 0, SRGBColorSpace).r);
+
 export function treeTraceGeometry(mesh, deciduous, pixels) {
   const geometry = mesh.geometry;
   if (templates.has(geometry)) return templates.get(geometry);
   const { position, uv } = geometry.attributes;
   const { index } = geometry;
   const a = new Vector3(), b = new Vector3(), c = new Vector3();
-  const branches = [], leaves = [];
+  const branches = [], leaves = [], pigment = [];
   const { width, height } = mesh.material.map.image;
   const cutoff = mesh.material.alphaTest * 255;
   for (let i = 0; i < (index?.count ?? position.count); i += 3) {
@@ -44,17 +47,30 @@ export function treeTraceGeometry(mesh, deciduous, pixels) {
     b.fromBufferAttribute(position, k);
     c.fromBufferAttribute(position, l);
     const bark = deciduous && uv.getX(j) > 0.73;
+    let red = 0, green = 0, blue = 0, count = 0;
     if (!bark && !fitLeafTriangle(a, b, c, (s, t) => {
       const u = (1-s-t)*uv.getX(j) + s*uv.getX(k) + t*uv.getX(l);
       const v = (1-s-t)*uv.getY(j) + s*uv.getY(k) + t*uv.getY(l);
       const x = Math.floor((u - Math.floor(u)) * width);
       const y = height - 1 - Math.floor((v - Math.floor(v)) * height);
-      return Number(pixels[4 * (y * width + x) + 3] >= cutoff);
+      const p = 4 * (y * width + x);
+      if (pixels[p+3] < cutoff) return 0;
+      // Integrate the visible texels in linear light. The fitted area
+      // already carries coverage, so holes never dim the leaf a second time.
+      red += linear[pixels[p]];
+      green += linear[pixels[p+1]];
+      blue += linear[pixels[p+2]];
+      count++;
+      return 1;
     })) continue;
+    if (!bark) pigment.push(red/count, green/count, blue/count);
     (bark ? branches : leaves).push(a.x,a.y,a.z,b.x,b.y,b.z,c.x,c.y,c.z);
   }
   const surface = data => new BufferGeometry().setAttribute('position', new Float32BufferAttribute(data, 3));
   const result = { branches: surface(branches), leaves: surface(leaves) };
+  // The proxy is unindexed. Each group of three vertices has one RGB.
+  result.leaves.userData.deciduous = deciduous;
+  result.leaves.userData.faceColors = Float32Array.from(pigment);
   templates.set(geometry, result);
   return result;
 }

@@ -48,6 +48,12 @@ export function nearbyTraceChunks(landscape, origin) {
   return nearby;
 }
 
+function capAlbedo(color) {
+  color.r = Math.min(color.r, 0.92);
+  color.g = Math.min(color.g, 0.92);
+  color.b = Math.min(color.b, 0.92);
+}
+
 export function buildTraceScene(landscape, origin, chunks) {
   const data = [], a = new Vector3(), b = new Vector3(), c = new Vector3();
   const matrix = new Matrix4();
@@ -63,6 +69,7 @@ export function buildTraceScene(landscape, origin, chunks) {
     if (!mesh.count) return;
     const uv = map && geometry.getAttribute('uv');
     const color = mesh.material?.vertexColors && geometry.getAttribute('color');
+    const leafColors = season !== 'winter' && geometry.userData?.faceColors;
     const positions = geometry.getAttribute('position'), index = geometry.index;
     const length = index?.count ?? positions.count;
     for (let i = 0; i < mesh.count; i++) {
@@ -73,10 +80,11 @@ export function buildTraceScene(landscape, origin, chunks) {
       reflected.copy(albedo);
       if (useTint && mesh.instanceColor) {
         mesh.getColorAt(i, tint);
-        reflected.multiply(tint);
-        reflected.r = Math.min(reflected.r, 0.92);
-        reflected.g = Math.min(reflected.g, 0.92);
-        reflected.b = Math.min(reflected.b, 0.92);
+        // The forest shader cancels its authored fall palette in green
+        // seasons, but ordinary roadside aspens keep their individual tint.
+        const fallPalette = leafColors && geometry.userData.deciduous && tint.r >= 1.65;
+        if (!fallPalette || season === 'autumn') reflected.multiply(tint);
+        if (!leafColors) capAlbedo(reflected);
       }
       for (let j = 0; j < length; j += 3) {
         const u = index ? index.getX(j) : j;
@@ -86,6 +94,7 @@ export function buildTraceScene(landscape, origin, chunks) {
         b.fromBufferAttribute(positions, v).applyMatrix4(matrix);
         c.fromBufferAttribute(positions, w).applyMatrix4(matrix);
         pigment.copy(reflected);
+        if (leafColors) capAlbedo(pigment.multiply(tint.fromArray(leafColors, j)));
         if (color) {
           pigment.r *= (color.getX(u)+color.getX(v)+color.getX(w))/3;
           pigment.g *= (color.getY(u)+color.getY(v)+color.getY(w))/3;
@@ -157,9 +166,12 @@ export function buildTraceScene(landscape, origin, chunks) {
       const template = detailed ? treeTraceGeometry(mesh, deciduous, imagePixels(mesh.material.map.image)) : null;
       if (deciduous) {
         instances(mesh, template?.branches ?? trunk, colors.bark);
-        if (season !== 'winter') foliage.push([mesh, template?.leaves ?? crown, colors.leaf, season === 'autumn']);
+        if (season !== 'winter') foliage.push(template
+          ? [mesh, template.leaves, mesh.material.color, true]
+          : [mesh, crown, colors.leaf, season === 'autumn']);
       } else {
-        foliage.push([mesh, template?.leaves ?? fir, season === 'winter' ? colors.snow : colors.fir, true]);
+        const base = season === 'winter' ? colors.snow : template ? mesh.material.color : colors.fir;
+        foliage.push([mesh, template?.leaves ?? fir, base, true]);
       }
     }
   }

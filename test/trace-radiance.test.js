@@ -64,7 +64,24 @@ test('material lookup by packed triangle address preserves dark paint and foliag
     const p = intersect(mesh, origin.setY(y - 0.5), up, 1);
     const slot = 4 * Math.floor(p / 12);
     assert.ok(Math.abs(materials[slot] - y/10) < 1e-6);
-    assert.equal(materials[slot+3], Number([9, 3, 6].includes(y)));
+    assert.equal(materials[slot+3] > 0, [9, 3, 6].includes(y));
     assert.equal(mesh[p+7], 0);
+  }
+});
+
+test('a leaf divides white sunlight between reflection and transmission in either winding', () => {
+  for (const reverse of [false, true]) {
+    const face = reverse ? [-10,1,-10, 10,1,-10, 0,1,20, ...white] : floor(1, white);
+    const triangles = new Float32Array(face);
+    const { mesh, materials } = bakeTraceScene({ triangles, treeStart: 0, leafStart: 0, light });
+    const front = -1 - mesh[11], back = materials[4*materials[3]];
+    assert.ok(Math.abs(front + back - 1) < 1e-6);
+    assert.ok(Math.abs((reverse ? front : back) - 0.48/1.48) < 1e-6);
+    assert.equal(triangles[9], 0.5);
+    // Every floor ray sees the underside, including when the authored face is reversed.
+    const pair = new Float32Array([...floor(0, [0.5,0,0]), ...face]);
+    bakeTraceScene({ triangles: pair, treeStart: 1, leafStart: 1, light });
+    assert.ok(Math.abs(pair[9] - 0.5*0.48/1.48) < 1e-6);
+    assert.equal(pair[10]+pair[11], 0);
   }
 });

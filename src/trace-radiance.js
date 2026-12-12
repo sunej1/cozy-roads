@@ -35,9 +35,9 @@ export function skyVisibility({ mountain, clouds, direction, origin }, p) {
   return visible;
 }
 
-// Traverse the GPU's threaded BVH once per path segment during streaming. Return the
-// packed float offset, so later bounces can follow the same link without retracing.
-export function intersect(mesh, origin, direction, reach, anyHit = false) {
+// Traverse the GPU's threaded BVH once per path segment. Return the packed
+// float offset, or a directional radiance index when building bounce links.
+export function intersect(mesh, origin, direction, reach, anyHit = false, sides = null) {
   const { x, y, z } = origin;
   const dx = direction.x, dy = direction.y, dz = direction.z;
   const ix = 1 / (dx || 1e-15), iy = 1 / (dy || 1e-15), iz = 1 / (dz || 1e-15);
@@ -67,7 +67,9 @@ export function intersect(mesh, origin, direction, reach, anyHit = false) {
       const distance = (fx*qx + fy*qy + fz*qz) / det;
       if (distance <= 0.0001 || distance >= reach) continue;
       if (anyHit) return p;
-      hit = p;
+      // det > 0 enters the front of a triangle. Follow the side that
+      // actually sent light down this link, even through multiple bounces.
+      hit = sides ? sides[2 * Math.floor(p/12) + Number(det < 0)] : p;
       reach = distance;
     }
   }
@@ -82,53 +84,49 @@ const samples = Array.from({ length: RAYS }, (_, i) => {
   return [Math.sqrt(r2)*Math.cos(angle), Math.sqrt(r2)*Math.sin(angle), Math.sqrt(1-r2)];
 });
 
-export function bakeTraceScene({ triangles, treeStart, leafStart = Infinity, riverStart = Infinity, porousStart = treeStart, grassStart = treeStart, light }) {
+export function bakeTraceScene({ triangles, treeStart = triangles.length / 12, leafStart = Infinity, riverStart = Infinity, porousStart = treeStart, grassStart = treeStart, light }) {
   const count = triangles.length / 12;
   const addresses = new Uint32Array(count);
   const mesh = packTraceBVH(triangles, treeStart, addresses);
   // Append material data after the BVH in the same texture. Every triangle
   // spans three texels, so floor(address / 3) is unique even across headers.
-  const materials = new Float32Array(4 * Math.ceil(mesh.length / 12));
+  const slots = Math.ceil(mesh.length / 12);
+  const blades = treeStart - grassStart, leaves = Math.max(0, count - leafStart);
+  const sides = new Uint32Array(2 * slots);
+  const materials = new Float32Array(4 * (slots + blades + leaves));
+  let size = count;
+  for (let i = 0; i < count; i++) {
+    const leaf = i >= leafStart || (i >= grassStart && i < treeStart);
+    const slot = Math.floor(addresses[i] / 12);
+    sides[2*slot] = i;
+    sides[2*slot+1] = leaf ? size++ : i;
+    for (let c = 0; c < 3; c++) materials[4*slot+c] = triangles[i*12+9+c];
+    // A positive tag addresses the reverse radiance at the end of this
+    // same material table. Negative tags identify submerged stone.
+    materials[4*slot+3] = leaf ? slots + sides[2*slot+1] - count : i >= riverStart && i < porousStart ? -1 : 0;
+  }
   const sun = new Vector3().fromArray(light.direction);
   const point = new Vector3(), normal = new Vector3(), ray = new Vector3();
   const tangent = new Vector3(), bitangent = new Vector3();
-  const source = new Float32Array(count * 3), next = new Float32Array(count * 3);
-  const links = new Int32Array(count * RAYS);
-  for (let i = 0; i < count; i++) {
-    const p = addresses[i];
-    tangent.fromArray(mesh, p+4);
-    bitangent.fromArray(mesh, p+8);
-    normal.crossVectors(tangent, bitangent).normalize();
-    // Leaf cards scatter on both sides. Sample the upper hemisphere so a
-    // downward winding cannot turn a sunlit leaf black in a reflection.
-    const leaf = i >= leafStart || (i >= grassStart && i < treeStart);
-    const slot = 4 * Math.floor(p / 12);
-    for (let c = 0; c < 3; c++) materials[slot+c] = triangles[i*12+9+c];
-    // Positive flags scatter on both sides. The negative flag selects
-    // the same stone texture above and below the river surface.
-    materials[slot+3] = i >= riverStart && i < porousStart ? -1 : Number(leaf);
-    if (leaf && normal.y < 0) normal.negate();
+  const axisX = new Vector3(), axisY = new Vector3();
+  const source = new Float32Array(size * 3);
+  const links = new Int32Array(size * RAYS);
+  function gather(p, side) {
     point.fromArray(mesh, p).addScaledVector(tangent, 1/3).addScaledVector(bitangent, 1/3)
       .addScaledVector(normal, 0.012);
-    tangent.normalize();
-    bitangent.crossVectors(normal, tangent);
-    const incidence = normal.dot(sun);
-    let direct = Math.max(0, incidence);
-    if (leaf && incidence < 0) {
-      point.addScaledVector(normal, -0.024);
-      direct = -incidence * 0.48;
-    }
+    axisX.copy(tangent).normalize();
+    axisY.crossVectors(normal, axisX);
+    let direct = Math.max(0, normal.dot(sun));
     if (direct > 0) {
       direct *= skyVisibility(light, point);
       if (direct && intersect(mesh, point, sun, 100, true) >= 0) direct = 0;
     }
-    if (leaf && incidence < 0) point.addScaledVector(normal, 0.024);
     let sky = 0, ground = 0;
     for (let j = 0; j < RAYS; j++) {
-      const [x, y, z] = samples[j];
-      ray.copy(normal).multiplyScalar(z).addScaledVector(tangent, x).addScaledVector(bitangent, y);
-      const hit = intersect(mesh, point, ray, 48);
-      links[i*RAYS+j] = hit;
+      const [u, v, w] = samples[j];
+      ray.copy(axisX).multiplyScalar(u).addScaledVector(axisY, v).addScaledVector(normal, w);
+      const hit = intersect(mesh, point, ray, 48, false, sides);
+      links[side*RAYS+j] = hit;
       if (hit < 0) {
         const above = smooth(-0.14, 0.14, ray.y);
         sky += above / RAYS;
@@ -136,33 +134,61 @@ export function bakeTraceScene({ triangles, treeStart, leafStart = Infinity, riv
       }
     }
     for (let c = 0; c < 3; c++) {
-      const value = triangles[12*i+9+c] * (light.sun[c]*direct + light.sky[c]*sky + light.ground[c]*ground);
-      source[3*i+c] = mesh[p+3+c*4] = value;
-    }
-  }
-  // Jacobi iterations read the complete previous field. A closed black box stays
-  // black and a surface cannot reflect more than its albedo permits.
-  for (let bounce = 0; bounce < 2; bounce++) {
-    for (let i = 0; i < count; i++) {
-      let r = 0, g = 0, b = 0;
-      for (let j = i*RAYS; j < (i+1)*RAYS; j++) {
-        const p = links[j];
-        if (p < 0) continue;
-        r += mesh[p+3]; g += mesh[p+7]; b += mesh[p+11];
-      }
-      const k = i*12 + 9;
-      next[3*i] = source[3*i] + triangles[k] * r / RAYS;
-      next[3*i+1] = source[3*i+1] + triangles[k+1] * g / RAYS;
-      next[3*i+2] = source[3*i+2] + triangles[k+2] * b / RAYS;
-    }
-    for (let i = 0; i < count; i++) {
-      const p = addresses[i];
-      mesh[p+3] = next[3*i]; mesh[p+7] = next[3*i+1]; mesh[p+11] = next[3*i+2];
+      source[3*side+c] = light.sun[c]*direct + light.sky[c]*sky + light.ground[c]*ground;
     }
   }
   for (let i = 0; i < count; i++) {
-    const k = i*12 + 9;
-    triangles[k] = next[3*i]; triangles[k+1] = next[3*i+1]; triangles[k+2] = next[3*i+2];
+    const p = addresses[i], other = sides[2*Math.floor(p/12)+1];
+    tangent.fromArray(mesh, p+4);
+    bitangent.fromArray(mesh, p+8);
+    normal.crossVectors(tangent, bitangent).normalize();
+    gather(p, i);
+    if (other !== i) {
+      normal.negate();
+      gather(p, other);
+    }
+  }
+
+  // Each side reflects its own illumination and transmits a fraction
+  // of the opposite side's. Split the available energy before applying
+  // the pigment so even a perfectly white leaf conserves energy.
+  const share = 0.48 / (1 + 0.48);
+  const radiance = new Float32Array(3 * size);
+  const incident = new Float32Array(3 * size);
+  for (let bounce = 0; bounce <= 2; bounce++) {
+    incident.set(source);
+    if (bounce) {
+      for (let i = 0; i < size; i++) {
+        let r = 0, g = 0, b = 0;
+        for (let j = i*RAYS; j < (i+1)*RAYS; j++) {
+          const k = 3 * links[j];
+          if (k < 0) continue;
+          r += radiance[k]; g += radiance[k+1]; b += radiance[k+2];
+        }
+        incident[3*i] += r/RAYS;
+        incident[3*i+1] += g/RAYS;
+        incident[3*i+2] += b/RAYS;
+      }
+    }
+    for (let i = 0; i < count; i++) {
+      const other = sides[2*Math.floor(addresses[i]/12)+1];
+      for (let c = 0; c < 3; c++) {
+        const a = 3*i+c, b = 3*other+c, albedo = triangles[12*i+9+c];
+        const transfer = (incident[b] - incident[a]) * share;
+        radiance[a] = albedo * (incident[a] + transfer);
+        if (other !== i) radiance[b] = albedo * (incident[b] - transfer);
+      }
+    }
+  }
+  for (let i = 0; i < count; i++) {
+    const p = addresses[i], slot = Math.floor(p/12), other = sides[2*slot+1];
+    for (let c = 0; c < 3; c++) {
+      const front = radiance[3*i+c], back = radiance[3*other+c];
+      mesh[p+3+4*c] = front;
+      if (other !== i) materials[4*materials[4*slot+3]+c] = back;
+      // The cone tracer is direction independent.
+      triangles[12*i+9+c] = (front + back) * 0.5;
+    }
   }
   for (let i = treeStart; i < count; i++) mesh[addresses[i]+3] = -1 - mesh[addresses[i]+3];
   const solids = solidOpacityBytes();

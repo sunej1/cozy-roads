@@ -144,8 +144,11 @@ export function makeSoftwareTrace() {
         const red = load(p).w.toVar(), e1 = load(p.add(1)).toVar(), e2 = load(p.add(2)).toVar();
         const light = vec3(red.lessThan(0).select(red.negate().sub(1), red), e1.w, e2.w).toVar();
         if (relight) {
-          const material = load(end.add(p.div(3)));
-          const normal = e1.xyz.cross(e2.xyz).normalize();
+          const material = load(end.add(p.div(3))).toVar();
+          const normal = e1.xyz.cross(e2.xyz).normalize().toVar();
+          If(material.w.greaterThan(0).and(normal.dot(direction).greaterThan(0)), () => {
+            light.assign(load(end.add(int(material.w))).rgb);
+          });
           const position = origin.add(direction.mul(result.y));
           light.addAssign(relight(position, normal, material, direction));
         }

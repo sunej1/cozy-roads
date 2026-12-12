@@ -434,6 +434,22 @@ async function checkClosest(renderer) {
       }
     }
     log('Refracted stone material and path passed');
+    const leaf = bakeTraceScene({ triangles: panel(1, 1, 0), treeStart: 0, leafStart: 0,
+      light: { ...light, sun: [1,1,1] } });
+    scenery.upload(leaf.mesh, leaf.materials);
+    const radiance = scenery.relitTrace(() => vec3(0));
+    material.fragmentNode = Fn(() => {
+      const top = radiance(vec3(0,2,0), vec3(0,-1,0), 0, 2, false);
+      const bottom = radiance(vec3(0), vec3(0,1,0), 0, 2, false);
+      return vec4(top.r, bottom.r, top.g.add(bottom.g), 1);
+    })();
+    material.needsUpdate = true;
+    quad.render(renderer);
+    const [top, bottom, leak] = await renderer.readRenderTargetPixelsAsync(target, 0, 0, 4, 4);
+    if (Math.abs(top-172) > 1 || Math.abs(bottom-83) > 1 || leak !== 0) {
+      throw new Error('Two-sided diffuse transport failed ' + [top, bottom, leak]);
+    }
+    log('Two-sided foliage passed');
   } finally {
     renderer.setRenderTarget(null);
     material.dispose();

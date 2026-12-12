@@ -29,3 +29,20 @@ test('the leaf atlas controls foliage separately from bare branches', () => {
   assert.equal(leaves.attributes.position.count, 3);
   assert.equal(leaves.attributes.position.getY(0), 3);
 });
+
+test('foliage integrates only visible texture samples in linear light', () => {
+  const spray = alpha => {
+    const geometry = new BufferGeometry();
+    geometry.setAttribute('position', new Float32BufferAttribute([0,0,0, 1,0,0, 0,1,0], 3));
+    geometry.setAttribute('uv', new Float32BufferAttribute([0,0.5, 2/3,0.5, 0,0.5], 2));
+    const mesh = { geometry, material: { alphaTest: 0.4, map: { image: { width: 3, height: 1 } } } };
+    return treeTraceGeometry(mesh, true, new Uint8Array([128,0,0,255, 0,0,255,alpha, 0,255,0,255])).leaves;
+  };
+  const solid = spray(255), cut = spray(101);
+  const [r, g, b] = solid.userData.faceColors;
+  assert.ok(Math.abs(r - 0.75 * 0.21586) < 1e-5);
+  assert.equal(g, 0);
+  assert.equal(b, 0.25);
+  assert.ok(Math.abs(cut.userData.faceColors[0] - 0.21586) < 1e-5);
+  assert.equal(cut.userData.faceColors[2], 0);
+});
