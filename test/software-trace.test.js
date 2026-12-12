@@ -10,7 +10,7 @@ for (const kind of ['vehicle', 'scenery']) test(kind + ' BVH has enclosing bound
     source.set([x, 1, -7, x + 3, 1, -7, x, 2, -6, i, 0.25, 2.5], i * 12);
   }
   const addresses = kind === 'scenery' ? new Uint32Array(47) : undefined;
-  const tree = packTraceBVH(source, Infinity, addresses);
+  const tree = packTraceBVH(source, Infinity, addresses, kind === 'scenery');
   const seen = new Set();
   function visit(node, parent) {
     const escape = tree[4 * node + 3], count = tree[4 * node + 7];

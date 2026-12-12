@@ -87,7 +87,7 @@ const samples = Array.from({ length: RAYS }, (_, i) => {
 export function bakeTraceScene({ triangles, treeStart = triangles.length / 12, leafStart = Infinity, riverStart = Infinity, porousStart = treeStart, grassStart = treeStart, light }) {
   const count = triangles.length / 12;
   const addresses = new Uint32Array(count);
-  const mesh = packTraceBVH(triangles, treeStart, addresses);
+  const mesh = packTraceBVH(triangles, treeStart, addresses, true);
   // Append material data after the BVH in the same texture. Every triangle
   // spans three texels, so floor(address / 3) is unique even across headers.
   const slots = Math.ceil(mesh.length / 12);

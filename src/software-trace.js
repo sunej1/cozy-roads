@@ -1,6 +1,7 @@
+import { paneOptics } from './trace-gloss.js';
 import { traceFunction } from './trace-function.js';
 import { DataTexture, FloatType, RGBAFormat } from 'three/webgpu';
-import { If, Loop, float, int, ivec2, texture, uniform, vec2, vec3, vec4 } from 'three/tsl';
+import { Break, If, Loop, float, int, ivec2, texture, uniform, vec2, vec3, vec4 } from 'three/tsl';
 
 const WIDTH = 512;
 const LEAF_SIZE = 4;
@@ -66,7 +67,7 @@ function surfacePartition(order, bounds, packed) {
 
 // Nodes store two box corners, a forward escape address and a triangle count.
 // A leaf packs three texels per triangle: origin, edges, and RGB in their spare W lanes.
-export function packTraceBVH(triangles, treeStart = Infinity, addresses) {
+export function packTraceBVH(triangles, treeStart = Infinity, addresses, staticScene = false) {
   const count = triangles.length / 12;
   if (!Number.isInteger(count)) throw new RangeError('Expected 12 floats per tracing triangle');
   if (!count) return new Float32Array();
@@ -83,9 +84,9 @@ export function packTraceBVH(triangles, treeStart = Infinity, addresses) {
   }
 
   const packed = new Float32Array((count * 3 + (2 * count - 1) * 2) * 4);
-  // Only the streamed scenery has an address table and millions of
+  // Only the streamed scenery has millions of
   // secondary rays per update. Retain cheap midpoint splits for the car.
-  const partition = addresses && surfacePartition(order, bounds, packed);
+  const partition = staticScene && surfacePartition(order, bounds, packed);
   let next = 0;
   function build(start, end) {
     const header = next;
@@ -238,6 +239,53 @@ export function makeSoftwareTrace() {
     });
     return { normal, material, distance: result.x.greaterThanEqual(0).select(result.y, 0) };
   }
+  // Follow window crossings in depth order, ending at the first piece of
+  // bodywork or at a nearer scenery hit. Return premultiplied radiance and
+  // the fraction removed from the background (also the solar shadow).
+  const cabin = traceFunction(([origin, direction, reach]) => {
+    const rgb = vec3(0).toVar(), through = float(1).toVar();
+    const travelled = float(0).toVar();
+    Loop(6, () => {
+      const start = origin.add(direction.mul(travelled));
+      const result = intersect(start, direction, 0, reach.sub(travelled), false).toVar();
+      If(result.x.lessThan(0), () => { Break(); });
+      const p = int(result.x).toVar();
+      const e1 = load(p.add(1)).toVar(), e2 = load(p.add(2)).toVar();
+      If(e1.w.greaterThanEqual(0), () => {
+        rgb.addAssign(vec3(load(p).w, e1.w, e2.w).mul(through));
+        through.assign(0);
+        Break();
+      });
+      const index = end.add(int(e1.w.negate()).sub(1).mul(2)).toVar();
+      const pane = load(index).toVar();
+      const environment = load(index.add(1)).rgb;
+      const normal = e1.xyz.cross(e2.xyz).normalize();
+      const weights = paneOptics(normal.dot(direction), pane.w).toVar();
+      rgb.addAssign(pane.rgb.mul(weights.z).add(environment.mul(weights.x)).mul(through));
+      through.mulAssign(weights.y);
+      // The car BVH is scaled up by 20. Step 0.1 mm beyond coplanar seams.
+      travelled.addAssign(result.y.add(0.002));
+      If(through.lessThan(0.0001).or(travelled.greaterThanEqual(reach)), () => { Break(); });
+    });
+    return vec4(rgb, through.oneMinus());
+  }, { origin: 'vec3', direction: 'vec3', reach: 'float', return: 'vec4' });
+
+  function updateVehicle(triangles, panes) {
+    if (!panes.length) return upload(packTraceBVH(triangles));
+    const addresses = new Uint32Array(triangles.length / 12);
+    const packed = packTraceBVH(triangles, Infinity, addresses);
+    const glass = new Float32Array(panes.length * 8);
+    panes.forEach(({ face, opacity, environment }, i) => {
+      const p = addresses[face];
+      glass.set([packed[p+3], packed[p+7], packed[p+11], opacity], i*8);
+      glass.set(environment, i*8+4);
+      // Green is otherwise nonnegative in a vehicle. Keep the voxel
+      // source unmodified and reuse the hierarchy's existing texture.
+      packed[p+7] = -1-i;
+    });
+    upload(packed, glass);
+  }
+
   const closestHit = makeHit();
   const opaque = query => (...args) => {
     const hit = query(...args).toVar();
@@ -256,7 +304,7 @@ export function makeSoftwareTrace() {
     end.value = packed.length / 4;
   }
   return {
-    closestHit, surfaceHit, upload,
+    closestHit, surfaceHit, upload, cabin, updateVehicle, relitHit: makeHit,
     trace: opaque(closestHit),
     relitTrace: relight => opaque(makeHit(relight)),
     blocked(origin, direction, reach) {

@@ -47,25 +47,25 @@ export function sceneQuery(worldTrace, vehicle, toCar, boundsMin, boundsMax, wor
     const t0 = boundsMin.sub(p).mul(carInv), t1 = boundsMax.sub(p).mul(carInv);
     const lo = t0.min(t1), hi = t0.max(t1);
     const entry = lo.x.max(lo.y, lo.z, 0), exit = hi.x.min(hi.y, hi.z, reach);
+    if (vehicle.cabin) {
+      // A rail can pass through the vehicle bounds. Limit every glass
+      // crossing to the actual first world hit, not the box entrance.
+      const world = worldTrace(origin, dir, spread, end, skipTrees).toVar();
+      const found = world.a.greaterThan(0);
+      const limit = found.select(world.a, end).toVar();
+      const body = vec4(0).toVar();
+      If(entry.lessThan(exit.min(limit)), () => {
+        body.assign(vehicle.cabin(p.mul(CAR_TRACE_SCALE), d, limit.mul(CAR_TRACE_SCALE)));
+      });
+      return body.add(vec4(world.rgb, found.select(1,0)).mul(body.a.oneMinus()));
+    }
     const body = vec4(0).toVar();
     const limit = end.toVar();
     If(entry.lessThan(exit), () => {
-      const start = p.mul(CAR_TRACE_SCALE), length = reach.mul(CAR_TRACE_SCALE);
-      if (vehicle.closestHit) {
-        // The box only rejects misses. A road or a rail inside it can still
-        // be closer than the body, especially under a wheel arch or wing.
-        const car = vehicle.closestHit(start, d, spread, length, false).toVar();
-        If(car.a.greaterThan(0), () => {
-          body.assign(vec4(car.rgb, 1));
-          limit.assign(car.a.div(CAR_TRACE_SCALE).min(end));
-        });
-      } else {
-        body.assign(vehicle.trace(start, d, spread, length, false));
-        If(body.a.greaterThan(0.001), () => { limit.assign(entry.min(end)); });
-      }
+      body.assign(vehicle.trace(p.mul(CAR_TRACE_SCALE), d, spread, reach.mul(CAR_TRACE_SCALE), false));
+      If(body.a.greaterThan(0.001), () => { limit.assign(entry.min(end)); });
     });
     const hit = worldTrace(origin, dir, spread, limit, skipTrees).toVar();
-    if (vehicle.closestHit) return hit.a.greaterThan(0).select(hit, body);
     If(body.a.greaterThan(0.001), () => {
       hit.addAssign(body.mul(hit.a.oneMinus()));
       If(hit.a.lessThan(0.985).and(exit.lessThan(end)), () => {
@@ -84,7 +84,7 @@ export function makeTraceLighting(renderer, scene, camera, landscape, requestFra
   const min = uniform(new Vector3()), max = uniform(new Vector3());
   const rear = makeRearLighting(toCar, mesh);
   const rearMount = uniform(new Vector3()), rearPower = uniform(0);
-  const meshShadow = sceneQuery(mesh.trace, carMesh, toCar, min, max, 0.025, 0.025);
+  const meshShadow = sceneQuery(mesh.closestHit, carMesh, toCar, min, max, 0.025, 0.025);
   const coneQuery = sceneQuery(voxels.trace, carVoxels, toCar, min, max, 1.25, 0.07);
   const coneSun = sceneQuery(voxels.sunTrace, carVoxels, toCar, min, max, 1.25, 0.07);
   const projection = uniform(camera.projectionMatrixInverse.clone()), viewToWorld = uniform(camera.matrixWorld);
@@ -223,7 +223,7 @@ export function makeTraceLighting(renderer, scene, camera, landscape, requestFra
     return result;
   }, { beam: 'float', source: 'vec3', offset: 'vec3', return: 'float' });
   const lampReturn = headlightBounce(landscape.weather, center, beamQuery);
-  const illuminated = mesh.relitTrace(lampReturn);
+  const illuminated = mesh.relitHit(lampReturn);
   const meshQuery = sceneQuery(illuminated, carMesh, toCar, min, max, 0.025, 0.025);
   const query = traceFunction(([p, normal, direction, aperture, distance, useCones]) => {
     const hit = vec4(0).toVar();
@@ -341,6 +341,11 @@ export function makeTraceLighting(renderer, scene, camera, landscape, requestFra
           hit.assign(meshQuery(pos, facing, dir, 0, 5, false));
           If(hit.a.lessThan(0.001), () => {
             hit.assign(coneQuery(pos.add(dir.mul(2.5)), facing, dir, 0.60, 45.5, false));
+          }).ElseIf(hit.a.lessThan(1), () => {
+            // The near path already crossed the car. Gather only the
+            // remaining scenery so a window never filters the cone twice.
+            const behind = voxels.trace(pos.add(dir.mul(2.5)), dir, 0.60, 45.5, false);
+            hit.addAssign(behind.mul(hit.a.oneMinus()));
           });
         }).Else(() => {
           hit.assign(query(pos, facing, dir, 0.60, 48, method.equal(1)));
@@ -598,10 +603,10 @@ export function makeTraceLighting(renderer, scene, camera, landscape, requestFra
     const pose = [model.brakeIntensity, Math.round(rotation.y * 8),
       ...model.tires.flatMap(({ pivot }) => [Math.round(pivot.rotation.y * 8), Math.round(pivot.position.y * 12)])].join('/');
     if (model !== bakedCar || carLight !== climate || pose !== vehicleState) {
-      const lenses = [];
+      const lenses = [], panes = [];
       const triangles = vehicleTraceTriangles(model.root, {
         direction: sun.value, sun: sunRGB.value, sky: skyRGB.value, ground: groundRGB.value,
-      }, lenses);
+      }, lenses, panes);
       rear.update(lenses);
       min.value.set(Infinity, Infinity, Infinity); max.value.set(-Infinity, -Infinity, -Infinity);
       const vertex = new Vector3();
@@ -611,7 +616,7 @@ export function makeTraceLighting(renderer, scene, camera, landscape, requestFra
           min.value.min(vertex); max.value.max(vertex);
         }
       }
-      carMesh.update(triangles); carVoxels.update(triangles);
+      carMesh.updateVehicle(triangles, panes); carVoxels.update(triangles, undefined, panes);
       bakedCar = model; carLight = climate; vehicleState = pose;
     }
     model.root.updateMatrixWorld();

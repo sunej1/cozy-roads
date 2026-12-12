@@ -64,3 +64,15 @@ test('a thin non-tree blocker retains only its own fractional area under a crown
   bakeVoxels(triangles, grid, { solids, porousStart: 1, treeStart: 2 });
   assert.equal(solids[centre/4], 255);
 });
+
+test('a clear pane preserves sky reflection and compounds transmission until an opaque body fills the cell', () => {
+  const face = patch(4, 0, 0);
+  const grid = (count, glass) => bakeVoxels(new Float32Array(Array(count).fill(face).flat()), undefined, {
+    panes: Array.from({ length: glass }, (_, face) => ({ face, opacity: 0, environment: [4,0,0] })),
+  });
+  for (const n of [1,2]) {
+    const alpha = Math.round(255 * (1 - (12/13)**n));
+    assert.deepEqual([...grid(n,n).slice(centre,centre+4)], [alpha,0,0,alpha]);
+  }
+  assert.equal(grid(2,1)[centre+3],255);
+});

@@ -253,7 +253,7 @@ function readMap(map, uv, target) {
 // Transform the imported vehicle into the chassis frame. The GPU can move the
 // entire acceleration structure with a single inverse transform between builds.
 export const CAR_TRACE_SCALE = 20;
-export function vehicleTraceTriangles(root, { direction, sun, sky, ground }, rearFaces) {
+export function vehicleTraceTriangles(root, { direction, sun, sky, ground }, rearFaces, panes) {
   root.updateWorldMatrix(true, true);
   const inverse = root.matrixWorld.clone().invert(), local = new Matrix4();
   const toSun = direction.clone().transformDirection(inverse);
@@ -280,6 +280,11 @@ export function vehicleTraceTriangles(root, { direction, sun, sky, ground }, rea
       if (coords) uv.set((coords.getX(j)+coords.getX(k)+coords.getX(l))/3,
         (coords.getY(j)+coords.getY(k)+coords.getY(l))/3);
       light.copy(ground).lerp(sky, normal.dot(up)*0.5+0.5);
+      if (panes && material.userData.cabinGlass) {
+        // A thin pane's smooth reflected surroundings are approximated
+        // by the ambient field. Tint and direct light stay separate.
+        panes.push({ face: (data.length - 9)/12, opacity: material.opacity, environment: light.toArray() });
+      }
       const cosine = Math.max(0, normal.dot(toSun));
       light.r += sun.r * cosine;
       light.g += sun.g * cosine;

@@ -45,7 +45,7 @@ function clippedArea() {
 }
 
 // Pack the 3D mip chain side by side: both Three backends upload level zero of Data3DTexture.
-export function bakeVoxels(triangles, data = volumeBytes(), { solids, treeStart = Infinity, porousStart = Infinity } = {}) {
+export function bakeVoxels(triangles, data = volumeBytes(), { solids, treeStart = Infinity, porousStart = Infinity, panes } = {}) {
   if (triangles.length % 12) throw new RangeError('Expected 12 floats per tracing triangle');
   data.fill(0);
   const areaOf = clippedArea();
@@ -53,10 +53,24 @@ export function bakeVoxels(triangles, data = volumeBytes(), { solids, treeStart 
   // A post and a crown can share a cell. Accumulate non-tree coverage
   // independently so dropping the crown cannot turn the post into a wall.
   const detailArea = solids && porousStart < treeStart ? new Float32Array(SIZE ** 3) : null;
+  // A cone has no single incidence angle. Match the two-interface
+  // solution at normal incidence, then add optical depths by covered
+  // area so each crossing attenuates once regardless of tessellation.
+  const windows = panes?.length ? new Map() : null;
+  if (windows) {
+    for (const { face, opacity, environment } of panes) {
+      const filter = 1 - opacity;
+      const through = 0.96**2 * filter / (1 - (0.04*filter)**2);
+      const reflection = 0.04 * (1 + filter*through) / (1 - through);
+      const light = environment.map((sky, c) => (1-reflection)*triangles[face*12+9+c] + reflection*sky);
+      windows.set(face, { light, weight: -2*Math.log(Math.max(1e-6, through)) });
+    }
+  }
   solids?.fill(0);
   const triangle = new Triangle(), normal = new Vector3(), bounds = new Box3(), cell = new Box3();
   const vertices = [triangle.a, triangle.b, triangle.c], strides = [1, SIZE, SIZE * SIZE];
   for (let i = 0; i < triangles.length; i += 12) {
+    const pane = windows?.get(i/12);
     triangle.a.fromArray(triangles, i);
     triangle.b.fromArray(triangles, i + 3);
     triangle.c.fromArray(triangles, i + 6);
@@ -88,9 +102,10 @@ export function bakeVoxels(triangles, data = volumeBytes(), { solids, treeStart 
           if (area <= 1e-10) continue;
           const id = x * strides[u] + y * strides[v] + z * strides[w];
           const p = (id + Math.floor(id / SIZE) * (WIDTH - SIZE)) * 4;
-          for (let c = 0; c < 3; c++) sums[id*4+c] += area * triangles[i+9+c];
-          sums[id*4+3] += area;
-          if (i < porousStart * 12) data[p + 3] = 255;
+          const weight = pane ? pane.weight*area : area;
+          for (let c = 0; c < 3; c++) sums[id*4+c] += weight * (pane ? pane.light[c] : triangles[i+9+c]);
+          sums[id*4+3] += weight;
+          if (!pane && i < porousStart * 12) data[p + 3] = 255;
           if (solids && i < treeStart * 12) {
             if (i < porousStart * 12) solids[p / 4] = 255;
             else detailArea[id] += area;
@@ -205,9 +220,9 @@ export function makeVoxelTrace(splitTreeShadows = false) {
   }
   return {
     upload,
-    update(triangles, treeStart) {
+    update(triangles, treeStart, panes) {
       const mask = solids?.image.data;
-      upload(bakeVoxels(triangles, volume.image.data, { solids: mask, treeStart }), mask);
+      upload(bakeVoxels(triangles, volume.image.data, { solids: mask, treeStart, panes }), mask);
     },
     trace: makeQuery(false),
     sunTrace: splitTreeShadows ? makeQuery(true) : null,

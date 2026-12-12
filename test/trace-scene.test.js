@@ -180,3 +180,19 @@ test('long forecasts track road bends and elevation while off-road cameras keep 
   eye.x = -30;
   assert.deepEqual(predict().toArray(), [-24,24,-216]);
 });
+
+test('cabin data follows the indexed faces and keeps opaque paint out of the window list', () => {
+  const model = new Group();
+  const geometry = new BoxGeometry(1,1,1);
+  const glass = new MeshStandardMaterial({ transparent: true, opacity: 0.26 });
+  glass.userData.cabinGlass = true;
+  model.add(new Mesh(geometry, new MeshStandardMaterial()), new Mesh(geometry, glass));
+  const light = { sun: new Color(1,0,0), direction: new Vector3(0,1,0),
+    sky: new Color(0,0,1), ground: new Color(0,1,0) };
+  const panes = [];
+  const source = vehicleTraceTriangles(model, light, [], panes);
+  assert.deepEqual(panes.map(p => p.face), Array.from({ length: 12 }, (_, i) => 12+i));
+  assert.ok(panes.every(p => p.opacity === 0.26 && p.environment[0] === 0));
+  assert.ok(panes.some(p => source[p.face*12+9] > 0));
+  assert.ok(panes.some(p => p.environment[2] === 1));
+});
