@@ -43,3 +43,21 @@ test('fog follows the local terrain and headlights, and rain can run independent
   weather.update(0.01, camera, model, unexpectedHeightRead);
   assert.ok(Math.abs(weather.drops.array[0] + 1 - drop[0] - 0.014) < 0.0001);
 });
+
+test('traced lamps follow both measured lenses when the chassis turns and leans', () => {
+  const weather = new Weather(new Scene());
+  const camera = new PerspectiveCamera();
+  const root = new Object3D();
+  root.position.set(12, 5, -32);
+  root.rotation.set(0.08, 0.31, -0.14);
+  const model = { root, lampMount: new Vector3(0.75, 0.8, -2), lensCenter: new Vector3(0.53, 0.89, -1.62) };
+  weather.setHeadlights(true);
+  for (const traced of [false, true, false]) {
+    weather.update(0, camera, model, () => 0, traced);
+    for (const { side, light } of weather.headlights) {
+      const position = root.worldToLocal(light.position.clone());
+      position.x *= side;
+      assert.ok(position.distanceTo(traced ? model.lensCenter : model.lampMount) < 1e-8);
+    }
+  }
+});

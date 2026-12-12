@@ -3,7 +3,7 @@ import { glossyLobe } from './trace-gloss.js';
 import { makeTracePass } from './trace-pass.js';
 import { waterLighting } from './trace-water.js';
 import { makeRearLighting } from './trace-rear.js';
-import { headlightBounce } from './trace-lamps.js';
+import { frontEmission, headlightBounce } from './trace-lamps.js';
 import { traceAir } from './trace-air.js';
 import { coatCode, packDiffuse, unpackDiffuse, packResponse, unpackResponse } from './trace-material.js';
 import { cameraResponse, makeExposure } from './exposure.js';
@@ -104,6 +104,7 @@ export function makeTraceLighting(renderer, scene, camera, landscape, requestFra
     const dotVH = clearcoatNormalView.dot(positionViewDirection).clamp(0, 1);
     return F_Schlick({ f0: vec3(0.04), f90: float(1), dotVH }).mul(clearcoat).oneMinus();
   };
+  const lensHeight = uniform(0);
   const glossWeight = r => smoothstep(0.55, 0.82, r).oneMinus();
   // Remove only the actual environment reflection, leaving analytic lights
   // and emission intact. The ray integral supplies both hits and misses.
@@ -114,6 +115,13 @@ export function makeTraceLighting(renderer, scene, camera, landscape, requestFra
     const p = positionWorld.sub(center).abs();
     const edge = smoothstep(44, 62, p.x.max(p.y, p.z)).oneMinus().mul(landscape.traceEnabled);
     let radiance = output.rgb.sub(probe.mul(fog, edge)).max(0);
+    const lens = material.userData.lensReference;
+    if (lens) {
+      const local = toCar.mul(vec4(positionWorld.sub(center), 1)).xyz;
+      const eye = viewToWorld.mul(vec4(positionViewDirection, 0)).xyz;
+      const emission = frontEmission(landscape.weather, local, eye, diffuseColor.rgb.div(lens), lensHeight);
+      radiance = radiance.add(emission.mul(fog));
+    }
     const retro = material.userData.retro;
     if (retro) {
       const mask = retro === 'sheet' ? attribute('retro', 'float') : float(1);
@@ -516,6 +524,7 @@ export function makeTraceLighting(renderer, scene, camera, landscape, requestFra
     skyRGB.value.copy(landscape.skyLight.color).multiplyScalar(landscape.skyLight.intensity / Math.PI);
     groundRGB.value.copy(landscape.skyLight.groundColor).multiplyScalar(landscape.skyLight.intensity / Math.PI);
     sunRGB.value.copy(landscape.sun.color).multiplyScalar(power);
+    lensHeight.value = model.lensCenter.y;
     rearMount.value.copy(model.rearMount);
     rearPower.value = model.rearPower;
     const { rotation } = model.root;

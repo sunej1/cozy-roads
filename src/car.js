@@ -14,14 +14,27 @@ import trail from '../assets/vehicles/offroad.glb?url';
 // with emissiveIntensity = 4. Keep the lens texture and normalize its gain.
 const brakeReference = { wagon: 0.2123, retro: 0.1822, hyper: 2.08, trail: 0.6652, 930: 1.341, gt3rs: 2.8 };
 
+// Right-hand centres in chassis metres, from projected front triangles
+// weighted by the neutral part of the lens map. The opposite side mirrors X.
+// Some assets share a material with their indicators and lower fog lamps.
+const optics = {
+  wagon: ['Optics', 0.519, 0.637, -1.924],
+  retro: ['Optics', 0.442, 0.648, -2.079],
+  trail: ['Optics', 0.531, 0.893, -1.618],
+  930: ['930_lights', 0.640, 0.631, -1.753],
+  hyper: ['Light_White', 0.366, 0.403, -2.047],
+  gt3rs: ['Material_Headlight_Emissive', 0.700, 0.725, -1.671],
+};
+
 export async function loadVehicles() {
   const loader = new GLTFLoader().setMeshoptDecoder(MeshoptDecoder);
   const urls = { wagon, retro, hyper, trail, 930: turbo, gt3rs };
   const cars = await Promise.all(Object.values(urls).map(url => loader.loadAsync(url)));
-  return new Map(Object.keys(urls).map((id, i) => [id, makeVehicle(cars[i].scene, brakeReference[id])]));
+  return new Map(Object.keys(urls).map((id, i) => [id, makeVehicle(cars[i].scene, brakeReference[id], optics[id])]));
 }
 
-function makeVehicle(root, reference) {
+function makeVehicle(root, reference, [lensName, ...center]) {
+  const lensCenter = new THREE.Vector3(...center);
   const tires = [];
   let brakeLamp, rearPower = 0;
   const rearBounds = new THREE.Box3();
@@ -40,6 +53,13 @@ function makeVehicle(root, reference) {
   root.traverse((object) => {
     if (!object.isMesh) return;
     object.castShadow = object.receiveShadow = true;
+    object.material.userData.vehicle = true;
+    if (object.material.name === lensName) {
+      // The GT3 uses a uniform grey emitter. The 930 lens is tinted
+      // glass. Normalize their neutral signal before applying the beam.
+      object.material.userData.lensReference = lensName === 'Material_Headlight_Emissive'
+        ? object.material.color.r : lensName === '930_lights' ? 0.36 : 1;
+    }
     if (object.material.name === 'RearLamps' || object.material.name === 'Light_Red') {
       brakeLamp = object.material;
       brakeLamp.userData.rearLens = true;
@@ -58,7 +78,7 @@ function makeVehicle(root, reference) {
   const shadow = new THREE.Mesh(new THREE.PlaneGeometry(width, length).rotateX(-Math.PI / 2), shadowMaterial);
   root.rotation.order = 'YXZ';
   return {
-    root, bounds,
+    root, bounds, lensCenter,
     lampMount: new THREE.Vector3(width * 0.36, bounds.min.y + height * 0.48, bounds.min.z + 0.17),
     rearMount: new THREE.Vector3(rearBounds.max.x * 0.83, (rearBounds.max.y + rearBounds.min.y) * 0.5, rearBounds.max.z),
     get rearPower() { return rearPower; },

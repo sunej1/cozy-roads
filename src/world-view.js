@@ -959,9 +959,9 @@ export class WorldView {
     }
   }
 
-  animate(time, camera, car, model) {
+  animate(time, camera, car, model, traced = false) {
     if (this.season === 'autumn') this.seasonalGround.updateBeds(camera.position, this.chunks, this.terrainRevision);
-    this.weather.update(time, camera, model, (s, x) => this.surfaceHeight(s, x));
+    this.weather.update(time, camera, model, (s, x) => this.surfaceHeight(s, x), traced);
     if (this.puddles.material.visible) {
       // One mirror follows the local grade; distant pools fade before the road bends away from that plane.
       const s = -camera.position.z;

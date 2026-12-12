@@ -351,7 +351,7 @@ function applyClimate(persist) {
     history.replaceState(history.state, '', url);
     landscape.update(freecam ?? car, low, true);
     poseScene(1);
-    landscape.animate(performance.now() / 1000, camera, freecam ?? car, model);
+    landscape.animate(performance.now() / 1000, camera, freecam ?? car, model, ui.lighting.value !== 'current');
   }
   needsRender = true;
 }
@@ -659,7 +659,7 @@ async function frame(now) {
     // A worker upload can request another draw long after pausing. Do not
     // advance the sky then and trigger a second weather bake on a slow GPU.
     const time = !isMoving() && ui.lighting.value !== 'current' ? landscape.clouds.clock.value : now / 1000;
-    landscape.animate(time, camera, focus, model);
+    landscape.animate(time, camera, focus, model, ui.lighting.value !== 'current');
     if (useCinematic) {
       if (isMoving() && resolutionBudget.observe(delta)) applyRenderScale();
       cinematic.render();
@@ -868,7 +868,7 @@ async function initialize() {
   mode = 'ready';
   poseScene(1);
   await renderer.compileAsync(scene, camera);
-  landscape.animate(performance.now() / 1000, camera, car, model);
+  landscape.animate(performance.now() / 1000, camera, car, model, ui.lighting.value !== 'current');
   // Initialize the shadow map and PBR lookups before the depth-dependent effects.
   renderer.render(scene, camera);
   if (useCinematic) cinematic.render();

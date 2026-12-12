@@ -28,7 +28,14 @@ export class Weather {
       light.visible = false;
       scene.add(light, light.target);
       const origin = uniform(light.position);
-      light.colorNode = Fn(() => {
+      // Three bypasses the projected beam inside the light camera's near
+      // plane. Keep it inside the housing, including on recessed lamps.
+      light.shadow.camera.near = 0.001;
+      light.shadow.camera.updateProjectionMatrix();
+      light.colorNode = Fn((_, builder) => {
+        // The point approximation sits behind parts of the grille. The
+        // lens itself is shaded from its map, not by the lamp inside it.
+        if (builder.context.traceBeam && builder.material.userData.vehicle) return float(0);
         const offset = positionWorld.sub(origin).toVar();
         return visibleBeam(this.lowBeam(offset), origin, offset);
       });
@@ -157,7 +164,7 @@ export class Weather {
     this.shower.visible = rain;
   }
 
-  update(time, camera, model, height) {
+  update(time, camera, model, height, traced = false) {
     this.clock.value = time;
     if (this.beam.value) {
       const { root, lampMount } = model;
@@ -166,7 +173,7 @@ export class Weather {
       this.up.value.set(0, 1, 0).transformDirection(root.matrixWorld);
       this.right.value.set(1, 0, 0).transformDirection(root.matrixWorld);
       for (const { light, side } of this.headlights) {
-        light.position.copy(lampMount);
+        light.position.copy(traced ? model.lensCenter : lampMount);
         light.position.x *= side;
         light.position.applyMatrix4(root.matrixWorld);
         light.target.position.copy(light.position).addScaledVector(this.aim.value, 20).addScaledVector(this.up.value, -0.7);

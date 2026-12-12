@@ -1,5 +1,17 @@
 import { If, float, getDistanceAttenuation, smoothstep, uniform, vec3 } from 'three/tsl';
 
+// Visible light on the actual front lens. Reject coloured turn indicators
+// and the separate fog lamps. The dipped beam has a sharp vertical cutoff,
+// while scattering inside the housing remains visible from higher angles.
+export function frontEmission(weather, local, toEye, tint, height) {
+  const lens = smoothstep(0.105, 0.135, local.y.sub(height).abs()).oneMinus()
+    .mul(smoothstep(1.1, 1.5, local.z.negate()));
+  const neutral = tint.r.min(tint.g, tint.b).clamp(0, 1);
+  const axis = weather.aim.dot(toEye).clamp(0, 1);
+  const intensity = weather.lowBeam(toEye.mul(12)).mul(36).add(axis.pow(14).mul(7), axis.mul(0.35));
+  return vec3(1, 0.79, 0.51).mul(neutral.pow(1.5), intensity, weather.beam, lens);
+}
+
 // Extra return above the diffuse component. The squared chord between
 // surface-to-eye and surface-to-lamp stays accurate at small observation
 // angles. These are visual fits, not measured sheeting or paint grades.

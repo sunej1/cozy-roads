@@ -18,7 +18,7 @@ import { makeSoftwareTrace } from '../src/software-trace.js';
 import { sceneQuery } from '../src/trace-lighting.js';
 import { CAR_TRACE_SCALE } from '../src/trace-scene.js';
 import { Weather } from '../src/weather.js';
-import { headlightBounce } from '../src/trace-lamps.js';
+import { frontEmission, headlightBounce } from '../src/trace-lamps.js';
 import { bakeTraceScene } from '../src/trace-radiance.js';
 import { makeVoxelTrace } from '../src/voxel-trace.js';
 
@@ -331,6 +331,30 @@ async function checkHeadlights(renderer) {
       }
     }
     log('Headlamp return angle, wet paint, mask and occlusion passed');
+    const height = uniform(0.65), z = uniform(-2), blue = uniform(1);
+    material.fragmentNode = Fn(() => {
+      const eye = vec3(0,slope,-1).normalize();
+      const output = frontEmission(weather, vec3(0.6,height,z), eye, vec3(1,1,blue), float(0.65));
+      return vec4(output.div(48), 1);
+    })();
+    material.needsUpdate = true;
+    for (const [on, dy, y, depth, tint, low, high] of [
+      [true,-0.08,0.65,-2,1,210,240], [true,0.12,0.65,-2,1,28,48],
+      [false,-0.08,0.65,-2,1,0,0], [true,-0.08,0.35,-2,1,0,0],
+      [true,-0.08,0.65,2,1,0,0], [true,-0.08,0.65,-2,0,0,0],
+    ]) {
+      weather.setHeadlights(on);
+      height.value = y;
+      slope.value = dy;
+      z.value = depth;
+      blue.value = tint;
+      quad.render(renderer);
+      const [r,g,b] = await renderer.readRenderTargetPixelsAsync(target, 0, 0, 4, 4);
+      if (r < low || r > high || (r ? !(r > g && g > b) : g+b !== 0)) {
+        throw new Error('Front optic failed ' + [on,dy,y,depth,tint,r,g,b]);
+      }
+    }
+    log('Front lens cutoff, colour, height and mounting side passed');
   } finally {
     renderer.setRenderTarget(null);
     weather.ground.dispose();
