@@ -655,7 +655,10 @@ function frame(now) {
     }
     landscape.tracks.update(model.root, model.tires, grounded && !landscape.winter.value, focus);
     landscape.tracks.pressBody(model.root, model.grassFootprint, car.clearance < 0.025 && !landscape.winter.value, dt);
-    landscape.animate(now / 1000, camera, focus, model);
+    // A worker upload can request another draw long after pausing. Do not
+    // advance the sky then and trigger a second weather bake on a slow GPU.
+    const time = !isMoving() && ui.lighting.value !== 'current' ? landscape.clouds.clock.value : now / 1000;
+    landscape.animate(time, camera, focus, model);
     if (useCinematic) {
       if (isMoving() && resolutionBudget.observe(delta)) applyRenderScale();
       cinematic.render();
