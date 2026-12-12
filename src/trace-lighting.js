@@ -172,19 +172,6 @@ export function makeTraceLighting(renderer, scene, camera, landscape, requestFra
     return blocked;
   }, { p: 'vec3', n: 'vec3', direction: 'vec3', skipTrees: 'bool', return: 'float' });
   beauty.contextNode = context({
-    crownLight: (paint, leaves, backlight, sunVisibility) => {
-      // Each leaf spray represents many orientations. Low-angle light also
-      // filters through the gaps and scatters across the whole crown, even
-      // when the normal of one card faces away from the illuminated sky.
-      const low = smoothstep(0.18, 0.37, sun.y).oneMinus().mul(landscape.night.oneMinus());
-      const diffuse = skyRGB.mul(vec3(0.97, 1.05, 0.45));
-      const warm = sunRGB.mul(vec3(0.45, 0.76, 0.48), sunVisibility);
-      const transmitted = paint.clamp(0, 1).pow(0.91).mul(diffuse.add(warm), backlight.mul(0.52).add(0.35));
-      // A fraction of the canopy light returns to the bark as diffuse fill.
-      // No transmitted lobe on the trunks or on bare winter branches.
-      const fill = paint.mul(skyRGB, vec3(0.52, 0.39, 0.22), normalWorld.y.mul(0.32).add(0.92));
-      return mix(fill, transmitted, leaves).mul(low, landscape.winter.oneMinus());
-    },
     traceWater: waterLighting(landscape, mesh, sunRGB, skyRGB, sunOcclusion),
     traceBeam: (beam, origin, offset) => beamQuery(beam, origin, offset),
     traceRain: (p, toEye) => {
