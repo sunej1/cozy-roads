@@ -1,5 +1,5 @@
 import { HalfFloatType, RenderTarget } from 'three/webgpu';
-import { Fn, Loop, float, ivec2, luminance, mix, rtt, screenUV, texture, uniform, vec2, vec4 } from 'three/tsl';
+import { Fn, Loop, float, ivec2, luminance, mix, rtt, screenUV, smoothstep, texture, uniform, vec2, vec3, vec4 } from 'three/tsl';
 
 // Meter the scene in stops. A centre-weighted geometric mean gives the road more
 // influence than the skyline, without letting a black tyre or bright lamp set exposure.
@@ -43,4 +43,19 @@ export function makeExposure(renderer, beauty) {
       renderer.copyTextureToTexture(meter.value, history.texture);
     },
   };
+}
+
+// Shape the response around middle gray before AgX rolls off bright lights.
+// Ease the contrast and chroma in dim moonlight so unlit asphalt and dark
+// paint still have detail while headlights retain their color.
+export function cameraResponse(scene, gain, night) {
+  return Fn(() => {
+    const light = scene.mul(gain).max(0).toVar();
+    const value = luminance(light).max(0.00001).toVar();
+    const dark = smoothstep(0.015, 0.19, value).oneMinus().mul(night);
+    const contrast = value.div(0.18).clamp(0.02, 8).pow(mix(0.21, 0.015, dark));
+    const saturation = mix(1.26, 0.68, dark);
+    const tint = mix(vec3(1), vec3(0.76, 0.91, 1.15), dark);
+    return mix(vec3(value), light, saturation).max(0).mul(contrast, tint);
+  })();
 }

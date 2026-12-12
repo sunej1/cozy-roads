@@ -1,3 +1,4 @@
+import { cameraResponse } from './exposure.js';
 import { RenderPipeline } from 'three/webgpu';
 import { color, context, float, mix, mrt, normalView, output, pass, rtt, screenUV, texture, uniform, velocity, vec4 } from 'three/tsl';
 import { bloom } from 'three/addons/tsl/display/BloomNode.js';
@@ -77,14 +78,28 @@ export function cinematicFinish(renderer, camera, landscape, beauty, fogged, mot
   }
   // The traced scene already includes shadowed aerial scattering. Bloom must
   // see the same occlusion and reflective highlights as the final image.
-  const glare = bloom(traced?.source ?? base, 0.17, 0.40, 1.34).setResolutionScale(0.33);
-  const highlight = glare.rgb.div(glare.rgb.mul(15).add(1));
+  let highlight;
+  if (traced) {
+    const light = traced.source.rgb;
+    // Bound the energy of a subpixel solar disc before filtering and retain
+    // the spectral ratios of red lenses and warm headlight reflections.
+    const peak = light.r.max(light.g, light.b);
+    const bounded = light.div(peak.div(24).add(1));
+    const threshold = mix(1.02, 0.11, landscape.night);
+    const glare = bloom(vec4(bounded, 1), 0.105, 0.34, threshold).setResolutionScale(0.66);
+    glare.smoothWidth.value = 0.15;
+    highlight = glare.rgb;
+  } else {
+    const glare = bloom(base, 0.17, 0.40, 1.34).setResolutionScale(0.33);
+    highlight = glare.rgb.div(glare.rgb.mul(15).add(1));
+  }
   // Reproject the lit scene so the half-resolution lighting samples share the surface's history.
   const shaded = rtt(vec4(fogged.add(air, highlight), base.a), null, null, { depthBuffer: false });
   const resolve = taau(shaded, depth, motion, camera);
   resolve.currentFrameWeight = 0.105;
   // Moving drops need current-frame color; the scene depth behind them belongs to the background.
-  const result = vec4(mix(resolve.rgb, base.rgb.add(highlight), rainMask).mul(exposure), 1);
+  const scene = mix(resolve.rgb, base.rgb.add(highlight), rainMask);
+  const result = vec4(traced ? cameraResponse(scene, exposure, landscape.night) : scene, 1);
   const pipeline = new RenderPipeline(renderer, result);
   let powder;
   return {
