@@ -5,8 +5,8 @@ import { traceFunction } from './trace-function.js';
 // Integrate the same radiance field for substrate and coating. Sample the
 // visible distribution instead of discarding facets hidden from the eye.
 // Dupuy & Benyoub, Sampling Visible GGX Normals with Spherical Caps (HPG 2023).
-export function glossyLobe(query, distant, method, count, radial) {
-  return traceFunction(([pos, n, v, tangent, bitangent, rough, f0, rotation, irradiance]) => {
+export function glossyLobe(query, distant, method, radial) {
+  return traceFunction(([pos, n, v, tangent, bitangent, rough, f0, rotation, irradiance, count]) => {
     const nv = n.dot(v).clamp(0.0001, 1).toVar();
     const alpha = rough.pow2().max(0.001).toVar();
     const stretched = v.mul(alpha).add(n.mul(nv, alpha.oneMinus())).normalize().toVar();
@@ -50,7 +50,7 @@ export function glossyLobe(query, distant, method, count, radial) {
     const compensation = f0.greaterThanEqual(1).select(vec3(trapped), multiple);
     return gloss.div(float(count)).add(irradiance.mul(compensation));
   }, { pos: 'vec3', n: 'vec3', v: 'vec3', tangent: 'vec3', bitangent: 'vec3',
-    rough: 'float', f0: 'vec3', rotation: 'float', irradiance: 'vec3', return: 'vec3' });
+    rough: 'float', f0: 'vec3', rotation: 'float', irradiance: 'vec3', count: 'int', return: 'vec3' });
 }
 
 // Air / tinted glass / air with locally parallel faces. Treat the asset opacity
@@ -82,7 +82,7 @@ export function vehicleReflection({ terminal, distant, toWorld, scale, phase, ra
   // small changes in the reflected normal show up as bands on the door.
   const turn = 2*Math.PI*0.754877666;
   const shift = angle => radial.add(angle.sub(phase).mul(0.569840291/turn)).fract();
-  const sample = glossyLobe(terminal, distant, int(0), int(2), shift);
+  const sample = glossyLobe(terminal, distant, int(0), shift);
   return traceFunction(([point, normal, direction, paint, finish, pane, index]) => {
     const rotation = phase.add(index.mul(turn)).toVar();
     const pos = toWorld.mul(vec4(point.div(scale), 1)).xyz.toVar();
@@ -99,7 +99,7 @@ export function vehicleReflection({ terminal, distant, toWorld, scale, phase, ra
       direct.assign(sunlight.mul(nl, visible(pos)));
     });
     const layer = (f0, rough, rotation) => {
-      const reflected = sample(pos, n, v, tangent, bitangent, rough, f0, rotation, ambient);
+      const reflected = sample(pos, n, v, tangent, bitangent, rough, f0, rotation, ambient, int(2));
       // The sun uniform already includes 1/pi. Broaden the GGX peak
       // by the angular radius of the source for smooth trim and mirrors.
       const a2 = rough.pow4().add(SOLAR_RADIUS**2).toVar();

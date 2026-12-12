@@ -1278,21 +1278,23 @@ async function checkGlass(renderer) {
 }
 
 async function checkGloss(renderer) {
+  const samples = uniform(6, 'int');
   const cover = uniform(0);
   const query = () => vec4(cover, 0, 0, cover);
   const sky = { sample: () => vec3(0, 0.48, 0) };
-  const integrate = glossyLobe(query, sky, uniform(0, 'int'), uniform(6, 'int'), float(0.5));
+  const integrate = glossyLobe(query, sky, uniform(0, 'int'), float(0.5));
   const material = new NodeMaterial();
   material.fragmentNode = Fn(() => {
     const n = vec3(0, 1, 0);
-    const color = integrate(vec3(0), n, n, vec3(1,0,0), vec3(0,0,1), 0.02, vec3(0.04), 0, vec3(0));
+    const color = integrate(vec3(0), n, n, vec3(1,0,0), vec3(0,0,1), 0.02, vec3(0.04), 0, vec3(0), samples);
     return vec4(color.mul(20), 1);
   })();
   const quad = new QuadMesh(material);
   const target = new RenderTarget(4, 4, { depthBuffer: false });
   renderer.setRenderTarget(target);
   try {
-    for (const amount of [0, 0.5, 1]) {
+    for (const count of [1, 3, 6]) for (const amount of [0, 0.5, 1]) {
+      samples.value = count;
       cover.value = amount;
       quad.render(renderer);
       const [r,g,b] = await renderer.readRenderTargetPixelsAsync(target, 0, 0, 4, 4);
@@ -1302,10 +1304,10 @@ async function checkGloss(renderer) {
       log('Coat at coverage ' + amount + ' returned ' + [r,g,b]);
     }
     const rough = uniform(0), eye = uniform(new Vector3());
-    const furnace = glossyLobe(() => vec4(1), sky, uniform(0, 'int'), uniform(6, 'int'), float(0.5));
+    const furnace = glossyLobe(() => vec4(1), sky, uniform(0, 'int'), float(0.5));
     material.fragmentNode = Fn(() => {
       const n = vec3(0,1,0);
-      const returned = furnace(vec3(0), n, eye, vec3(1,0,0), vec3(0,0,1), rough, vec3(1,0.5,0.04), 0, vec3(1));
+      const returned = furnace(vec3(0), n, eye, vec3(1,0,0), vec3(0,0,1), rough, vec3(1,0.5,0.04), 0, vec3(1), samples);
       // Half intensity leaves room to detect surplus energy as well as loss.
       return vec4(returned.mul(0.5), 1);
     })();

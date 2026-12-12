@@ -180,10 +180,12 @@ export function makeTraceLighting(renderer, scene, camera, landscape, requestFra
   const broadWeight = (r, leaf) => glossWeight(r).oneMinus().mul(leaf ? leaf.select(0, 0.88) : 0.88);
   // Remove only the actual environment reflection, leaving analytic lights
   // and emission intact. The ray integral supplies both hits and misses.
-  // A sparse specular sample can cover an entire branch on the car.
-  // Keep the filtered environment under it and replace only its local
-  // share, using the same fraction on both sides of the energy balance.
-  const localGloss = landscape.traceMotion.mul(-0.64).add(1);
+  const method = uniform(0, 'int'); // 0 software, 1 voxel, 2 combined
+  // Combined uses extra glossy samples on the vehicle. Replace the entire
+  // probe contribution there so it cannot light the cabin through the
+  // rear window. Other modes retain a filtered environment in motion.
+  const drivingCombined = method.equal(2).and(landscape.traceMotion.greaterThan(0));
+  const localGloss = method.equal(2).select(float(1), landscape.traceMotion.mul(-0.64).add(1));
   const withoutProbe = Fn((_, { material }) => {
     if (!physical(material)) return output;
     let probe = specularSky.mul(glossWeight(roughness));
@@ -305,7 +307,6 @@ export function makeTraceLighting(renderer, scene, camera, landscape, requestFra
   const radial = uniform(0.5);
   const airSteps = uniform(32, 'int'), reconstruct = uniform(0);
   let driving = false, sceneScale = 1, lightingScale = 1;
-  const method = uniform(0, 'int'); // 0 software, 1 voxel, 2 combined
   // Cast toward the receiving surface, omitting the chassis that houses each lamp.
   // Rays stop just before the receiver to avoid a road face blocking its own light.
   const beams = temporal ? beamDepths(mesh, landscape.weather, center) : null;
@@ -490,7 +491,7 @@ export function makeTraceLighting(renderer, scene, camera, landscape, requestFra
   const glossy = chooseQuery(reflectionQuery(finishHit), glossyCones);
   const glossQuery = (p,n,d,spread,reach,cones,i) =>
     glossy(p,n,d,spread,reach,cones.or(broadCones.and(spread.greaterThan(0.015))),i);
-  const integrateGloss = glossyLobe(glossQuery, distant, method, glossCount, radial);
+  const integrateGloss = glossyLobe(glossQuery, distant, method, radial);
   const detail = detailQuery(base, pigment, depth, clip, projection, viewToWorld);
   const shift = uniform(new Vector2());
   const compute = fullResolution => Fn(() => {
@@ -523,17 +524,31 @@ export function makeTraceLighting(renderer, scene, camera, landscape, requestFra
       const { paint, indirect } = unpackDiffuse(samplePigment.rgb, sampleBase.rgb, layered);
       const response = unpackResponse(vec3(sampleSurface.zw, samplePigment.a.abs()));
       const albedo = paint.mul(response.metalness.oneMinus()).toVar();
+      const local = toCar.mul(vec4(pos, 1)).xyz.toVar();
+      const gap = min.sub(local).max(local.sub(max)).max(0).length().toVar();
+      // Two broad cones can both hit the chassis and remove all sky
+      // behind the wheels. Add a separate stratum of short mesh rays.
+      // Fade only the extra samples so the original directions stay fixed.
+      const contactRays = 4;
+      const contact = drivingCombined.and(sampleMotion.z.greaterThan(0));
+      const detailLevel = contact.select(smoothstep(0.45, 1.8, gap).oneMinus()
+        .mul(smoothstep(0.25, 0.65, facing.y)), float(0)).toVar();
+      const sampleCount = rayCount.add(detailLevel.greaterThan(0).select(int(contactRays), int(0))).toVar();
+      const totalWeight = float(rayCount).add(detailLevel.mul(contactRays)).toVar();
       // Integrate a cosine-weighted hemisphere. A hit replaces the corresponding
       // part of the sky and hemisphere lights, including when the hit is black.
       const reflectedSky = vec3(0).toVar();
       const bounce = vec3(0).toVar(), open = vec3(0).toVar(), occluded = vec3(0).toVar();
-      Loop({ start: int(0), end: rayCount, type: 'int' }, ({ i }) => {
-        const r2 = float(i).add(radial).div(float(rayCount)).toVar();
+      Loop({ start: int(0), end: sampleCount, type: 'int' }, ({ i }) => {
+        const additional = i.greaterThanEqual(rayCount);
+        const share = additional.select(detailLevel, float(1)).toVar();
+        const r2 = additional.select(float(i.sub(rayCount)).add(radial).div(contactRays),
+          float(i).add(radial).div(float(rayCount))).toVar();
         const angle = float(i).mul(2.39996323).add(phase).toVar();
         const dir = facing.mul(r2.oneMinus().sqrt()).add(
           tangent.mul(angle.cos()).add(bitangent.mul(angle.sin())).mul(r2.sqrt())).normalize().toVar();
         const hit = vec4(0).toVar();
-        If(method.equal(2).and(landscape.traceMotion.equal(0)), () => {
+        If(method.equal(2).and(landscape.traceMotion.equal(0).or(additional)), () => {
           // Split the path: triangle detail for nearby contacts, filtered radiance further away.
           hit.assign(meshQuery(pos, facing, dir, 0, 5, false));
           If(hit.a.lessThan(0.001), () => {
@@ -554,15 +569,15 @@ export function makeTraceLighting(renderer, scene, camera, landscape, requestFra
         const hemi = mix(groundRGB, skyRGB, smoothstep(-0.25, 0.25, dir.y));
         const sky = landscape.skyProbe.sample(dir).mul(0.48).toVar();
         const ambient = hemi.add(sky);
-        reflectedSky.addAssign(sky.mul(hit.a.oneMinus()));
-        open.addAssign(ambient);
-        occluded.addAssign(ambient.mul(hit.a));
-        bounce.addAssign(hit.rgb);
+        reflectedSky.addAssign(sky.mul(hit.a.oneMinus(), share));
+        open.addAssign(ambient.mul(share));
+        occluded.addAssign(ambient.mul(hit.a, share));
+        bounce.addAssign(hit.rgb.mul(share));
       });
       // Weight the fraction of blocked sky per channel. Only the diffuse
       // environment term can be removed, even on glowing or directly lit paint.
       const lost = indirect.mul(occluded.div(open.max(0.00001)).min(1)).toVar();
-      delta.addAssign(bounce.mul(albedo, 0.96).div(float(rayCount)));
+      delta.addAssign(bounce.mul(albedo, 0.96).div(totalWeight));
       If(response.leaf, () => {
         // Integrate the reverse hemisphere separately. An occluding twig can
         // block the skylight behind a leaf while its camera side stays open.
@@ -609,7 +624,7 @@ export function makeTraceLighting(renderer, scene, camera, landscape, requestFra
       });
       // Reuse the cosine integral for light redistributed between facets.
       // The hemisphere fill does not belong to the specular environment.
-      const irradiance = bounce.add(reflectedSky).div(float(rayCount)).toVar();
+      const irradiance = bounce.add(reflectedSky).div(totalWeight).toVar();
       const glass = sampleMotion.z.lessThan(0).and(layered);
       const fresnel = mix(vec3(0.04), paint, glass.select(0, response.metalness));
       // The broad lobe returns incident bounce in place of blocked sky.
@@ -626,22 +641,24 @@ export function makeTraceLighting(renderer, scene, camera, landscape, requestFra
       });
       const coating = layered.select(0, response.coat).toVar();
       const v = eye.negate();
+      // The pane lobe is narrow. Spend a second sample on the broader
+      // paint and clearcoat reflections that otherwise flash on bends.
+      const painted = drivingCombined.and(sampleMotion.z.lessThan(0)).and(layered.not());
+      const glossySamples = painted.select(int(2), glossCount);
       const top = vec3(0).toVar();
       const transmission = float(1).toVar();
       If(coating.greaterThan(0), () => {
         const dotVH = facing.dot(v).clamp(0, 1);
         const f = F_Schlick({ f0: vec3(0.04), f90: float(1), dotVH });
         transmission.assign(f.x.mul(coating).oneMinus());
-        const glossy = integrateGloss(pos, facing, v, tangent, bitangent, response.coatRoughness, vec3(0.04), phase, irradiance);
+        const glossy = integrateGloss(pos, facing, v, tangent, bitangent, response.coatRoughness, vec3(0.04), phase, irradiance, glossySamples);
         top.assign(glossy.mul(coating));
       });
       const specular = vec3(0).toVar();
       If(response.roughness.lessThan(0.82), () => {
-        const glossy = integrateGloss(pos, facing, v, tangent, bitangent, response.roughness, fresnel, phase.add(1.618034), irradiance);
+        const glossy = integrateGloss(pos, facing, v, tangent, bitangent, response.roughness, fresnel, phase.add(1.618034), irradiance, glossySamples);
         specular.assign(glossy.mul(glossWeight(response.roughness), glossLayer));
       });
-      const local = toCar.mul(vec4(pos, 1)).xyz.toVar();
-      const gap = min.sub(local).max(local.sub(max)).max(0).length();
       // Apply the same share to incoming bounce and displaced skylight.
       // Preserve directional lights, rear lamps and sharp reflections.
       const confidence = groundSkyShare({
