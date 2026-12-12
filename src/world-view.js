@@ -930,7 +930,7 @@ export class WorldView {
     this.skyLight.color.set(this.cozy.value ? '#e6d7ee' : '#c2d9f6').lerp(this.skyTint.value,0.35);
     this.skyLight.groundColor.set(plants.winter ? '#bfcee0' : '#938970');
     this.sky.showSunDisc.value = 1 - this.weather.rain.value;
-    this.skyProbe.update(this.renderer, this.sky.position, this.skyLight.groundColor, light.ambient * 0.32);
+    this.skyProbe.update(this.renderer, this.sky.position, this.skyLight.groundColor, light.ambient * 0.32, this.clouds.clock.value);
     this.skyLight.intensity = (this.cozy.value ? 1.14 : 0.82) * light.ambient;
     this.sun.color.set(light.sun);
     this.lowSun.color.copy(this.sun.color);
@@ -990,6 +990,7 @@ export class WorldView {
     windTime.value = time;
     this.water.clock.value = time;
     this.clouds.clock.value = time;
+    this.skyProbe.follow(this.renderer, camera.position, time);
     const s = car.s + Math.cos(car.heading) * 31;
     const x = car.x + Math.sin(car.heading) * 31;
     const target = this.sun.target.position.set(x, this.surfaceHeight(s, x), -s);

@@ -1,5 +1,5 @@
 import { DataUtils, Vector3 } from 'three/webgpu';
-import { CLOUD_BOTTOM, CLOUD_TOP, CLOUD_LAYERS, CLOUD_SCALE_X, CLOUD_SCALE_Z, CLOUD_WIDTH } from './cloud-field.js';
+import { CLOUD_BOTTOM, CLOUD_TOP, CLOUD_LAYERS, CLOUD_SCALE_X, CLOUD_SCALE_Z, WIND_X, WIND_Z, CLOUD_WIDTH } from './cloud-field.js';
 import { bankDensity, bankSun } from './trace-mist.js';
 import { mix, smooth } from './route.js';
 import { packTraceBVH } from './software-trace.js';
@@ -33,8 +33,8 @@ export function skyVisibility({ mountain, clouds, direction, origin }, p) {
   }
   if (clouds && y < CLOUD_TOP) {
     const t = Math.max(0,CLOUD_BOTTOM - y) / Math.max(0.10, direction[1]);
-    const u = (x + direction[0]*t + clouds.time*3.8) * CLOUD_SCALE_X;
-    const v = (z + direction[2]*t + clouds.time*1.3) * CLOUD_SCALE_Z;
+    const u = (x + direction[0]*t + clouds.time*WIND_X) * CLOUD_SCALE_X;
+    const v = (z + direction[2]*t + clouds.time*WIND_Z) * CLOUD_SCALE_Z;
     const s = u*CLOUD_WIDTH - 0.5, r = v*CLOUD_WIDTH - 0.5;
     if (y > CLOUD_BOTTOM && clouds.layers) {
       const h = (y-CLOUD_BOTTOM)/(CLOUD_TOP-CLOUD_BOTTOM)*(CLOUD_LAYERS-1);

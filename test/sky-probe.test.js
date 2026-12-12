@@ -37,6 +37,24 @@ test('sky probe captures only the sky from the driver position and refreshes env
   probe.update(renderer, position, new Color('#384235'), 0.32);
   assert.deepEqual(faces, [0, 1, 2, 3, 4, 5]);
   assert.ok(probe.texture.pmremVersion > version);
+  probe.follow(renderer,position,0);
+  probe.follow(renderer,position,1);
+  assert.equal(faces.length,6);
+  probe.follow(renderer,position,4);
+  assert.equal(faces.length,12);
+  position.x -= 3.8;
+  position.z -= 1.3;
+  probe.follow(renderer,position,5);
+  assert.equal(faces.length,12);
+  position.z -= 20;
+  probe.follow(renderer,position,5);
+  assert.equal(faces.length,18);
+  position.y = 2000;
+  probe.follow(renderer,position,5);
+  probe.follow(renderer,position,5);
+  assert.equal(faces.length,24);
+  probe.follow(renderer,position,5.5);
+  assert.equal(faces.length,30);
 });
 
 test('rain hides the sun before capturing the sky and preserves the chosen time', () => {

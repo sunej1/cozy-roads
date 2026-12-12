@@ -9,7 +9,7 @@ import {
   screenUV, smoothstep, texture, uniform, vec2, vec3, vec4,
 } from 'three/tsl';
 
-import { SUN_DIRECTION } from './cloud-field.js';
+import { SUN_DIRECTION, CLOUD_BOTTOM, CLOUD_TOP, WIND_X, WIND_Z } from './cloud-field.js';
 
 export const SUN = new THREE.Vector3(...SUN_DIRECTION).normalize();
 
@@ -60,7 +60,8 @@ export function makeSky() {
 }
 
 export function skyEnvironment(sky) {
-  const target = new THREE.CubeRenderTarget(64, {
+  const size = 64;
+  const target = new THREE.CubeRenderTarget(size, {
     type: THREE.HalfFloatType, generateMipmaps: true, minFilter: THREE.LinearMipmapLinearFilter,
   });
   const capture = new THREE.Scene();
@@ -76,14 +77,27 @@ export function skyEnvironment(sky) {
   // The direct light supplies the sharp solar highlight. Limit its energy in the low-resolution probe.
   const broadLight = radiance.div(radiance.r.max(radiance.g).max(radiance.b).div(3).max(1));
   material.colorNode = mix(ground, broadLight, smoothstep(-0.14, -0.015, sight.y));
+  let capturedAt = -Infinity;
   return {
     dome, texture: target.texture,
     sample: (direction, lod = 2) => cubeTexture(target.texture, direction).level(lod).rgb,
-    update(renderer, position, groundColor, intensity) {
+    follow(renderer, position, time) {
+      // Measure movement in cloud coordinates. Refresh after a quarter
+      // of a central cubemap texel at the nearest cloud altitude. Wind
+      // can move the field even when the driver is looking around in place.
+      const dt = time - capturedAt;
+      const distance = Math.hypot(position.x-camera.position.x + WIND_X*dt,
+        position.y-camera.position.y, position.z-camera.position.z + WIND_Z*dt);
+      const altitude = Math.max(CLOUD_BOTTOM-position.y, position.y-CLOUD_TOP, 0);
+      if (distance < Math.max(1, altitude/(2*size))) return;
+      this.update(renderer, position, ground.value, 1, time);
+    },
+    update(renderer, position, groundColor, intensity, time = 0) {
       ground.value.copy(groundColor).multiplyScalar(intensity);
       camera.position.copy(position);
       dome.position.copy(position);
       camera.update(renderer, capture);
+      capturedAt = time;
     },
   };
 }

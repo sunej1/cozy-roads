@@ -17,7 +17,7 @@ import {
   vec3,
   vec4,
 } from 'three/tsl';
-import { CLOUD_WIDTH, CLOUD_LAYERS, CLOUD_BOTTOM, CLOUD_TOP, CLOUD_SCALE_X, CLOUD_SCALE_Z, CLOUD_EXTINCTION, illuminateClouds } from './cloud-field.js';
+import { CLOUD_WIDTH, CLOUD_LAYERS, CLOUD_BOTTOM, CLOUD_TOP, CLOUD_SCALE_X, CLOUD_SCALE_Z, WIND_X, WIND_Z, CLOUD_EXTINCTION, illuminateClouds } from './cloud-field.js';
 
 export function cloudLayer(sky, sun, field, rain, clearNight, moonlit) {
   const length = CLOUD_WIDTH * CLOUD_WIDTH * CLOUD_LAYERS * 2;
@@ -49,10 +49,10 @@ export function cloudLayer(sky, sun, field, rain, clearNight, moonlit) {
       .div(top - bottom)
       .mul((CLOUD_LAYERS - 1) / CLOUD_LAYERS)
       .add(0.5 / CLOUD_LAYERS);
-    const uvw = vec3(p.x.add(elapsed.mul(3.8)).mul(CLOUD_SCALE_X), h, p.z.add(elapsed.mul(1.3)).mul(CLOUD_SCALE_Z));
+    const uvw = vec3(p.x.add(elapsed.mul(WIND_X)).mul(CLOUD_SCALE_X), h, p.z.add(elapsed.mul(WIND_Z)).mul(CLOUD_SCALE_Z));
     return texture3D(noise, uvw).level(0).rg;
   });
-  const wind = vec3(elapsed.mul(3.8), 0, elapsed.mul(1.3));
+  const wind = vec3(elapsed.mul(WIND_X), 0, elapsed.mul(WIND_Z));
   const detailedDensity = Fn(([point, coarse, spacing]) => {
     const q = point.add(wind);
     const broad = texture3D(detail, q.div(920)).level(0).rg.toVar();
