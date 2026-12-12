@@ -55,3 +55,15 @@ https://github.com/gioeledallapozza/porsche-gt3rs-configurator
 Cozy Roads adaptations of both models include geometry simplification, compressed textures,
 revised paint and lighting materials, wheel alignment, steering pivots and working brake lamps.
 License: https://creativecommons.org/licenses/by/4.0/
+
+Moon
+NASA’s Scientific Visualization Studio, CGI Moon Kit, 2025 color map.
+https://svs.gsfc.nasa.gov/4720/
+
+Stars
+HYG Database v4.0 by David Nash, Astronexus.
+https://github.com/astronexus/HYG-Database/tree/main/hyg/CURRENT
+The adapted star data in hyg-stars.bin is distributed under CC BY-SA 4.0.
+https://creativecommons.org/licenses/by-sa/4.0/
+Filtered to magnitude 6 and above the preset horizon, converted from J2000
+coordinates to a sky grid, and packed with relative flux and B−V color.

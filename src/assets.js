@@ -1,3 +1,4 @@
+import moonAlbedo from '../assets/lroc_color_2k.jpg';
 import { carveBedrock } from './highlands.js';
 import * as THREE from 'three/webgpu';
 import { GLTFLoader } from 'three/addons/loaders/GLTFLoader.js';
@@ -52,6 +53,8 @@ export async function loadLandscapeAssets() {
     scans,
     elevations,
     clouds,
+    moon,
+    starData,
     clumps,
     turf,
     meadowAtlasMap,
@@ -73,6 +76,8 @@ export async function loadLandscapeAssets() {
     new GLTFLoader().loadAsync(boulders),
     loadField(new URL('../assets/shuksan.u16', import.meta.url), Uint16Array),
     loadField(new URL('../assets/cloud-field.bin', import.meta.url), Uint8Array, true),
+    load(moonAlbedo, true),
+    loadField(new URL('../assets/hyg-stars.bin', import.meta.url), Float32Array, true),
     load(meadowClumps, true),
     load(meadowFloor, true),
     load(meadowAtlas, true),
@@ -104,6 +109,9 @@ export async function loadLandscapeAssets() {
     }
     rocks.push({ geometry, material: object.material });
   });
+  moon.wrapT = THREE.ClampToEdgeWrapping;
+  const stars = new THREE.DataTexture(starData, 128, starData.length / (128 * 4), THREE.RGBAFormat, THREE.FloatType);
+  stars.needsUpdate = true;
   return {
     pavement,
     normal,
@@ -111,6 +119,8 @@ export async function loadLandscapeAssets() {
     rocks,
     elevations: carveBedrock(elevations),
     clouds,
+    moon,
+    stars,
     clumps,
     turf,
     meadowAtlasMap,

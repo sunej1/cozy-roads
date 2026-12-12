@@ -1,3 +1,4 @@
+import { nightSky } from './night-sky.js';
 import { ROAD_LIFT, PAINT_LIFT } from './trace-road.js';
 import { rainSlope } from './rain-surface.js';
 import { Fn, attribute, bumpMap, cameraPosition, cameraViewMatrix, color, diffuseColor, dot, float, instanceColor, luminance, materialColor, normalMap, normalWorldGeometry, mix as mixColor, normalViewGeometry, positionWorld, shadow, smoothstep, texture, uniform, uv, varying, vec2, vec3, vec4 } from 'three/tsl';
@@ -606,14 +607,8 @@ export class WorldView {
     this.sun.position.copy(SUN).multiplyScalar(125);
     this.sun.castShadow = true;
     const sight = positionWorld.sub(cameraPosition).normalize();
-    const moon = smoothstep(0.99988, 0.99997, dot(sight, this.sunDirection));
-    const starUV = sight.xz.div(sight.y.max(0).add(1)).mul(235);
-    const star = smoothstep(0.015, 0.12, starUV.fract().sub(0.5).length()).oneMinus()
-      .mul(dot(starUV.floor(),vec3(12.9898,78.233,0).xy).sin().mul(43758.55).fract().greaterThan(0.978),
-        smoothstep(0.12,0.48,sight.y));
-    const moonlit = mixColor(color('#394963'),color('#101d34'),smoothstep(0.01,0.65,sight.y))
-      .add(color('#c8d9f4').mul(moon.add(star.mul(0.38))));
     const clearNight = this.night.mul(this.weather.rain.oneMinus());
+    const moonlit = nightSky(sight, this.sunDirection, assets.moon, assets.stars, clearNight);
     this.clouds = cloudLayer(this.sky, this.sunDirection, assets.clouds, this.weather.rain, clearNight, moonlit);
     const elevation = positionWorld.sub(cameraPosition).normalize().y;
     const horizonTint = mixColor(color('#f2bda3'), color('#acbfdc'), smoothstep(0.01, 0.54, elevation));

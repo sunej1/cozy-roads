@@ -46,7 +46,7 @@ test('rain hides the sun before capturing the sky and preserves the chosen time'
       [species, { color: texture, surface: texture, bareColor: texture, bareSurface: texture }])),
     meadowAtlasMap: texture, conifer: new BoxGeometry(),
     canopy: texture, turf: texture, bedrock: texture, gravel: texture, pavement: texture, normal: texture, rough: texture,
-    oak: texture, maple: texture,
+    oak: texture, maple: texture, moon: texture, stars: texture,
     elevations: new Uint16Array(RELIEF_SIZE ** 2),
     clouds: gunzipSync(readFileSync(new URL('../assets/cloud-field.bin', import.meta.url))),
   };
@@ -74,4 +74,28 @@ test('rain hides the sun before capturing the sky and preserves the chosen time'
   view.weather.set(false, true);
   view.setClimate('winter', 'day');
   assert.equal(view.puddles.material.visible, false);
+});
+
+test('night sky grid covers the preset hemisphere with the brightest star in the southeast', () => {
+  const bytes = gunzipSync(readFileSync(new URL('../assets/hyg-stars.bin', import.meta.url)));
+  const grid = new Float32Array(bytes.buffer, bytes.byteOffset, bytes.length / 4);
+  let next = 128**2, brightest = [0,0,0];
+  for (let cell = 0; cell < 128**2; cell++) {
+    const [start,count] = grid.subarray(cell*4,cell*4+2);
+    assert.equal(start,next);
+    assert.ok(Number.isInteger(count) && count >= 0 && count <= 7);
+    for (let j=0; j<count; j++) {
+      const star = grid.subarray(next*4,next*4+4);
+      const [x,y,flux,colour] = star;
+      assert.equal(Math.floor(y)*128 + Math.floor(x),cell);
+      assert.ok(Math.hypot(x-64,y-64) <= 64 && Number.isFinite(colour));
+      assert.ok(flux >= 10**(-2.4) - 1e-8);
+      if (flux > brightest[2]) brightest = star;
+      next++;
+    }
+  }
+  assert.equal(next-128**2,2514);
+  assert.equal(Math.ceil(next/128)*128*4,grid.length);
+  const [east,south,flux] = brightest;
+  assert.ok(Math.hypot(east-74.14,south-112.56)<0.02 && Math.abs(flux-3.767)<0.001);
 });

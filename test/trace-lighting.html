@@ -8,6 +8,7 @@ import { Data3DTexture, RGFormat, RepeatWrapping, PlaneGeometry, DataUtils, Line
 import { bool, float, Fn, ivec2, Loop, screenUV, texture, uniform, vec2, vec3, vec4 } from 'three/tsl';
 import { clampFrameLoads } from '../src/cinematic.js';
 import { diffraction } from '../src/aperture.js';
+import { starLight } from '../src/night-sky.js';
 import { cloudLayer } from '../src/clouds.js';
 import { CLOUD_WIDTH, CLOUD_LAYERS } from '../src/cloud-field.js';
 import { loadVehicles } from '../src/car.js';
@@ -1289,6 +1290,47 @@ async function checkAperture(renderer) {
   }
 }
 
+async function checkStars(renderer) {
+  // Put a single star on a cell corner directly overhead. Integrate across
+  // all four cells while moving and zooming the camera under it.
+  const data = new Float32Array(128*129*4);
+  data.set([128*128,1,0,0],(64*128+64)*4);
+  data.set([64,64,0.5,0.65],128*128*4);
+  const stars = new DataTexture(data,128,129,undefined,FloatType);
+  stars.needsUpdate = true;
+  const step = uniform(0.003), jitter = uniform(0), enabled = uniform(1);
+  const offset = screenUV.sub(0.5).mul(16).add(jitter).mul(step);
+  const light = starLight(vec3(offset.x,1,offset.y).normalize(),stars,enabled);
+  const mat = new NodeMaterial();
+  mat.fragmentNode = vec4(light,1);
+  const target = new RenderTarget(16,16,{ type: HalfFloatType, depthBuffer: false });
+  const quad = new QuadMesh(mat);
+  try {
+    renderer.setRenderTarget(target);
+    for (const [pixel,shift,night] of [[0.003,0,1],[0.00015,0.5,1],[0.003,0.2,0]]) {
+      step.value = pixel;
+      jitter.value = shift;
+      enabled.value = night;
+      quad.render(renderer);
+      const pixels = await renderer.readRenderTargetPixelsAsync(target,0,0,16,16);
+      let sum = 0, peak = 0;
+      for (let i=1; i<pixels.length; i+=4) {
+        const g = DataUtils.fromHalfFloat(pixels[i]);
+        sum += g;
+        peak = Math.max(g,peak);
+      }
+      if (Math.abs(sum-night) > 0.015 || !Number.isFinite(sum) || peak > 0.53 ||
+          (night && peak < 0.20)) throw new Error('Star at ' + [pixel,shift,night,sum,peak]);
+    }
+    log('Stellar flux held across a grid boundary and 20x zoom');
+  } finally {
+    renderer.setRenderTarget(null);
+    target.dispose();
+    stars.dispose();
+    mat.dispose();
+  }
+}
+
 async function checkCloudCover(renderer) {
   const scene = new Scene(), sky = makeSky();
   scene.add(sky);
@@ -1358,6 +1400,7 @@ try {
       }
       log(forceWebGL ? 'WebGL 2' : 'WebGPU');
       await checkAperture(renderer);
+      await checkStars(renderer);
       await checkCloudCover(renderer);
       await checkFrameEdges(renderer);
       await checkBands(renderer);
