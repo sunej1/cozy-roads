@@ -1,3 +1,4 @@
+import { makeRearLighting } from './trace-rear.js';
 import { headlightBounce } from './trace-lamps.js';
 import { traceAir } from './trace-air.js';
 import { packDiffuse, unpackDiffuse, packResponse, unpackResponse } from './trace-material.js';
@@ -75,6 +76,7 @@ export function makeTraceLighting(renderer, scene, camera, landscape, requestFra
   const carMesh = makeSoftwareTrace(), carVoxels = makeVoxelTrace();
   const toCar = uniform(new Matrix4());
   const min = uniform(new Vector3()), max = uniform(new Vector3());
+  const rear = makeRearLighting(toCar, mesh);
   const rearMount = uniform(new Vector3()), rearPower = uniform(0);
   const meshShadow = sceneQuery(mesh.trace, carMesh, toCar, min, max, 0.025, 0.025);
   const coneQuery = sceneQuery(voxels.trace, carVoxels, toCar, min, max, 1.25, 0.07);
@@ -205,7 +207,10 @@ export function makeTraceLighting(renderer, scene, camera, landscape, requestFra
       const reflection = fallback.toVar();
       If(edge.greaterThan(0), () => {
         const hit = query(local, normal, direction, 0.055, 80, method.equal(1)).toVar();
-        reflection.assign(fallback.mul(hit.a.mul(edge).oneMinus()).add(hit.rgb.mul(edge)));
+        // The water material applies its own Fresnel factor after this query.
+        const eye = reflect(direction, normal).negate();
+        const lens = rear.shade(local, normal, eye, vec3(0), vec3(1), 0.16);
+        reflection.assign(fallback.mul(hit.a.mul(edge).oneMinus()).add(hit.rgb.add(lens).mul(edge)));
       });
       return reflection;
     })(),
@@ -304,28 +309,8 @@ export function makeTraceLighting(renderer, scene, camera, landscape, requestFra
         });
         delta.addAssign(gloss.div(float(glossCount)).mul(smoothstep(0.55, 0.82, response.roughness).oneMinus()));
       });
-      // Explicitly sample the small rear emitters. A handful of hemisphere rays
-      // rarely find a lens, especially from the pavement just behind the bumper.
-      If(rearPower.greaterThan(0), () => {
-        const local = toCar.mul(vec4(pos, 1)).xyz.toVar();
-        const localN = toCar.mul(vec4(facing, 0)).xyz.toVar();
-        If(local.z.greaterThan(rearMount.z).and(local.distance(rearMount).lessThan(12)), () => {
-          for (const side of [-1, 1]) {
-            const fromLamp = local.sub(rearMount.mul(vec3(side, 1, 1))).toVar();
-            const r2 = fromLamp.dot(fromLamp).max(0.01).toVar();
-            const outgoing = fromLamp.div(r2.sqrt()).toVar();
-            const incidence = localN.dot(outgoing).negate().max(0);
-            const projected = outgoing.z.max(0).mul(incidence);
-            // A finite lens footprint bounds irradiance as the receiver approaches the lamp.
-            const spill = projected.mul(rearPower, 0.055 / Math.PI).div(r2.add(0.055));
-            If(spill.greaterThan(0.0001), () => {
-              const toward = toCar.transpose().mul(vec4(outgoing.negate(), 0)).xyz;
-              const blocked = mesh.blocked(pos.add(facing.mul(0.03)), toward, r2.sqrt().sub(0.08));
-              delta.addAssign(albedo.mul(vec3(1, 0.012, 0.004), spill, blocked.oneMinus()));
-            });
-          }
-        });
-      });
+      const fresnel = mix(vec3(0.04), paint, response.metalness);
+      delta.addAssign(rear.shade(pos, facing, eye.negate(), albedo, fresnel, response.roughness));
       delta.assign(delta.mul(motion.z).sub(shadowed).mul(edge));
     });
     if (fullResolution) {
@@ -445,9 +430,11 @@ export function makeTraceLighting(renderer, scene, camera, landscape, requestFra
     const pose = [model.brakeIntensity, Math.round(rotation.y * 8),
       ...model.tires.flatMap(({ pivot }) => [Math.round(pivot.rotation.y * 8), Math.round(pivot.position.y * 12)])].join('/');
     if (model !== bakedCar || carLight !== climate || pose !== vehicleState) {
+      const lenses = [];
       const triangles = vehicleTraceTriangles(model.root, {
         direction: sun.value, sun: sunRGB.value, sky: skyRGB.value, ground: groundRGB.value,
-      });
+      }, lenses);
+      rear.update(lenses);
       min.value.set(Infinity, Infinity, Infinity); max.value.set(-Infinity, -Infinity, -Infinity);
       const vertex = new Vector3();
       for (let i = 0; i < triangles.length; i += 12) {

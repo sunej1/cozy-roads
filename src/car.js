@@ -42,6 +42,7 @@ function makeVehicle(root, reference) {
     object.castShadow = object.receiveShadow = true;
     if (object.material.name === 'RearLamps' || object.material.name === 'Light_Red') {
       brakeLamp = object.material;
+      brakeLamp.userData.rearLens = true;
       rearBounds.expandByObject(object, true);
     }
   });

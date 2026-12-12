@@ -140,7 +140,7 @@ function readMap(map, uv, target) {
 // Transform the imported vehicle into the chassis frame. The GPU can move the
 // entire acceleration structure with a single inverse transform between builds.
 export const CAR_TRACE_SCALE = 20;
-export function vehicleTraceTriangles(root, { direction, sun, sky, ground }) {
+export function vehicleTraceTriangles(root, { direction, sun, sky, ground }, rearFaces) {
   root.updateWorldMatrix(true, true);
   const inverse = root.matrixWorld.clone().invert(), local = new Matrix4();
   const toSun = direction.clone().transformDirection(inverse);
@@ -173,7 +173,13 @@ export function vehicleTraceTriangles(root, { direction, sun, sky, ground }) {
       light.b += sun.b * cosine;
       light.multiply(material.color).multiply(readMap(material.map, uv, texel));
       if (material.emissive && material.emissiveIntensity) {
-        light.add(readMap(material.emissiveMap, uv, texel).multiply(material.emissive).multiplyScalar(material.emissiveIntensity));
+        const emitted = readMap(material.emissiveMap, uv, texel).multiply(material.emissive).multiplyScalar(material.emissiveIntensity);
+        if (rearFaces && material.userData.rearLens) {
+          // Sample these emitters explicitly. Omit their emission from the
+          // stochastic queries so the same path cannot contribute twice.
+          const vertex = start => new Vector3().fromArray(data, data.length - 9 + start).divideScalar(CAR_TRACE_SCALE);
+          rearFaces.push({ a: vertex(0), b: vertex(3), c: vertex(6), red: emitted.r });
+        } else light.add(emitted);
       }
       data.push(light.r, light.g, light.b);
     }

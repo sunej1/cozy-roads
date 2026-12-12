@@ -1,0 +1,84 @@
+import { Vector4 } from 'three/webgpu';
+import { If, Loop, float, uniformArray, vec3, vec4 } from 'three/tsl';
+import { traceFunction } from './trace-function.js';
+
+const COUNT = 16;
+
+// Stratify the rear-facing luminous area of the actual imported lenses.
+// A continuous light bar spreads samples across the vehicle, while two
+// separate lights leave a gap. W is radiance times projected area in m².
+export function sampleLenses(faces, count = COUNT) {
+  const points = [];
+  let total = 0;
+  for (const { a, b, c, red } of faces) {
+    const area = ((b.x-a.x)*(c.y-a.y) - (b.y-a.y)*(c.x-a.x)) * 0.5;
+    if (!(area > 0 && red > 0)) continue;
+    const weight = area * red / 16;
+    for (let i = 0; i < 4; i++) {
+      for (let j = 0; j < 4; j++) {
+        let u = (i + 1/3) / 4, v = (j + 1/3) / 4;
+        if (u+v > 1) { u = 1-u; v = 1-v; }
+        const point = a.clone().multiplyScalar(1-u-v).addScaledVector(b, u).addScaledVector(c, v);
+        points.push({ point, weight });
+      }
+    }
+    total += area * red;
+  }
+  points.sort((a, b) => a.point.x - b.point.x);
+  const result = Array.from({ length: count }, () => new Vector4(0,0,0,0));
+  if (!total) return result;
+  const energy = total / count;
+  let j = 0, end = points[0].weight;
+  for (let i = 0; i < count; i++) {
+    const target = energy * (i + 0.5);
+    while (end < target && j+1 < points.length) end += points[++j].weight;
+    const { x, y, z } = points[j].point;
+    result[i].set(x, y, z, energy);
+  }
+  return result;
+}
+
+export function makeRearLighting(toCar, mesh) {
+  const samples = sampleLenses([]);
+  const lenses = uniformArray(samples, 'vec4');
+  const shade = traceFunction(([pos, n, view, albedo, f0, rough]) => {
+    const local = toCar.mul(vec4(pos, 1)).xyz.toVar();
+    const light = vec3(0).toVar();
+    If(lenses.element(0).w.greaterThan(0).and(local.z.greaterThan(1)).and(local.length().lessThan(18)), () => {
+      const normal = toCar.mul(vec4(n, 0)).xyz.toVar();
+      const eye = toCar.mul(vec4(view, 0)).xyz.toVar();
+      const nv = normal.dot(eye).clamp(0.001, 1).toVar();
+      Loop(COUNT, ({ i }) => {
+        const lens = lenses.element(i).toVar();
+        const offset = lens.xyz.sub(local).toVar();
+        const r2 = offset.dot(offset).max(0.0025).toVar();
+        const toward = offset.div(r2.sqrt()).toVar();
+        const nl = normal.dot(toward).clamp(0, 1).toVar();
+        const projected = toward.z.negate().max(0).toVar();
+        If(nl.mul(projected).greaterThan(0.0001), () => {
+          const h = toward.add(eye).normalize().toVar();
+          const nh = normal.dot(h).clamp(0, 1);
+          // Filter the GGX lobe by the finite angular footprint of each
+          // stratum, avoiding singular pinpoints in polished asphalt.
+          const a2 = rough.pow4().add(projected.mul(0.00065).div(r2)).max(0.00004).toVar();
+          const d = a2.div(nh.pow2().mul(a2.sub(1)).add(1).pow2().mul(Math.PI));
+          const mask = c => a2.mul(c.pow2().oneMinus()).add(c.pow2()).sqrt();
+          const g = float(0.5).div(nl.mul(mask(nv)).add(nv.mul(mask(nl))).max(0.0001));
+          const f = f0.add(f0.oneMinus().mul(eye.dot(h).clamp(0, 1).oneMinus().pow(5)));
+          const brdf = albedo.div(Math.PI).add(f.mul(d, g));
+          const world = toCar.transpose().mul(vec4(toward, 0)).xyz;
+          const blocked = mesh.blocked(pos.add(n.mul(0.018)), world, r2.sqrt().sub(0.035));
+          light.addAssign(brdf.mul(lens.w, projected, nl, blocked.oneMinus()).div(r2.add(0.003)));
+        });
+      });
+    });
+    return light.mul(vec3(1, 0.012, 0.004));
+  }, { pos: 'vec3', n: 'vec3', view: 'vec3', albedo: 'vec3', f0: 'vec3', rough: 'float', return: 'vec3' });
+  return {
+    shade,
+    update(faces) {
+      const values = sampleLenses(faces);
+      for (let i = 0; i < COUNT; i++) samples[i].copy(values[i]);
+    },
+  };
+}
