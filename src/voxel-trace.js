@@ -9,11 +9,47 @@ const HDR_RANGE = 4;
 const volumeBytes = () => new Uint8Array(WIDTH * SIZE * SIZE * 4);
 const index = (x, y, z) => (x + WIDTH * (y + SIZE * z)) * 4;
 
+// Clip a face against the cell before mixing its radiance. A convex triangle
+// gains at most one vertex per plane. Keep scratch storage across all cells.
+function clippedArea() {
+  let input = Array.from({ length: 10 }, () => new Vector3());
+  let output = input.map(() => new Vector3());
+  return (vertices, cell, dominant) => {
+    let count = 3;
+    for (let i = 0; i < 3; i++) input[i].copy(vertices[i]);
+    for (let axis = 0; axis < 3; axis++) {
+      for (const side of [1, -1]) {
+        const plane = (side > 0 ? cell.min : cell.max).getComponent(axis);
+        let n = 0, a = input[count - 1], d = side * (a.getComponent(axis) - plane);
+        for (let j = 0; j < count; j++) {
+          const b = input[j], e = side * (b.getComponent(axis) - plane);
+          if (d * e < 0) output[n++].lerpVectors(a, b, d / (d - e));
+          if (e >= 0) output[n++].copy(b);
+          a = b;
+          d = e;
+        }
+        if (n < 3) return 0;
+        [input, output] = [output, input];
+        count = n;
+      }
+    }
+    // Project onto the dominant plane, then undo foreshortening.
+    const a = input[0];
+    let twice = 0;
+    for (let j = 2; j < count; j++) {
+      const b = input[j - 1], c = input[j];
+      twice += (b.x - a.x) * (c.z - a.z) - (b.z - a.z) * (c.x - a.x);
+    }
+    return 0.5 * Math.abs(twice) / dominant;
+  };
+}
+
 // Pack the 3D mip chain side by side: both Three backends upload level zero of Data3DTexture.
-export function bakeVoxels(triangles, data = volumeBytes(), { solids, treeStart = Infinity } = {}) {
+export function bakeVoxels(triangles, data = volumeBytes(), { solids, treeStart = Infinity, porousStart = Infinity } = {}) {
   if (triangles.length % 12) throw new RangeError('Expected 12 floats per tracing triangle');
   data.fill(0);
-  const counts = new Uint16Array(SIZE ** 3);
+  const areaOf = clippedArea();
+  const sums = new Float32Array(4 * SIZE ** 3);
   solids?.fill(0);
   const triangle = new Triangle(), normal = new Vector3(), bounds = new Box3(), cell = new Box3();
   const vertices = [triangle.a, triangle.b, triangle.c], strides = [1, SIZE, SIZE * SIZE];
@@ -45,18 +81,30 @@ export function bakeVoxels(triangles, data = volumeBytes(), { solids, treeStart 
         for (let y = lo; y <= hi; y++) {
           cell.min.set(x, y, z);
           cell.max.set(x + 1, y + 1, z + 1);
-          if (!cell.intersectsTriangle(triangle)) continue;
+          const area = areaOf(vertices, cell, Math.max(nx, ny, nz));
+          if (area <= 1e-10) continue;
           const id = x * strides[u] + y * strides[v] + z * strides[w];
           const p = (id + Math.floor(id / SIZE) * (WIDTH - SIZE)) * 4;
-          const count = ++counts[id];
-          for (let c = 0; c < 3; c++) {
-            const lit = Math.min(255, Math.max(0, triangles[i + 9 + c] * (255 / HDR_RANGE)));
-            data[p + c] += Math.round((lit - data[p + c]) / count);
-          }
-          data[p + 3] = 255;
+          for (let c = 0; c < 3; c++) sums[id*4+c] += area * triangles[i+9+c];
+          sums[id*4+3] += area;
+          if (i < porousStart * 12) data[p + 3] = 255;
           if (solids && i < treeStart * 12) solids[p / 4] = 255;
         }
       }
+    }
+  }
+
+  // Thin twigs and leaves only partially obscure a two-metre cell. The
+  // average projected area of a randomly oriented plate is half its area.
+  for (let id = 0; id < SIZE ** 3; id++) {
+    const area = sums[id*4+3];
+    if (!area) continue;
+    const p = (id + Math.floor(id / SIZE) * (WIDTH - SIZE)) * 4;
+    const alpha = data[p+3] || Math.round(255 * -Math.expm1(-0.5 * area));
+    data[p+3] = alpha;
+    for (let c = 0; c < 3; c++) {
+      const mean = sums[id*4+c] / area;
+      data[p+c] = Math.round(alpha * Math.min(1, Math.max(0, mean / HDR_RANGE)));
     }
   }
 

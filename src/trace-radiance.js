@@ -158,6 +158,6 @@ export function bakeTraceScene({ triangles, treeStart, leafStart = Infinity, lig
   }
   for (let i = treeStart; i < count; i++) mesh[addresses[i]+3] = -1 - mesh[addresses[i]+3];
   const solids = solidOpacityBytes();
-  const voxels = bakeVoxels(triangles, undefined, { solids, treeStart });
+  const voxels = bakeVoxels(triangles, undefined, { solids, treeStart, porousStart: treeStart });
   return { mesh, voxels, solids };
 }

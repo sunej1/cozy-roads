@@ -26,3 +26,30 @@ test('voxel tracing clips crossing triangles, filters premultiplied radiance and
   bakeVoxels(new Float32Array(), packed);
   assert.equal(packed.some(Boolean), false);
 });
+
+const centre = 4 * (32 + 127 * (32 + 64 * 32));
+const patch = (side, r, b) => [0, 0, 0, side, 0, 0, 0, 0, side, r, 0, b];
+
+test('voxel color follows clipped surface area regardless of tessellation and insertion order', () => {
+  // A triangle extending into the next cells covers this one completely.
+  // 512 blue chips together cover one quarter as much area as the red patch.
+  const large = patch(4, 3, 0);
+  const chips = Array.from({ length: 512 }, () => patch(1/16, 0, 3)).flat();
+  for (const faces of [[...large, ...chips], [...chips, ...large]]) {
+    const grid = bakeVoxels(new Float32Array(faces));
+    // Total area in square metres is 4 red and 1 blue.
+    assert.deepEqual([...grid.slice(centre, centre + 4)], [153, 0, 38, 255]);
+  }
+});
+
+test('thin canopy opacity builds with area, premultiplies radiance and leaves solid overlaps opaque', () => {
+  const leaf = patch(1, 4, 2);
+  const grid = n => bakeVoxels(new Float32Array(Array(n).fill(leaf).flat()), undefined, { porousStart: 0 });
+  for (const n of [1, 2, 12]) {
+    const sample = grid(n);
+    const a = Math.round(255 * (1 - Math.exp(-n / 16)));
+    assert.deepEqual([...sample.slice(centre, centre + 4)], [a, 0, Math.round(a/2), a]);
+  }
+  const mixed = bakeVoxels(new Float32Array([...leaf, ...leaf]), undefined, { porousStart: 1 });
+  assert.equal(mixed[centre+3], 255);
+});
