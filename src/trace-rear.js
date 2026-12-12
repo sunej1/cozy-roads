@@ -38,10 +38,10 @@ export function sampleLenses(faces, count = COUNT) {
   return result;
 }
 
-export function makeRearLighting(toCar, mesh) {
+export function makeRearLighting(toCar, center, visibility) {
   const samples = sampleLenses([]);
   const lenses = uniformArray(samples, 'vec4');
-  const shade = traceFunction(([pos, n, view, albedo, f0, rough]) => {
+  const integrate = traceFunction(([pos, n, view, albedo, f0, rough, glossy]) => {
     const local = toCar.mul(vec4(pos, 1)).xyz.toVar();
     const light = vec3(0).toVar();
     If(lenses.element(0).w.greaterThan(0).and(local.z.greaterThan(1)).and(local.length().lessThan(18)), () => {
@@ -56,26 +56,37 @@ export function makeRearLighting(toCar, mesh) {
         const nl = normal.dot(toward).clamp(0, 1).toVar();
         const projected = toward.z.negate().max(0).toVar();
         If(nl.mul(projected).greaterThan(0.0001), () => {
-          const h = toward.add(eye).normalize().toVar();
-          const nh = normal.dot(h).clamp(0, 1);
-          // Filter the GGX lobe by the finite angular footprint of each
-          // stratum, avoiding singular pinpoints in polished asphalt.
-          const a2 = rough.pow4().add(projected.mul(0.00065).div(r2)).max(0.00004).toVar();
-          const d = a2.div(nh.pow2().mul(a2.sub(1)).add(1).pow2().mul(Math.PI));
-          const mask = c => a2.mul(c.pow2().oneMinus()).add(c.pow2()).sqrt();
-          const g = float(0.5).div(nl.mul(mask(nv)).add(nv.mul(mask(nl))).max(0.0001));
-          const f = f0.add(f0.oneMinus().mul(eye.dot(h).clamp(0, 1).oneMinus().pow(5)));
-          const brdf = albedo.div(Math.PI).add(f.mul(d, g));
-          const world = toCar.transpose().mul(vec4(toward, 0)).xyz;
-          const blocked = mesh.blocked(pos.add(n.mul(0.018)), world, r2.sqrt().sub(0.035));
-          light.addAssign(brdf.mul(lens.w, projected, nl, blocked.oneMinus()).div(r2.add(0.003)));
+          const brdf = albedo.div(Math.PI).toVar();
+          If(glossy, () => {
+            const h = toward.add(eye).normalize().toVar();
+            const nh = normal.dot(h).clamp(0, 1);
+            // Filter the GGX lobe by the finite angular footprint of each
+            // stratum, avoiding singular pinpoints in polished asphalt.
+            const a2 = rough.pow4().add(projected.mul(0.00065).div(r2)).max(0.00004).toVar();
+            const d = a2.div(nh.pow2().mul(a2.sub(1)).add(1).pow2().mul(Math.PI));
+            const mask = c => a2.mul(c.pow2().oneMinus()).add(c.pow2()).sqrt();
+            const g = float(0.5).div(nl.mul(mask(nv)).add(nv.mul(mask(nl))).max(0.0001));
+            const f = f0.add(f0.oneMinus().mul(eye.dot(h).clamp(0, 1).oneMinus().pow(5)));
+            brdf.addAssign(f.mul(d, g));
+          });
+          // Work from the lens toward the receiver, using the same finite
+          // segment and inhomogeneous fog as the dipped beam.
+          const delta = toCar.transpose().mul(vec4(offset, 0)).xyz.toVar();
+          const visible = visibility(float(1), pos.add(center, delta), delta.negate());
+          light.addAssign(brdf.mul(lens.w, projected, nl, visible).div(r2.add(0.003)));
         });
       });
     });
     return light.mul(vec3(1, 0.012, 0.004));
-  }, { pos: 'vec3', n: 'vec3', view: 'vec3', albedo: 'vec3', f0: 'vec3', rough: 'float', return: 'vec3' });
+  }, { pos: 'vec3', n: 'vec3', view: 'vec3', albedo: 'vec3', f0: 'vec3', rough: 'float', glossy: 'bool', return: 'vec3' });
   return {
-    shade,
+    shade: (pos, n, view, albedo, f0, rough) => integrate(pos, n, view, albedo, f0, rough, true),
+    // The secondary atlas stores pigment and orientation but no gloss.
+    // Its diffuse return can illuminate a reflection or another surface.
+    bounce(pos, n, material, direction) {
+      const reverse = material.a.greaterThan(0.5).and(n.dot(direction).greaterThan(0));
+      return integrate(pos, reverse.select(n.negate(), n), direction.negate(), material.rgb, vec3(0), 1, false);
+    },
     power: lenses.element(0).w,
     // Transform the same projected lens samples used on wet pavement
     // to world coordinates for the camera's participating medium.

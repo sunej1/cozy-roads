@@ -102,7 +102,6 @@ export function makeTraceLighting(renderer, scene, camera, landscape, requestFra
   const carMesh = makeSoftwareTrace(), carVoxels = makeVoxelTrace();
   const toCar = uniform(new Matrix4());
   const min = uniform(new Vector3()), max = uniform(new Vector3());
-  const rear = makeRearLighting(toCar, mesh);
   const rearMount = uniform(new Vector3()), rearPower = uniform(0);
   const meshShadow = sceneQuery(mesh.closestHit, carMesh, toCar, min, max, 0.025, 0.025);
   const coneQuery = sceneQuery(voxels.trace, carVoxels, toCar, min, max, 1.25, 0.07);
@@ -298,6 +297,7 @@ export function makeTraceLighting(renderer, scene, camera, landscape, requestFra
     });
     return result;
   }, { beam: 'float', source: 'vec3', offset: 'vec3', return: 'float' });
+  const rear = makeRearLighting(toCar, center, beamQuery);
   const front = makeFrontLighting(landscape.weather, beamQuery);
   const lampReturn = headlightBounce(landscape.weather, center, beamQuery);
   const sunDepth = traceFunction(([point]) => {
@@ -320,6 +320,7 @@ export function makeTraceLighting(renderer, scene, camera, landscape, requestFra
   }, { local: 'vec3', return: 'float' });
   const illuminated = mesh.relitHit((point, normal, material, direction) => {
     const light = lampReturn(point, normal, material, direction).toVar();
+    light.addAssign(rear.bounce(point, normal, material, direction));
     If(material.w.lessThan(-1), () => {
       light.addAssign(material.rgb.mul(sunRGB, normal.dot(sun).max(0), secondarySun(point)));
     });
