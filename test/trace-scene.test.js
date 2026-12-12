@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { Box3, BoxGeometry, Color, Group, Mesh, MeshStandardMaterial, Vector3 } from 'three/webgpu';
+import { Box3, BoxGeometry, Color, Group, InstancedMesh, Matrix4, Mesh, MeshStandardMaterial, Vector3 } from 'three/webgpu';
 import { packTraceBVH } from '../src/software-trace.js';
 import { bakeVoxels, solidOpacityBytes } from '../src/voxel-trace.js';
 import { buildTraceScene, CAR_TRACE_SCALE, vehicleTraceTriangles } from '../src/trace-scene.js';
@@ -66,4 +66,35 @@ test('sun queries can ignore a crown while reflections see it and overlapping ro
   assert.equal(solids[cell(32)], 255);
   bakeVoxels(new Float32Array(canopy), volume, { solids, treeStart: 0 });
   assert.ok(solids.every(value => value === 0));
+});
+
+test('the active boulder batch replaces the old proxy at its own transform and tint', () => {
+  const stone = (x, color) => {
+    const mesh = new InstancedMesh(new BoxGeometry(2, 2, 2), new MeshStandardMaterial({ color }), 1);
+    mesh.setMatrixAt(0, new Matrix4().makeTranslation(100+x, 0, 0));
+    return mesh;
+  };
+  const empty = { count: 0 };
+  const scan = stone(8, new Color(0.12, 0.25, 0.04));
+  const entry = {
+    tile: { index: [] }, rocks: stone(0, 0xffffff), scanned: [scan], nearStones: stone(-5, 0xffffff),
+    outcrops: new Map(), rails: [], trees: empty, broadleaves: [],
+  };
+  const light = { color: new Color(), intensity: 1 };
+  const landscape = { sun: light, skyLight: light, sunDirection: { value: new Vector3(0,1,0) },
+    weather: { rain: { value: 0 } }, season: 'summer' };
+  const bake = () => buildTraceScene(landscape, new Vector3(100,0,0), [entry]).triangles;
+  const close = bake();
+  assert.equal(close.length, 24*12);
+  for (let i = 0; i < close.length; i += 12) {
+    const scanned = i >= 12*12;
+    assert.equal(Math.abs(close[i] - (scanned ? 8 : -5)), 1);
+    if (scanned) assert.deepEqual(Array.from(close.slice(i+9, i+12)), scan.material.color.toArray().map(Math.fround));
+  }
+  scan.visible = false;
+  assert.equal(bake().length, 12*12);
+  entry.nearStones.visible = false;
+  const far = bake();
+  assert.equal(far.length, 12*12);
+  for (let i = 0; i < far.length; i += 12) assert.equal(Math.abs(far[i]), 1);
 });

@@ -424,6 +424,7 @@ export function makeTraceLighting(renderer, scene, camera, landscape, requestFra
 
   const snapped = new Vector3(), inverse = new Matrix4(), translate = new Matrix4();
   let bakedClimate, key = '', pending = null, bakedCar, carLight, entries = [], version = -1;
+  let detailedStones = [];
   let worker, completed, vehicleState, buildSeconds = 0, lastTime, cloudTime = -Infinity;
   const lastEye = new Vector3(), speed = new Vector3(), step = new Vector3();
   try {
@@ -464,7 +465,11 @@ export function makeTraceLighting(renderer, scene, camera, landscape, requestFra
     snapped.copy(camera.position).add(step).divideScalar(24).round().multiplyScalar(24);
     const climate = [landscape.season, landscape.timeOfDay, landscape.cozy.value, landscape.weather.rain.value].join('/');
     const next = [snapped.x, snapped.y, snapped.z, landscape.low, climate].join('/');
-    const refresh = key !== next || landscape.clouds.clock.value - cloudTime >= 6;
+    // The visible stone batches can change at a chunk crossing before the
+    // nearest 24 m cache origin changes. Compare against the recorded flags,
+    // since the streaming system mutates its existing mesh instances.
+    const refresh = key !== next || landscape.clouds.clock.value - cloudTime >= 6 ||
+      entries.some((entry, i) => entry.nearStones?.visible !== detailedStones[i]);
     if (!pending && (refresh || version !== landscape.terrainRevision)) {
       const nearby = nearbyTraceChunks(landscape, snapped);
       const changed = refresh || entries.length !== nearby.length || nearby.some((v, i) => v !== entries[i]);
@@ -480,6 +485,7 @@ export function makeTraceLighting(renderer, scene, camera, landscape, requestFra
           center.value.copy(snapped); bakedClimate = climate;
         }
       }
+      detailedStones = nearby.map(entry => entry.nearStones?.visible);
       key = next; entries = nearby; version = landscape.terrainRevision;
     }
     landscape.traceEnabled.value = Number(bakedClimate === climate);

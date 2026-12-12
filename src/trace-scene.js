@@ -4,7 +4,6 @@ import { treeTraceGeometry } from './trace-tree.js';
 import { TERRAIN_STEP } from './terrain.js';
 import { CHUNK_LENGTH, ROAD_EDGE } from './route.js';
 
-const stone = new IcosahedronGeometry(1);
 const fir = new ConeGeometry(2.1, 7.7, 6).translate(0, 4.4, 0);
 const crown = new IcosahedronGeometry(1).scale(2.5, 2.9, 2.5).translate(0, 5.0, 0);
 const trunk = new CylinderGeometry(0.10, 0.21, 4.9, 5).translate(0, 2.45, 0);
@@ -41,8 +40,11 @@ export function buildTraceScene(landscape, origin, chunks) {
     }
     data.push(a.x, a.y, a.z, b.x, b.y, b.z, c.x, c.y, c.z, albedo.r, albedo.g, albedo.b);
   }
-  const tint = new Color(), reflected = new Color();
-  function instances(mesh, geometry, albedo, useTint = false) {
+  const tint = new Color(), reflected = new Color(), pigment = new Color(), sample = new Vector2();
+  function instances(mesh, geometry, albedo, useTint = false, map = null) {
+    if (!mesh.count) return;
+    const uv = map && geometry.getAttribute('uv');
+    const color = mesh.material?.vertexColors && geometry.getAttribute('color');
     const positions = geometry.getAttribute('position'), index = geometry.index;
     const length = index?.count ?? positions.count;
     for (let i = 0; i < mesh.count; i++) {
@@ -59,14 +61,27 @@ export function buildTraceScene(landscape, origin, chunks) {
         reflected.b = Math.min(reflected.b, 0.92);
       }
       for (let j = 0; j < length; j += 3) {
-        a.fromBufferAttribute(positions, index ? index.getX(j) : j).applyMatrix4(matrix);
-        b.fromBufferAttribute(positions, index ? index.getX(j+1) : j+1).applyMatrix4(matrix);
-        c.fromBufferAttribute(positions, index ? index.getX(j+2) : j+2).applyMatrix4(matrix);
-        emit(reflected);
+        const u = index ? index.getX(j) : j;
+        const v = index ? index.getX(j+1) : j+1;
+        const w = index ? index.getX(j+2) : j+2;
+        a.fromBufferAttribute(positions, u).applyMatrix4(matrix);
+        b.fromBufferAttribute(positions, v).applyMatrix4(matrix);
+        c.fromBufferAttribute(positions, w).applyMatrix4(matrix);
+        pigment.copy(reflected);
+        if (color) {
+          pigment.r *= (color.getX(u)+color.getX(v)+color.getX(w))/3;
+          pigment.g *= (color.getY(u)+color.getY(v)+color.getY(w))/3;
+          pigment.b *= (color.getZ(u)+color.getZ(v)+color.getZ(w))/3;
+        }
+        if (uv) {
+          sample.set((uv.getX(u)+uv.getX(v)+uv.getX(w))/3, (uv.getY(u)+uv.getY(v)+uv.getY(w))/3);
+          pigment.multiply(readMap(map, map.transformUv(sample), tint));
+        }
+        emit(pigment);
       }
     }
   }
-  for (const { tile, rocks, rails, outcrops } of chunks) {
+  for (const { tile, rocks, nearStones, scanned, rails, outcrops } of chunks) {
     const { index, position, normal, groundOffsets } = tile;
     for (let i = 0; i < index.length; i += 3) {
       const k = index[i];
@@ -77,7 +92,15 @@ export function buildTraceScene(landscape, origin, chunks) {
       const ground = season === 'winter' ? colors.snow : normal[k*3+1] < 0.76 ? colors.rock : colors.grass;
       emit(lateral < ROAD_EDGE ? colors.road : lateral < ROAD_EDGE + 1.6 ? colors.gravel : ground);
     }
-    instances(rocks, stone, colors.rock);
+    // The nearest band swaps its largest stones for moss-covered scans
+    // with different transforms. Never shadow the scan with its old proxy.
+    const stones = nearStones?.visible ? nearStones : rocks;
+    instances(stones, stones.geometry, colors.rock, true);
+    if (nearStones?.visible) {
+      for (const mesh of scanned) {
+        if (mesh.visible) instances(mesh, mesh.geometry, mesh.material.color, false, mesh.material.map);
+      }
+    }
     for (const patch of outcrops.values()) if (patch) instances(patch.mesh, patch.mesh.geometry, colors.rock);
     for (const mesh of rails) instances(mesh, mesh.geometry, colors.rail);
   }
