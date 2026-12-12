@@ -4,10 +4,13 @@
 <title>Cozy Roads lighting checks</title>
 <pre></pre>
 <script type="module">
-import { HalfFloatType, NearestFilter, NodeMaterial, QuadMesh, RenderTarget, WebGPURenderer } from 'three/webgpu';
+import { Matrix4, HalfFloatType, NearestFilter, NodeMaterial, QuadMesh, RenderTarget, WebGPURenderer } from 'three/webgpu';
 import { Fn, screenUV, texture, uniform, vec3, vec4 } from 'three/tsl';
 import { packDiffuse, unpackDiffuse, packResponse, unpackResponse } from '../src/trace-material.js';
 import { makeExposure } from '../src/exposure.js';
+import { makeSoftwareTrace } from '../src/software-trace.js';
+import { sceneQuery } from '../src/trace-lighting.js';
+import { CAR_TRACE_SCALE } from '../src/trace-scene.js';
 import { makeVoxelTrace } from '../src/voxel-trace.js';
 
 // Run with the Vite dev server. Testing the compiled fragment shader catches
@@ -43,6 +46,37 @@ async function checkSun(renderer) {
     material.dispose();
     target.dispose();
     volume.dispose();
+  }
+}
+
+async function checkClosest(renderer) {
+  const scenery = makeSoftwareTrace(), vehicle = makeSoftwareTrace();
+  const panel = (y, r, g) => new Float32Array([-1, y, -1, 0, y, 1, 1, y, -1, r, g, 0]);
+  vehicle.update(panel(2 * CAR_TRACE_SCALE, 1, 0));
+  const query = sceneQuery(scenery.trace, vehicle, uniform(new Matrix4()), vec3(-1, 1, -1), vec3(1, 3, 1), 0, 0);
+  const material = new NodeMaterial();
+  const reach = uniform(3);
+  material.fragmentNode = query(vec3(0), vec3(0), vec3(0, 1, 0), 0, reach, false);
+  const quad = new QuadMesh(material);
+  const target = new RenderTarget(4, 4, { depthBuffer: false });
+  renderer.setRenderTarget(target);
+  try {
+    for (const [height, limit, red, green] of [
+      [1.5, 3, 0, 255], [2.5, 3, 255, 0], [0.5, 3, 0, 255], [1.5, 1.2, 0, 0],
+    ]) {
+      scenery.update(panel(height, 0, 1));
+      reach.value = limit;
+      quad.render(renderer);
+      const [r, g] = await renderer.readRenderTargetPixelsAsync(target, 0, 0, 4, 4);
+      if (r !== red || g !== green) throw new Error('Wrong nearest surface at ' + [height, limit, r, g]);
+    }
+    log('Overlapping vehicle bounds and scenery passed');
+  } finally {
+    renderer.setRenderTarget(null);
+    material.dispose();
+    target.dispose();
+    vehicle.dispose();
+    scenery.dispose();
   }
 }
 
@@ -137,6 +171,7 @@ try {
       }
       log(forceWebGL ? 'WebGL 2' : 'WebGPU');
       await checkSun(renderer);
+      await checkClosest(renderer);
       await checkExposure(renderer);
       await checkDiffuse(renderer);
     } finally {

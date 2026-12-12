@@ -27,7 +27,7 @@ function decodeNormal(v) {
 }
 
 // Secondary rays use local coordinates in both the static scenery and the moving car's frame.
-function sceneQuery(worldTrace, vehicle, toCar, boundsMin, boundsMax, worldBias, carBias) {
+export function sceneQuery(worldTrace, vehicle, toCar, boundsMin, boundsMax, worldBias, carBias) {
   return traceFunction(([surface, normal, dir, spread, reach, skipTrees]) => {
     const origin = surface.add(normal.mul(worldBias)).toVar();
     const inv = dir.lessThan(0).select(vec3(-1), vec3(1)).div(dir.abs().max(1e-7));
@@ -40,10 +40,24 @@ function sceneQuery(worldTrace, vehicle, toCar, boundsMin, boundsMax, worldBias,
     const lo = t0.min(t1), hi = t0.max(t1);
     const entry = lo.x.max(lo.y, lo.z, 0), exit = hi.x.min(hi.y, hi.z, reach);
     const body = vec4(0).toVar();
+    const limit = end.toVar();
     If(entry.lessThan(exit), () => {
-      body.assign(vehicle.trace(p.mul(CAR_TRACE_SCALE), d, spread, reach.mul(CAR_TRACE_SCALE), false));
+      const start = p.mul(CAR_TRACE_SCALE), length = reach.mul(CAR_TRACE_SCALE);
+      if (vehicle.closestHit) {
+        // The box only rejects misses. A road or a rail inside it can still
+        // be closer than the body, especially under a wheel arch or wing.
+        const car = vehicle.closestHit(start, d, spread, length, false).toVar();
+        If(car.a.greaterThan(0), () => {
+          body.assign(vec4(car.rgb, 1));
+          limit.assign(car.a.div(CAR_TRACE_SCALE).min(end));
+        });
+      } else {
+        body.assign(vehicle.trace(start, d, spread, length, false));
+        If(body.a.greaterThan(0.001), () => { limit.assign(entry.min(end)); });
+      }
     });
-    const hit = worldTrace(origin, dir, spread, body.a.greaterThan(0.001).select(entry.min(end), end), skipTrees).toVar();
+    const hit = worldTrace(origin, dir, spread, limit, skipTrees).toVar();
+    if (vehicle.closestHit) return hit.a.greaterThan(0).select(hit, body);
     If(body.a.greaterThan(0.001), () => {
       hit.addAssign(body.mul(hit.a.oneMinus()));
       If(hit.a.lessThan(0.985).and(exit.lessThan(end)), () => {
@@ -61,7 +75,7 @@ export function makeTraceLighting(renderer, scene, camera, landscape, requestFra
   const toCar = uniform(new Matrix4());
   const min = uniform(new Vector3()), max = uniform(new Vector3());
   const rearMount = uniform(new Vector3()), rearPower = uniform(0);
-  const meshQuery = sceneQuery(mesh.trace, carMesh, toCar, min, max, 0.035, 0.025);
+  const meshQuery = sceneQuery(mesh.trace, carMesh, toCar, min, max, 0.025, 0.025);
   const coneQuery = sceneQuery(voxels.trace, carVoxels, toCar, min, max, 1.25, 0.07);
   const coneSun = sceneQuery(voxels.sunTrace, carVoxels, toCar, min, max, 1.25, 0.07);
   const projection = uniform(camera.projectionMatrixInverse), viewToWorld = uniform(camera.matrixWorld);

@@ -92,7 +92,7 @@ export function makeSoftwareTrace() {
   const end = uniform(0, 'int');
   const load = address => atlas.load(ivec2(address.bitAnd(WIDTH - 1), address.shiftRight(9)));
 
-  const trace = traceFunction(([origin, direction, aperture, maxDistance, skipTrees]) => {
+  const closestHit = traceFunction(([origin, direction, aperture, maxDistance, skipTrees]) => {
     const address = int(0).toVar();
     const closest = float(maxDistance).toVar();
     const hit = vec4(0).toVar();
@@ -122,7 +122,7 @@ export function makeSoftwareTrace() {
               If(u.greaterThanEqual(0).and(v.greaterThanEqual(0)).and(u.add(v).lessThanEqual(1))
                 .and(distance.greaterThan(0.0001)).and(distance.lessThan(closest)), () => {
                 closest.assign(distance);
-                hit.assign(vec4(a.w.lessThan(0).select(a.w.negate().sub(1), a.w), e1.w, e2.w, 1));
+                hit.assign(vec4(a.w.lessThan(0).select(a.w.negate().sub(1), a.w), e1.w, e2.w, distance));
               });
             });
           });
@@ -143,7 +143,11 @@ export function makeSoftwareTrace() {
     end.value = packed.length / 4;
   }
   return {
-    trace, upload,
+    closestHit, upload,
+    trace(...args) {
+      const hit = closestHit(...args).toVar();
+      return vec4(hit.rgb, hit.a.greaterThan(0).select(1, 0));
+    },
     update: (triangles, treeStart) => upload(packTraceBVH(triangles, treeStart)),
     dispose() { atlas.value.dispose(); },
   };
