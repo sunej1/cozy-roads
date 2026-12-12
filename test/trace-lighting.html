@@ -78,7 +78,7 @@ async function checkFrameEdges(renderer) {
     material.needsUpdate = true;
     new QuadMesh(material).render(renderer);
     const [driving, still, light, excluded] = await renderer.readRenderTargetPixelsAsync(target,0,0,4,4);
-    if (Math.abs(driving-140)>1 || Math.abs(still-70)>1 || Math.abs(light-82)>1 || excluded) {
+    if (Math.abs(driving-54)>1 || Math.abs(still-70)>1 || Math.abs(light-31)>1 || excluded) {
       throw new Error('Low sun skylight ' + [driving, still, light, excluded]);
     }
     log('Ground retains skylight at dusk without lifting leaves or vehicle contact');

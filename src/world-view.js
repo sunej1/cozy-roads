@@ -724,7 +724,12 @@ export class WorldView {
         visibility.assign(vec3(sunlightAtSurface));
         If(cover.greaterThan(0).and(sunlightAtSurface.greaterThan(0)), () => {
           const mapped = mixColor(vec3(1), solidVisibility.min(treeVisibility), cover);
-          visibility.assign(mixColor(mapped, detailed, traceRegion.mul(this.traceMotion.oneMinus())).mul(sunlightAtSurface));
+          // The coarse solid map shadows the inside of the car across
+          // narrow windows. Keep the vehicle on the traced sun path even
+          // in motion. It still casts into the map used by the road.
+          const vehicle = builder.material.userData.vehicle;
+          const traced = vehicle ? traceRegion : traceRegion.mul(this.traceMotion.oneMinus());
+          visibility.assign(mixColor(mapped, detailed, traced).mul(sunlightAtSurface));
         });
       });
       return visibility;

@@ -109,7 +109,9 @@ export function groundSkyShare({ sunY, rain, moving, up, roughness, albedo, gap,
   const ground = smoothstep(0.1, 0.65, up).mul(smoothstep(0.45, 0.8, roughness));
   const support = lowSun.mul(ground, smoothstep(0.25, 1.35, gap), excluded.select(0, 1));
   const dark = smoothstep(0.06, 0.32, albedo.r.max(albedo.g, albedo.b)).oneMinus();
-  return support.mul(mix(0.32, 0.55, dark), mix(0.5, 1, moving));
+  // A broad lift erases the shadow gradient across the road as the
+  // camera passes under a crown. Retain only a small moving fill.
+  return support.mul(mix(mix(0.16, 0.275, dark), mix(0.12, 0.21, dark), moving));
 }
 
 // Visit every eighth of both axes exactly once per cycle. Keep each
@@ -382,12 +384,13 @@ export function makeTraceLighting(renderer, scene, camera, landscape, requestFra
   // Wide cones already have a multi-metre footprint. Use the prefiltered
   // field for these paths in motion, keeping triangle hits on sharp lobes.
   const broadCones = method.equal(1).or(method.equal(2).and(landscape.traceMotion.greaterThan(0)));
-  const sunOcclusion = traceFunction(([p, n, direction, skipTrees]) => {
+  const sunVisibilityQuery = traceFunction(([p, n, direction, skipTrees, cones]) => {
     const blocked = float(0).toVar();
-    If(broadCones, () => { blocked.assign(coneSun(p, n, direction, 2*SOLAR_RADIUS, 84, skipTrees).a); })
+    If(cones, () => { blocked.assign(coneSun(p, n, direction, 2*SOLAR_RADIUS, 84, skipTrees).a); })
       .Else(() => { blocked.assign(meshShadow(p, n, direction, 2*SOLAR_RADIUS, 84, skipTrees).a); });
     return blocked;
-  }, { p: 'vec3', n: 'vec3', direction: 'vec3', skipTrees: 'bool', return: 'float' });
+  }, { p: 'vec3', n: 'vec3', direction: 'vec3', skipTrees: 'bool', cones: 'bool', return: 'float' });
+  const sunOcclusion = (p, n, direction, skipTrees) => sunVisibilityQuery(p, n, direction, skipTrees, broadCones);
   const transfer = reflectionAir(landscape, viewToWorld.mul(vec4(0,0,0,1)).xyz, skyRGB, sunRGB, sunDepth, sunOcclusion);
   const localAir = (p, d, t, rgb, share) => transfer(p.add(center), d, t, rgb, share);
   const cabinAir = (p, d, t, rgb, share) => localAir(
@@ -579,7 +582,10 @@ export function makeTraceLighting(renderer, scene, camera, landscape, requestFra
       });
       const direct = sampleBase.rgb.mul(response.sun).toVar();
       const shadowed = vec3(0).toVar();
-      If(direct.dot(vec3(1)).greaterThan(0.00001).and(landscape.traceMotion.equal(0)), () => {
+      // Preserve the original solar visibility test on paint and cabin
+      // glass. In motion only the vehicle pays for this surface ray.
+      const tracedSun = landscape.traceMotion.equal(0).or(sampleMotion.z.lessThan(0));
+      If(direct.dot(vec3(1)).greaterThan(0.00001).and(tracedSun), () => {
         const cover = landscape.treeShadowCoverage(pos.add(center)).toVar();
         const blocked = float(0).toVar();
         Loop({ start: int(0), end: diskCount, type: 'int' }, ({ i }) => {
@@ -588,9 +594,9 @@ export function makeTraceLighting(renderer, scene, camera, landscape, requestFra
           const angle = float(i).mul(2.39996323).add(phase);
           const direction = sun.add(landscape.shadowRight.mul(angle.cos(), radius),
             landscape.shadowUp.mul(angle.sin(), radius)).normalize().toVar();
-          const shadow = sunOcclusion(pos, facing, direction, cover.greaterThan(0)).toVar();
+          const shadow = sunVisibilityQuery(pos, facing, direction, cover.greaterThan(0), method.equal(1)).toVar();
           If(cover.greaterThan(0).and(cover.lessThan(1)), () => {
-            shadow.assign(mix(sunOcclusion(pos, facing, direction, false), shadow, cover));
+            shadow.assign(mix(sunVisibilityQuery(pos, facing, direction, false, method.equal(1)), shadow, cover));
           });
           if (fullResolution) {
             const fine = detail(sampleView, direction, radial.add(float(i).mul(0.618034)).fract());
