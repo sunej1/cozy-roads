@@ -4,12 +4,13 @@
 <title>Cozy Roads lighting checks</title>
 <pre></pre>
 <script type="module">
-import { DataTexture, RedFormat, FloatType, Vector2, PerspectiveCamera, Vector3, WebGLCoordinateSystem, Matrix4, Scene, HalfFloatType, NearestFilter, NodeMaterial, QuadMesh, RenderTarget, WebGPURenderer } from 'three/webgpu';
+import { PlaneGeometry, DataTexture, RedFormat, FloatType, Vector2, PerspectiveCamera, Vector3, WebGLCoordinateSystem, Matrix4, Scene, HalfFloatType, NearestFilter, NodeMaterial, QuadMesh, RenderTarget, WebGPURenderer } from 'three/webgpu';
 import { float, Fn, screenUV, texture, uniform, vec2, vec3, vec4 } from 'three/tsl';
 import { driftNormal, iceGlints, snowVisibility } from '../src/snow-optics.js';
 import { detailQuery } from '../src/trace-detail.js';
 import { rainSlope } from '../src/rain-surface.js';
 import { rainBeam } from '../src/trace-air.js';
+import { terrainReflections } from '../src/trace-horizon.js';
 import { glossyLobe } from '../src/trace-gloss.js';
 import { coatCode, packDiffuse, unpackDiffuse, packResponse, unpackResponse } from '../src/trace-material.js';
 import { makeTracePass } from '../src/trace-pass.js';
@@ -342,6 +343,43 @@ async function checkSun(renderer) {
   }
 }
 
+async function checkHorizon(renderer) {
+  const geometry = new PlaneGeometry(50, 50).rotateY(-Math.PI/2).translate(100, 0, 0);
+  const ridge = { geometry, visible: true };
+  const view = {
+    terrainMaterial: { colorNode: vec3(1,0,0), aoNode: float(1) }, haze: float(0),
+    skyProbe: { sample: () => vec3(0,1,0) }, sunDirection: vec3(-1,0,0),
+    mountainLight: { visibility: float(1), visibilityAt: () => float(1) },
+    clouds: { shadow: float(1), clock: { value: 0 } },
+    chunks: new Map(), horizon: { pages: new Map([[0, { mesh: ridge }]]) },
+  };
+  const probe = terrainReflections(view, vec3(1), vec3(0), vec3(0));
+  const material = new NodeMaterial();
+  const direction = uniform(new Vector3());
+  material.fragmentNode = Fn(() => vec4(probe.sample(direction, 0), 1))();
+  const quad = new QuadMesh(material);
+  const target = new RenderTarget(4, 4, { depthBuffer: false });
+  renderer.setRenderTarget(target);
+  try {
+    for (const [x, eye, expected] of [[1,0,true], [-1,0,false], [1,50,false], [1,0,true]]) {
+      probe.update(renderer, new Vector3(0,0,eye), 'day');
+      direction.value.set(x,0,0);
+      quad.render(renderer);
+      const [r,g] = await renderer.readRenderTargetPixelsAsync(target, 0, 0, 4, 4);
+      if (expected ? r < 254 || g !== 0 : r !== 0 || Math.abs(g-122) > 1) {
+        throw new Error('Reflection horizon at ' + [x,eye,r,g]);
+      }
+    }
+    log('Offscreen terrain, opposite sky and moving probe passed');
+  } finally {
+    renderer.setRenderTarget(null);
+    target.dispose();
+    material.dispose();
+    probe.dispose();
+    geometry.dispose();
+  }
+}
+
 async function checkClosest(renderer) {
   const scenery = makeSoftwareTrace(), vehicle = makeSoftwareTrace();
   const panel = (y, r, g) => new Float32Array([-1, y, -1, 0, y, 1, 1, y, -1, r, g, 0]);
@@ -544,7 +582,7 @@ async function checkHeadlights(renderer) {
 async function checkGloss(renderer) {
   const cover = uniform(0);
   const query = () => vec4(cover, 0, 0, cover);
-  const sky = { sample: () => vec3(0, 1, 0) };
+  const sky = { sample: () => vec3(0, 0.48, 0) };
   const integrate = glossyLobe(query, sky, uniform(0, 'int'), uniform(6, 'int'), float(0.5));
   const material = new NodeMaterial();
   material.fragmentNode = Fn(() => {
@@ -691,6 +729,7 @@ try {
       await checkMirror(renderer);
       await checkWater(renderer);
       await checkSun(renderer);
+      await checkHorizon(renderer);
       await checkClosest(renderer);
       await checkHeadlights(renderer);
       await checkExposure(renderer);

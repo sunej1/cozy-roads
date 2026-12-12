@@ -4,7 +4,7 @@ import { traceFunction } from './trace-function.js';
 // Integrate the same radiance field for substrate and coating. Sample the
 // visible distribution instead of discarding facets hidden from the eye.
 // Dupuy & Benyoub, Sampling Visible GGX Normals with Spherical Caps (HPG 2023).
-export function glossyLobe(query, sky, method, count, radial) {
+export function glossyLobe(query, distant, method, count, radial) {
   return traceFunction(([pos, n, v, tangent, bitangent, rough, f0, rotation]) => {
     const nv = n.dot(v).clamp(0.0001, 1).toVar();
     const alpha = rough.pow2().max(0.001).toVar();
@@ -25,7 +25,7 @@ export function glossyLobe(query, sky, method, count, radial) {
         const weight = nl.mul(nv.add(masking(nv))).div(nl.mul(masking(nv)).add(nv.mul(masking(nl))));
         const fresnel = mix(f0, vec3(1), v.dot(micro).clamp(0, 1).oneMinus().pow(5));
         const hit = query(pos, n, dir, alpha.mul(0.25).add(0.009), 80, method.equal(1)).toVar();
-        const incoming = hit.rgb.add(sky.sample(dir, rough.mul(3)).mul(hit.a.oneMinus(), 0.48));
+        const incoming = hit.rgb.add(distant.sample(dir, rough.mul(3)).mul(hit.a.oneMinus()));
         gloss.addAssign(incoming.mul(fresnel, weight));
       });
     });

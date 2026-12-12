@@ -1,5 +1,6 @@
 import { iceGlints, snowVisibility } from './snow-optics.js';
 import { detailQuery } from './trace-detail.js';
+import { terrainReflections } from './trace-horizon.js';
 import { glossyLobe } from './trace-gloss.js';
 import { makeTracePass } from './trace-pass.js';
 import { waterLighting } from './trace-water.js';
@@ -284,7 +285,8 @@ export function makeTraceLighting(renderer, scene, camera, landscape, requestFra
       return reflection;
     })(),
   });
-  const integrateGloss = glossyLobe(query, landscape.skyProbe, method, glossCount, radial);
+  const distant = terrainReflections(landscape, sunRGB, skyRGB, groundRGB);
+  const integrateGloss = glossyLobe(query, distant, method, glossCount, radial);
   const detail = detailQuery(base, pigment, depth, clip, projection, viewToWorld);
   const compute = fullResolution => Fn(() => {
     const delta = vec3(0).toVar();
@@ -539,6 +541,7 @@ export function makeTraceLighting(renderer, scene, camera, landscape, requestFra
     skyRGB.value.copy(landscape.skyLight.color).multiplyScalar(landscape.skyLight.intensity / Math.PI);
     groundRGB.value.copy(landscape.skyLight.groundColor).multiplyScalar(landscape.skyLight.intensity / Math.PI);
     sunRGB.value.copy(landscape.sun.color).multiplyScalar(power);
+    if (landscape.traceEnabled.value) distant.update(renderer, camera.position, climate);
     lensHeight.value = model.lensCenter.y;
     rearMount.value.copy(model.rearMount);
     rearPower.value = model.rearPower;
