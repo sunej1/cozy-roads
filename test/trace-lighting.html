@@ -25,7 +25,7 @@ import { makeTracePass } from '../src/trace-pass.js';
 import { connectSun, filteredWave, mirrorProjection, waveNormal } from '../src/trace-water.js';
 import { cameraResponse, makeExposure } from '../src/exposure.js';
 import { makeSoftwareTrace } from '../src/software-trace.js';
-import { sceneQuery } from '../src/trace-lighting.js';
+import { pavementNormal, sceneQuery } from '../src/trace-lighting.js';
 import { CAR_TRACE_SCALE } from '../src/trace-scene.js';
 import { Weather } from '../src/weather.js';
 import { frontEmission, headlightBounce } from '../src/trace-lamps.js';
@@ -50,6 +50,19 @@ async function checkFrameEdges(renderer) {
     const corners = await renderer.readRenderTargetPixelsAsync(target, 0, 0, 4, 4);
     if (corners.slice(0,4).join() !== '23,76,135,240') throw new Error('Frame edges ' + corners.slice(0,4));
     log('Temporal taps stayed on the nearest frame edge');
+    const eye = vec3(1,0.05,0).normalize();
+    const ground = vec3(0,1,0);
+    const forward = vec3(0.25,1,0).normalize();
+    const backward = vec3(-0.25,1,0).normalize();
+    material.fragmentNode = vec4(pavementNormal(ground, forward, eye).dot(forward),
+      pavementNormal(ground, backward, eye).dot(eye).mul(16), pavementNormal(ground, backward, ground).dot(backward), 1);
+    material.needsUpdate = true;
+    new QuadMesh(material).render(renderer);
+    const [toward, behind, above] = await renderer.readRenderTargetPixelsAsync(target,0,0,4,4);
+    if (toward !== 255 || above !== 255 || behind < 50 || behind > 60) {
+      throw new Error('Pavement hemisphere ' + [toward,behind,above]);
+    }
+    log('Pavement relief and grazing hemisphere passed');
   } finally {
     renderer.setRenderTarget(null);
     target.dispose();

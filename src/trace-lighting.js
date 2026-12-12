@@ -11,11 +11,12 @@ import { frontEmission, headlightBounce } from './trace-lamps.js';
 import { fogTransmission, solarDepth, traceAir } from './trace-air.js';
 import { coatCode, packDiffuse, unpackDiffuse, packResponse, unpackResponse } from './trace-material.js';
 import { cameraResponse, makeExposure } from './exposure.js';
+import { smooth } from './route.js';
 import { daylight } from './climate.js';
 import { traceFunction } from './trace-function.js';
 import { fxaa } from 'three/addons/tsl/display/FXAANode.js';
 import { AdditiveBlending, AgXToneMapping, Color, Matrix4, NearestFilter, NodeUpdateType, RenderPipeline, Vector3 } from 'three/webgpu';
-import { F_Schlick, Fn, If, Loop, attribute, clearcoat, clearcoatNormalView, clearcoatRoughness, context, diffuseColor, float, getViewPosition, int, metalness, mix, mrt, normalWorld, output, pass, positionView, positionViewDirection, positionWorld,
+import { F_Schlick, Fn, If, Loop, attribute, clearcoat, clearcoatNormalView, clearcoatRoughness, context, diffuseColor, float, getViewPosition, int, metalness, mix, mrt, normalWorld, normalWorldGeometry, output, pass, positionView, positionViewDirection, positionWorld,
   reflect, roughness, screenUV, smoothstep, uniform, vec2, vec3, vec4, velocity } from 'three/tsl';
 import { bakeTraceScene } from './trace-radiance.js';
 import { makeSoftwareTrace } from './software-trace.js';
@@ -80,6 +81,15 @@ export function sceneQuery(worldTrace, vehicle, toCar, boundsMin, boundsMax, wor
   return (p, n, dir, spread, reach, skipTrees, stratum = 0) => trace(p, n, dir, spread, reach, skipTrees, stratum);
 }
 
+// A normal-map bump seen from below its local horizon must not flip the
+// ambient hemisphere through the pavement. Limit only the slope facing
+// away from the eye, retaining the relief of a wet film.
+export function pavementNormal(geometric, bump, eye) {
+  const height = geometric.dot(eye).max(0);
+  const tilt = height.sub(bump.dot(eye)).max(0.0001);
+  return mix(geometric, bump, height.mul(0.75).div(tilt).min(1)).normalize();
+}
+
 export function makeTraceLighting(renderer, scene, camera, landscape, requestFrame, invalidated = () => false) {
   const mesh = makeSoftwareTrace(), voxels = makeVoxelTrace(true);
   const carMesh = makeSoftwareTrace(), carVoxels = makeVoxelTrace();
@@ -105,6 +115,10 @@ export function makeTraceLighting(renderer, scene, camera, landscape, requestFra
   }, 'vec4')();
   const traceNormal = Fn((_, { material }) => {
     if (material.userData.cabinGlass) return mix(normalWorld, beads.xyz, beads.w).normalize();
+    if (material.userData.pavement) {
+      const eye = viewToWorld.mul(vec4(positionViewDirection, 0)).xyz;
+      return pavementNormal(normalWorldGeometry, normalWorld, eye);
+    }
     return material.traceNormal ?? normalWorld;
   }, 'vec3');
   const fog = landscape.weather.transmission;
@@ -131,6 +145,11 @@ export function makeTraceLighting(renderer, scene, camera, landscape, requestFra
   }, 'vec3')();
   const lensHeight = uniform(0);
   const glossWeight = r => smoothstep(0.55, 0.82, r).oneMinus();
+  // At high roughness part of the probe remains in the base colour.
+  // Share the cosine visibility rays with that broad reflection. Leave
+  // a small tail for directions outside the cosine lobe at grazing angles.
+  // A thin leaf already gathers a separate hemisphere on the reverse.
+  const broadWeight = (r, leaf) => glossWeight(r).oneMinus().mul(leaf ? leaf.select(0, 0.88) : 0.88);
   // Remove only the actual environment reflection, leaving analytic lights
   // and emission intact. The ray integral supplies both hits and misses.
   const withoutProbe = Fn((_, { material }) => {
@@ -222,7 +241,9 @@ export function makeTraceLighting(renderer, scene, camera, landscape, requestFra
   // a grazing glint on dark paint has a bounded skylight fraction.
   const materialLight = Fn((_, { material }) => {
     if (transparent(material) || !physical(material)) return packDiffuse(diffuseColor.rgb, diffuseSky);
-    const sky = material.clearcoat > 0 ? diffuseSky.mul(coatTransmission()) : diffuseSky;
+    const broad = broadWeight(roughness, material.leafCoverage?.greaterThan(0.5));
+    const ambient = diffuseSky.add(specularSky.mul(broad));
+    const sky = material.clearcoat > 0 ? ambient.mul(coatTransmission()) : ambient;
     return packDiffuse(diffuseColor.rgb, sky.mul(fog), withoutProbe.rgb);
   }, 'vec3');
   const targets = {
@@ -505,6 +526,10 @@ export function makeTraceLighting(renderer, scene, camera, landscape, requestFra
       const irradiance = bounce.add(reflectedSky).div(float(rayCount)).toVar();
       const glass = motion.z.lessThan(0).and(layered);
       const fresnel = mix(vec3(0.04), paint, glass.select(0, response.metalness));
+      // The broad lobe returns incident bounce in place of blocked sky.
+      // Glass has a distinct transmission path and carries no such probe.
+      const broad = broadWeight(response.roughness, response.leaf.or(layered));
+      delta.addAssign(bounce.mul(fresnel, broad).div(float(rayCount)));
       const visibility = layered.select(response.opacity, 1).toVar();
       const glossLayer = visibility.toVar();
       If(glass, () => {
@@ -736,18 +761,30 @@ export function makeTraceLighting(renderer, scene, camera, landscape, requestFra
       // contribution under them and restore the ordinary pass's blend state.
       const rain = landscape.weather.shower.material;
       const blending = rain.blending;
+      // The fallback decal covers the very pavement whose indirect
+      // lighting the rays replace. Retain it outside the local field.
+      const shadow = model.contactShadow;
+      const showShadow = shadow.visible, strength = model.shadowStrength.value;
       const mapping = renderer.toneMapping;
       renderer.toneMapping = AgXToneMapping;
       rain.blending = AdditiveBlending;
       const meter = useCinematic && temporal ? filmExposure : exposure;
       meter.prepare(daylight[landscape.timeOfDay].ambient, next !== previousMode);
       try {
+        if (landscape.traceEnabled.value && method.value !== 1) {
+          const p = model.root.position, c = center.value;
+          const range = Math.max(Math.abs(p.x-c.x), Math.abs(p.y-c.y), Math.abs(p.z-c.z));
+          shadow.visible = showShadow && range > 44;
+          model.shadowStrength.value = strength * smooth(44, 62, range);
+        }
         if (!await draw(useCinematic, next !== previousMode)) {
           previousMode = null;
           return;
         }
         meter.remember();
       } finally {
+        shadow.visible = showShadow;
+        model.shadowStrength.value = strength;
         renderer.toneMapping = mapping;
         rain.blending = blending;
       }
