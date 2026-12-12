@@ -1,4 +1,4 @@
-import { Fn, attribute, bumpMap, cameraPosition, color, diffuseColor, dot, instanceColor, luminance, materialColor, normalWorldGeometry, mix as mixColor, normalViewGeometry, positionWorld, shadow, smoothstep, texture, uniform, uv, varying, vec2, vec3, vec4 } from 'three/tsl';
+import { Fn, attribute, bumpMap, cameraPosition, color, diffuseColor, dot, instanceColor, luminance, materialColor, normalMap, normalWorldGeometry, mix as mixColor, normalViewGeometry, positionWorld, shadow, smoothstep, texture, uniform, uv, varying, vec2, vec3, vec4 } from 'three/tsl';
 import { mountainLight } from './mountain-light.js';
 import { canopyShade } from './canopy-shade.js';
 import { plantAspenWoods, WOODS_TREES, WOODS_CORE, WOODS_EDGE, WOODS_INNER_WIDTH, WOODS_OUTER_WIDTH, woodsFloor } from './aspen-woods.js';
@@ -561,7 +561,12 @@ export class WorldView {
     const wet = this.weather.rain.mul(this.winter.oneMinus(), puddles.mul(0.52).add(edgeWet, 0.24).min(1));
     this.roadMaterial.colorNode = this.roadMaterial.colorNode.mul(wet.mul(-0.55).add(1));
     const dryRoughness = mixColor(grain.mul(0.97, tracks.mul(-0.14).add(1)), 0.54, seal);
-    this.roadMaterial.roughnessNode = mixColor(dryRoughness, 0.075, wet);
+    // Water fills the fine aggregate valleys before it forms a puddle.
+    // The surface normal must flatten together with the roughness change.
+    const film = smoothstep(0.12, 0.91, wet);
+    const scale = mixColor(0.58, 0.085, film);
+    this.roadMaterial.normalNode = normalMap(texture(assets.normal), vec2(scale));
+    this.roadMaterial.roughnessNode = mixColor(dryRoughness, 0.14, wet);
     const paintGrain = texture(assets.pavement, positionWorld.xz.div(5.8)).r;
     this.markingMaterial = new THREE.MeshStandardNodeMaterial({ vertexColors: true, roughness: 0.91 });
     this.markingMaterial.colorNode = vec3(smoothstep(0.017, 0.085, paintGrain).mul(0.45).add(0.51));
