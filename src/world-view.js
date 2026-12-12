@@ -624,6 +624,11 @@ export class WorldView {
       return builder.context.traceBeam && builder.material === this.terrainMaterial ? varying(sky) : sky;
     }, 'vec3');
     this.far = atmosphere(scene, this.mountainLight.visibilityAt, aerialSky, this.haze);
+    // These moving cutouts are absent from the static ray cache.
+    for (const material of [grassMaterial, bladeMaterial, flowerMaterial, understoryMaterial,
+      this.seasonalGround.material, this.seasonalGround.flightMaterial]) {
+      material.userData.traceDetail = true;
+    }
     aspenMaterial.leafCoverage = bark.select(0, 1);
     const backlight = dot(positionWorld.sub(cameraPosition).normalize(), this.sunDirection).max(0).pow(3);
     for (const material of [grassMaterial, grassImpostor.material, bladeMaterial, flowerMaterial, aspenMaterial, ...broadleafSpecies.map(species => this.treeImpostors[species].material)]) {

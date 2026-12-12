@@ -1,3 +1,4 @@
+import { detailQuery } from './trace-detail.js';
 import { glossyLobe } from './trace-gloss.js';
 import { makeTracePass } from './trace-pass.js';
 import { waterLighting } from './trace-water.js';
@@ -85,6 +86,7 @@ export function makeTraceLighting(renderer, scene, camera, landscape, requestFra
   const coneQuery = sceneQuery(voxels.trace, carVoxels, toCar, min, max, 1.25, 0.07);
   const coneSun = sceneQuery(voxels.sunTrace, carVoxels, toCar, min, max, 1.25, 0.07);
   const projection = uniform(camera.projectionMatrixInverse.clone()), viewToWorld = uniform(camera.matrixWorld);
+  const clip = uniform(camera.projectionMatrix.clone());
   const center = landscape.traceCenter;
   const beauty = pass(scene, camera, { samples: 0 });
   // Freeze one G-buffer across all command submissions for a frame.
@@ -123,7 +125,8 @@ export function makeTraceLighting(renderer, scene, camera, landscape, requestFra
       }
       if (transparent(material)) code = diffuseColor.a.clamp(0, 1).mul(127).round();
       const share = sunlight.mul(fog, diffuseColor.a).div(withoutProbe.rgb.max(0.00001));
-      return packResponse(roughness, metalness, share, material.leafCoverage?.greaterThan(0.5), code);
+      const packed = packResponse(roughness, metalness, share, material.leafCoverage?.greaterThan(0.5), code);
+      return material.userData.traceDetail ? vec3(packed.xy, packed.z.negate()) : packed;
     }
     // Unlit layers such as puddles and the contact decal have already been composited.
     return vec3(1, -1, 0);
@@ -253,6 +256,7 @@ export function makeTraceLighting(renderer, scene, camera, landscape, requestFra
     })(),
   });
   const integrateGloss = glossyLobe(query, landscape.skyProbe, method, glossCount, radial);
+  const detail = detailQuery(base, pigment, depth, clip, projection, viewToWorld);
   const compute = fullResolution => Fn(() => {
     const delta = vec3(0).toVar();
     const pos = viewToWorld.mul(vec4(view, 1)).xyz.sub(center).toVar();
@@ -267,7 +271,7 @@ export function makeTraceLighting(renderer, scene, camera, landscape, requestFra
       const tangent = vec3(sign.mul(facing.x.pow2(), a).add(1), sign.mul(facing.x, facing.y, a), sign.mul(facing.x).negate());
       const bitangent = facing.cross(tangent);
       const { paint, indirect } = unpackDiffuse(pigment.rgb);
-      const response = unpackResponse(vec3(surface.zw, pigment.a));
+      const response = unpackResponse(vec3(surface.zw, pigment.a.abs()));
       const albedo = paint.mul(response.metalness.oneMinus()).toVar();
       // Integrate a cosine-weighted hemisphere. A hit replaces the corresponding
       // part of the sky and hemisphere lights, including when the hit is black.
@@ -287,6 +291,10 @@ export function makeTraceLighting(renderer, scene, camera, landscape, requestFra
         }).Else(() => {
           hit.assign(query(pos, facing, dir, 0.60, 48, method.equal(1)));
         });
+        if (fullResolution) {
+          const fragment = detail(view, dir, radial.add(float(i).mul(0.618034)).fract()).toVar();
+          hit.assign(mix(hit, vec4(fragment.rgb, 1), fragment.a));
+        }
         const hemi = mix(groundRGB, skyRGB, smoothstep(-0.25, 0.25, dir.y));
         const ambient = hemi.add(landscape.skyProbe.sample(dir).mul(0.48));
         open.addAssign(ambient);
@@ -329,6 +337,10 @@ export function makeTraceLighting(renderer, scene, camera, landscape, requestFra
           If(cover.greaterThan(0).and(cover.lessThan(1)), () => {
             shadow.assign(mix(sunOcclusion(pos, facing, direction, false), shadow, cover));
           });
+          if (fullResolution) {
+            const fine = detail(view, direction, radial.add(float(i).mul(0.618034)).fract());
+            shadow.assign(shadow.max(fine.a));
+          }
           blocked.addAssign(shadow);
         });
         // Direct already includes the path's fog attenuation.
@@ -402,6 +414,7 @@ export function makeTraceLighting(renderer, scene, camera, landscape, requestFra
     }
     try {
       projection.value.copy(camera.projectionMatrixInverse);
+      clip.value.copy(camera.projectionMatrix);
       beauty.updateBefore({ renderer });
     } finally {
       if (useCinematic && temporal) {

@@ -4,8 +4,9 @@
 <title>Cozy Roads lighting checks</title>
 <pre></pre>
 <script type="module">
-import { Matrix4, Scene, HalfFloatType, NearestFilter, NodeMaterial, QuadMesh, RenderTarget, WebGPURenderer } from 'three/webgpu';
+import { PerspectiveCamera, Vector3, WebGLCoordinateSystem, Matrix4, Scene, HalfFloatType, NearestFilter, NodeMaterial, QuadMesh, RenderTarget, WebGPURenderer } from 'three/webgpu';
 import { float, Fn, screenUV, texture, uniform, vec3, vec4 } from 'three/tsl';
+import { detailQuery } from '../src/trace-detail.js';
 import { rainSlope } from '../src/rain-surface.js';
 import { rainBeam } from '../src/trace-air.js';
 import { glossyLobe } from '../src/trace-gloss.js';
@@ -57,6 +58,51 @@ async function checkBands(renderer) {
     target.dispose();
     material.dispose();
     pass.dispose();
+  }
+}
+
+async function checkDetail(renderer) {
+  const camera = new PerspectiveCamera(60, 1, 1, 100);
+  camera.coordinateSystem = renderer.coordinateSystem;
+  camera.updateProjectionMatrix();
+  const projection = uniform(camera.projectionMatrix);
+  const inverse = uniform(camera.projectionMatrixInverse);
+  const field = new RenderTarget(128, 128, { type: HalfFloatType, depthBuffer: false });
+  const target = new RenderTarget(4, 4, { depthBuffer: false });
+  const pack = new NodeMaterial(), trace = new NodeMaterial();
+  const z = uniform(0), sign = uniform(-1);
+  // A thin strip to the right of the camera axis. Use the same texture
+  // for depth, colour and the signed marker so we can check the exact hit.
+  pack.fragmentNode = vec4(z, 0.6, 0.2, screenUV.x.sub(0.61).abs().lessThan(0.04).select(sign, 1));
+  const fieldNode = texture(field.texture);
+  const query = detailQuery(fieldNode, fieldNode, fieldNode, projection, inverse, uniform(new Matrix4()));
+  const direction = uniform(1);
+  trace.fragmentNode = Fn(() => query(vec3(0,0,-3), vec3(direction,0,0), 0.5))();
+  const strip = new QuadMesh(pack), ray = new QuadMesh(trace);
+  try {
+    for (const [distance, marker, dx, hit] of [
+      [2.99,-1,1,true], [2.99,1,1,false], [2.99,-1,-1,false], [3.1,-1,1,false], [1,-1,1,false],
+    ]) {
+      const projected = new Vector3(0,0,-distance).applyMatrix4(camera.projectionMatrix);
+      z.value = camera.coordinateSystem === WebGLCoordinateSystem ? projected.z*0.5+0.5 : projected.z;
+      sign.value = marker;
+      direction.value = dx;
+      renderer.setRenderTarget(field);
+      strip.render(renderer);
+      renderer.setRenderTarget(target);
+      ray.render(renderer);
+      const [,g,b,a] = await renderer.readRenderTargetPixelsAsync(target, 0, 0, 4, 4);
+      if (hit ? Math.abs(g-153)+Math.abs(b-51) > 2 || a !== 255 : g+b+a !== 0) {
+        throw new Error('Detail ray failed ' + [distance,marker,dx,g,b,a]);
+      }
+    }
+    log('Moving detail marker, depth interval and direction passed');
+  } finally {
+    renderer.setRenderTarget(null);
+    field.dispose();
+    target.dispose();
+    trace.dispose();
+    pack.dispose();
   }
 }
 
@@ -403,6 +449,7 @@ try {
       }
       log(forceWebGL ? 'WebGL 2' : 'WebGPU');
       await checkBands(renderer);
+      await checkDetail(renderer);
       await checkRainSurface(renderer);
       await checkWater(renderer);
       await checkSun(renderer);
