@@ -313,13 +313,15 @@ export function makeTraceLighting(renderer, scene, camera, landscape, requestFra
 
   const snapped = new Vector3(), inverse = new Matrix4(), translate = new Matrix4();
   let bakedClimate, key = '', pending = null, bakedCar, carLight, entries = [], version = -1;
-  let worker, vehicleState;
+  let worker, vehicleState, buildSeconds = 0, lastTime, cloudTime = -Infinity;
+  const lastEye = new Vector3(), speed = new Vector3(), step = new Vector3();
   try {
     worker = new Worker(new URL('./trace-worker.js', import.meta.url), { type: 'module' });
     worker.onmessage = ({ data }) => {
       mesh.upload(data.mesh); voxels.upload(data.voxels, data.solids);
       center.value.copy(pending.origin);
       bakedClimate = pending.climate;
+      buildSeconds = Math.min(1.5, (performance.now() - pending.start) / 1000);
       pending = null;
       requestFrame();
     };
@@ -331,16 +333,28 @@ export function makeTraceLighting(renderer, scene, camera, landscape, requestFra
 
   function update(model) {
     camera.updateMatrixWorld();
-    snapped.copy(camera.position).divideScalar(24).round().multiplyScalar(24);
+    // Centre the next field near the camera's expected location at upload time.
+    // Keep an abrupt stop or reversal inside full coverage even after grid snapping.
+    const now = performance.now(), dt = (now - lastTime) / 1000;
+    step.subVectors(camera.position, lastEye);
+    if (dt > 0 && dt < 0.5 && step.lengthSq() < 24 ** 2) {
+      speed.lerp(step.divideScalar(dt), 1 - Math.exp(-dt * 5));
+    } else speed.setScalar(0);
+    lastTime = now;
+    lastEye.copy(camera.position);
+    step.copy(speed).multiplyScalar(buildSeconds).clampLength(0, 21);
+    snapped.copy(camera.position).add(step).divideScalar(24).round().multiplyScalar(24);
     const climate = [landscape.season, landscape.timeOfDay, landscape.cozy.value, landscape.weather.rain.value].join('/');
-    const next = [snapped.x, snapped.y, snapped.z, landscape.low, climate, Math.floor(landscape.clouds.clock.value / 6)].join('/');
-    if (!pending && (key !== next || version !== landscape.terrainRevision)) {
+    const next = [snapped.x, snapped.y, snapped.z, landscape.low, climate].join('/');
+    const refresh = key !== next || landscape.clouds.clock.value - cloudTime >= 6;
+    if (!pending && (refresh || version !== landscape.terrainRevision)) {
       const nearby = nearbyTraceChunks(landscape, snapped);
-      const changed = next !== key || entries.length !== nearby.length || nearby.some((v, i) => v !== entries[i]);
+      const changed = refresh || entries.length !== nearby.length || nearby.some((v, i) => v !== entries[i]);
       if (changed) {
+        cloudTime = landscape.clouds.clock.value;
         const data = buildTraceScene(landscape, snapped, nearby);
         if (worker) {
-          pending = { origin: snapped.clone(), climate };
+          pending = { origin: snapped.clone(), climate, start: now };
           worker.postMessage(data, [data.triangles.buffer]);
         } else {
           const result = bakeTraceScene(data);
@@ -383,7 +397,7 @@ export function makeTraceLighting(renderer, scene, camera, landscape, requestFra
   }
   let previousMode;
   return {
-    resetHistory() { previousMode = null; },
+    resetHistory() { previousMode = null; lastTime = undefined; },
     render(mode, model, useCinematic = false) {
       method.value = mode === 'software' ? 0 : mode === 'voxel' ? 1 : 2;
       update(model);
