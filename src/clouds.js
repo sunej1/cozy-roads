@@ -1,3 +1,4 @@
+import { cloudNoise } from './cloud-noise.js';
 import * as THREE from 'three/webgpu';
 import {
   Break,
@@ -18,7 +19,7 @@ import {
 } from 'three/tsl';
 import { CLOUD_WIDTH, CLOUD_LAYERS, CLOUD_BOTTOM, CLOUD_TOP, CLOUD_SCALE_X, CLOUD_SCALE_Z, CLOUD_EXTINCTION, illuminateClouds } from './cloud-field.js';
 
-export function cloudLayer(sky, sun, field, rain) {
+export function cloudLayer(sky, sun, field, rain, clearNight, moonlit) {
   const length = CLOUD_WIDTH * CLOUD_WIDTH * CLOUD_LAYERS * 2;
   if (field.length !== length + CLOUD_WIDTH ** 2) throw new Error('Incomplete cloud density and shadow field');
   function cloudTexture() {
@@ -32,6 +33,10 @@ export function cloudLayer(sky, sun, field, rain) {
   // Fog billows use the original noise. Their shape must not change when
   // the sun moves and the sky receives a new optical depth field.
   const volume = cloudTexture(), noise = cloudTexture();
+  const detail = new THREE.Data3DTexture(cloudNoise(), 64, 64, 64);
+  detail.wrapS = detail.wrapT = detail.wrapR = THREE.RepeatWrapping;
+  detail.minFilter = detail.magFilter = THREE.LinearFilter;
+  detail.needsUpdate = true;
   const clock = uniform(0), drift = uniform(0);
   const elapsed = clock.add(drift);
   const fields = new Map();
@@ -47,31 +52,73 @@ export function cloudLayer(sky, sun, field, rain) {
     const uvw = vec3(p.x.add(elapsed.mul(3.8)).mul(CLOUD_SCALE_X), h, p.z.add(elapsed.mul(1.3)).mul(CLOUD_SCALE_Z));
     return texture3D(noise, uvw).level(0).rg;
   });
+  const wind = vec3(elapsed.mul(3.8), 0, elapsed.mul(1.3));
+  const detailedDensity = Fn(([point, coarse, spacing]) => {
+    const q = point.add(wind);
+    const broad = texture3D(detail, q.div(920)).level(0).rg.toVar();
+    const fine = texture3D(detail, q.div(305)).level(0).rg.toVar();
+    const billow = broad.r.sub(0.5).add(broad.g.sub(0.45).mul(0.84));
+    const erosion = fine.g.sub(0.45).add(fine.r.sub(0.5).mul(0.53));
+    // Redistribute density inside a coarse voxel. Keep dense cores,
+    // fading frequencies too fine for the current integration step.
+    const offset = billow.mul(2.7).add(erosion.mul(smoothstep(15, 60, spacing).oneMinus(), 2.05));
+    return coarse.mul(offset.mul(smoothstep(0.24, 1.5, coarse).oneMinus()).add(0.92).max(0));
+  });
+  // Resolve the nearby light path through the same small billows as
+  // the eye ray. Continue with the pre-integrated field at its endpoint.
+  const towardSun = Fn(([point]) => {
+    const tau = float(0).toVar(), t = float(0).toVar(), ds = float(17).toVar();
+    Loop(6, () => {
+      const q = point.add(sunlight.mul(t.add(ds.mul(0.5)))).toVar();
+      const coarse = sampleCloud(q).r.mul(2);
+      tau.addAssign(detailedDensity(q, coarse, ds).mul(ds));
+      t.addAssign(ds);
+      ds.mulAssign(1.42);
+    });
+    const beyond = sampleCloud(point.add(sunlight.mul(t))).g;
+    return tau.mul(-CLOUD_EXTINCTION).exp().mul(beyond);
+  });
   const original = sky.material.colorNode;
   sky.cloudCoverage.value = 0;
   sky.material.colorNode = Fn(() => {
-    const base = mix(original.rgb, color('#a5aeb7'), rain).toVar();
+    const base = mix(mix(original.rgb, color('#a5aeb7'), rain), moonlit, clearNight).toVar();
     const direction = positionWorld.sub(cameraPosition).normalize().toVar();
     const result = base.toVar();
     If(direction.y.greaterThan(0.022), () => {
       const entry = float(bottom).sub(cameraPosition.y).div(direction.y).max(0);
       const exit = float(top).sub(cameraPosition.y).div(direction.y).max(0);
-      const step = exit.sub(entry).div(18).toVar();
+      const step = exit.sub(entry).div(128).toVar();
+      const cos = dot(sunlight, direction).clamp(-1, 1);
+      const phase = g => float(1-g*g).div(float(1+g*g).sub(cos.mul(2*g)).pow(1.5));
+      // Each successive scattering octave is less directional and
+      // samples a shorter optical path through the same cloud.
+      const first = phase(0.73).mul(0.16).add(phase(-0.24).mul(0.23)).toVar();
+      const second = phase(0.38).mul(0.34).toVar();
+      const third = phase(0.12).mul(0.29).toVar();
+      const warm = smoothstep(0.15, 0.38, sunlight.y).oneMinus();
       const p = cameraPosition.add(direction.mul(entry.add(step.mul(0.5)))).toVar();
       const transmission = float(1).toVar(),
         light = vec3(0).toVar();
-      Loop(18, () => {
+      Loop(128, () => {
         const cloud = sampleCloud(p).toVar();
-        // A continuous deck fills the gaps in the moving cloud field during rain.
-        const d = cloud.r.mul(2).add(rain.mul(0.30));
+        const density = cloud.r.mul(2).toVar();
+        const direct = cloud.g.toVar();
+        If(density.greaterThan(0.0001), () => {
+          density.assign(detailedDensity(p, density, step));
+          If(density.greaterThan(0.002).and(rain.lessThan(1)), () => {
+            direct.assign(towardSun(p));
+          });
+        });
+        const d = density.add(rain.mul(0.30));
         const opacity = d.mul(step).mul(-CLOUD_EXTINCTION).max(-10).exp().oneMinus();
-        const direct = cloud.g;
-        const lowSun = smoothstep(0.15, 0.38, sunlight.y).oneMinus();
-        const silver = dot(sunlight, direction).max(0).pow(16).mul(1.75);
-        const litCloud = mix(color('#7489a6'), vec3(1.26, 1.2, 1.09), direct.sqrt())
-          .add(silver.mul(direct)).mul(mix(vec3(1), vec3(1.05, 0.79, 0.57), lowSun.mul(direct)));
-        const rainCloud = mix(color('#abb6bd'), color('#536276'), smoothstep(0.02, 0.55, cloud.r));
-        const source = mix(litCloud, rainCloud, rain);
+        const scattered = direct.mul(first).add(direct.sqrt().mul(second), direct.sqrt().sqrt().mul(third));
+        // A longer atmospheric path reduces the blue fill at low sun.
+        const fill = mix(color('#687d98'), color('#8a9bb6'), direct)
+          .mul(mix(vec3(1), vec3(0.91,0.80,0.73), warm));
+        const litCloud = fill.add(scattered.mul(mix(vec3(1.24,1.18,1.07), vec3(0.87,0.53,0.31), warm)));
+        const nightCloud = vec3(0.008,0.012,0.024).add(scattered.mul(vec3(0.023,0.035,0.057)));
+        const rainCloud = mix(color('#abb6bd'), color('#536276'), smoothstep(0.02, 0.55, d.sub(0.30).mul(0.5)));
+        const source = mix(mix(litCloud, nightCloud, clearNight), rainCloud, rain);
         light.addAssign(source.mul(opacity).mul(transmission));
         transmission.mulAssign(opacity.oneMinus());
         If(transmission.lessThan(0.009), () => { Break(); });

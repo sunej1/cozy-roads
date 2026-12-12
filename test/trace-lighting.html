@@ -6,6 +6,8 @@
 <script type="module">
 import { PlaneGeometry, DataTexture, RedFormat, FloatType, Vector2, PerspectiveCamera, Vector3, WebGLCoordinateSystem, Matrix4, Scene, HalfFloatType, NearestFilter, NodeMaterial, QuadMesh, RenderTarget, WebGPURenderer } from 'three/webgpu';
 import { bool, float, Fn, screenUV, texture, uniform, vec2, vec3, vec4 } from 'three/tsl';
+import { cloudLayer } from '../src/clouds.js';
+import { CLOUD_WIDTH, CLOUD_LAYERS } from '../src/cloud-field.js';
 import { loadVehicles } from '../src/car.js';
 import { canopyVisibility } from '../src/canopy-shadow.js';
 import { driftNormal, iceGlints, snowVisibility } from '../src/snow-optics.js';
@@ -990,6 +992,42 @@ async function checkExposure(renderer) {
   }
 }
 
+async function checkCloudCover(renderer) {
+  const scene = new Scene(), sky = makeSky();
+  scene.add(sky);
+  const camera = new PerspectiveCamera(22, 1, 0.1, 10000);
+  const sun = uniform(new Vector3(0.4, 0.75, -0.6).normalize());
+  camera.lookAt(sun.value);
+  const field = new Uint8Array(CLOUD_WIDTH ** 2 * (2*CLOUD_LAYERS + 1));
+  const star = uniform(1);
+  const clouds = cloudLayer(sky, sun, field, float(0), float(1), vec3(star));
+  const target = new RenderTarget(8, 8, { depthBuffer: false });
+  renderer.setRenderTarget(target);
+  async function contrast() {
+    const sample = async power => {
+      star.value = power;
+      renderer.render(scene, camera);
+      return (await renderer.readRenderTargetPixelsAsync(target, 0, 0, 8, 8))[4*36];
+    };
+    return (await sample(1)) - (await sample(0));
+  }
+  try {
+    clouds.setLight('night');
+    const clear = await contrast();
+    field.fill(255);
+    clouds.setLight('day');
+    const covered = await contrast();
+    if (clear < 250 || covered > 4) throw new Error('Cloud transmission ' + [clear,covered]);
+    log('Star transmission in clear and overcast skies passed ' + [clear,covered]);
+  } finally {
+    renderer.setRenderTarget(null);
+    target.dispose();
+    sky.material.dispose();
+    sky.geometry.dispose();
+    clouds.volume.dispose();
+  }
+}
+
 async function checkMirrors() {
   const mounts = { wagon: 140, retro: 144, trail: 277, 930: 124, gt3rs: 172 };
   const vehicles = await loadVehicles();
@@ -1022,6 +1060,7 @@ try {
         continue;
       }
       log(forceWebGL ? 'WebGL 2' : 'WebGPU');
+      await checkCloudCover(renderer);
       await checkBands(renderer);
       await checkDetail(renderer);
       await checkSnow(renderer);
