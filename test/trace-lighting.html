@@ -13,7 +13,7 @@ import { rainBeam } from '../src/trace-air.js';
 import { glossyLobe } from '../src/trace-gloss.js';
 import { coatCode, packDiffuse, unpackDiffuse, packResponse, unpackResponse } from '../src/trace-material.js';
 import { makeTracePass } from '../src/trace-pass.js';
-import { connectSun, waveNormal } from '../src/trace-water.js';
+import { connectSun, filteredWave, mirrorProjection, waveNormal } from '../src/trace-water.js';
 import { makeExposure } from '../src/exposure.js';
 import { makeSoftwareTrace } from '../src/software-trace.js';
 import { sceneQuery } from '../src/trace-lighting.js';
@@ -205,6 +205,60 @@ async function checkRainSurface(renderer) {
       if (coverage) prior = pixels;
     }
     log('Dry, wet, paused and moving rain film passed');
+  } finally {
+    renderer.setRenderTarget(null);
+    target.dispose();
+    material.dispose();
+  }
+}
+
+async function checkMirror(renderer) {
+  const camera = new PerspectiveCamera(67, 1.6, 0.1, 1600);
+  camera.coordinateSystem = renderer.coordinateSystem;
+  camera.position.set(5,4,8);
+  camera.lookAt(-2,1,-4);
+  camera.setViewOffset(800,500,-0.375,0.25,800,500);
+  camera.updateMatrixWorld();
+  const view = uniform(camera.matrixWorldInverse), projection = uniform(camera.projectionMatrix);
+  const ray = uniform(new Vector3());
+  const material = new NodeMaterial();
+  material.fragmentNode = Fn(() => vec4(mirrorProjection(ray, view, projection), 1))();
+  const quad = new QuadMesh(material);
+  const target = new RenderTarget(4, 4, { depthBuffer: false });
+  renderer.setRenderTarget(target);
+  try {
+    for (const point of [new Vector3(-2,0,-4), new Vector3(2,0,-8), new Vector3(12,0,20)]) {
+      // On still water a reflected ray must arrive at the exact flipped
+      // screen position of the point, including the camera's view offset.
+      ray.value.copy(point).sub(camera.position).normalize().reflect(new Vector3(0,1,0));
+      const projected = point.clone().project(camera);
+      quad.render(renderer);
+      const [x,y,coverage] = await renderer.readRenderTargetPixelsAsync(target, 0, 0, 4, 4);
+      if (point.z > 0 ? coverage !== 0 : coverage !== 255 ||
+          Math.abs(x-127.5*(1-projected.x)) > 1 || Math.abs(y-127.5*(1-projected.y)) > 1) {
+        throw new Error('Mirror projection failed ' + [x,y,coverage]);
+      }
+    }
+    const size = uniform(0);
+    material.fragmentNode = Fn(() => {
+      const p = screenUV.mul(2);
+      const sample = filteredWave(p, 4, 1, vec2(size,0), vec2(0,size));
+      const exact = waveNormal(p, 4, 1);
+      return vec4(sample.xyz.sub(exact).length().mul(10), sample.w.mul(200), sample.y, 1);
+    })();
+    material.needsUpdate = true;
+    for (const scale of [0, 12]) {
+      size.value = scale;
+      quad.render(renderer);
+      const pixels = await renderer.readRenderTargetPixelsAsync(target, 0, 0, 4, 4);
+      for (let i = 0; i < pixels.length; i += 4) {
+        const [error, width, y] = pixels.slice(i,i+3);
+        if (scale ? width < 125 || y !== 255 : error > 1 || width > 0) {
+          throw new Error('Ripple footprint failed ' + [scale,error,width,y]);
+        }
+      }
+    }
+    log('Jittered mirror projection and ripple footprint passed');
   } finally {
     renderer.setRenderTarget(null);
     target.dispose();
@@ -613,6 +667,7 @@ try {
       await checkSnow(renderer);
       await checkSnowShadow(renderer);
       await checkRainSurface(renderer);
+      await checkMirror(renderer);
       await checkWater(renderer);
       await checkSun(renderer);
       await checkClosest(renderer);

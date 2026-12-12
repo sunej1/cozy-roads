@@ -1,10 +1,11 @@
 import * as THREE from 'three/webgpu';
+import { mirrorProjection } from './trace-water.js';
 import { RIVER_REACH } from './terrain.js';
 import { RELIEF_SIZE } from './highlands.js';
 import { randomFor, ROAD_EDGE } from './route.js';
 import { SkyMesh } from 'three/addons/objects/SkyMesh.js';
 import {
-  attribute, cameraPosition, color, cubeTexture, dot, float, Fn, fog, luminance, mix, normalViewGeometry, normalWorldGeometry, positionView, positionWorld, reflector,
+  attribute, cameraPosition, cameraProjectionMatrix, cameraViewMatrix, color, cubeTexture, dot, float, Fn, fog, Loop, luminance, mix, normalViewGeometry, normalWorldGeometry, positionView, positionWorld, reflector,
   screenUV, smoothstep, texture, uniform, vec2, vec3, vec4,
 } from 'three/tsl';
 
@@ -209,11 +210,15 @@ export function makeWater(sunVisibility, gravelMap, skyRadiance, sunlight, airTi
   // Unresolved wavelets mix reflected scenery with light scattered through the water.
   const direction = waterNormal.mul(dot(waterNormal, view).mul(2)).sub(view);
   const banks = attribute('banks', 'vec2');
-  const horizon = mix(banks.x, banks.y, smoothstep(-0.12, 0.12, direction.x)).mul(direction.x.abs());
   const bankTint = mix(color('#415449'), color('#838879'), gust.g).mul(airTint);
-  const cheapReflection = mix(bankTint, skyRadiance(direction), smoothstep(-0.08, 0.11, direction.y.sub(horizon)));
+  const environment = ray => {
+    const horizon = mix(banks.x, banks.y, smoothstep(-0.12, 0.12, ray.x)).mul(ray.x.abs());
+    return mix(bankTint, skyRadiance(ray), smoothstep(-0.08, 0.11, ray.y.sub(horizon)));
+  };
+  const cheapReflection = environment(direction);
   // The reflected sky contains an HDR solar disc. Resolve its highlight once through the wave normal.
-  const softReflection = reflected.div(reflected.r.max(reflected.g).max(reflected.b).sub(0.9).max(0).mul(0.62).add(1));
+  const limitDisc = light => light.div(light.r.max(light.g).max(light.b).sub(0.9).max(0).mul(0.62).add(1));
+  const softReflection = limitDisc(reflected);
   const reflectionWeight = fresnel.mul(bankCoverage, wind.mul(-0.16).add(0.48));
   // Reflections on moving reaches sample the local banks as the stream descends.
   const scenery = mix(softReflection, cheapReflection, current.mul(0.72).add(0.28).clamp(0, 1));
@@ -227,7 +232,24 @@ export function makeWater(sunVisibility, gravelMap, skyRadiance, sunlight, airTi
     surface.colorNode = Fn((_, { context }) => context.traceWater?.({
       fallback, position: positionWorld, view, depth, clock, flow, current, wind,
       normal: waterNormal, gravelMap, foam: currentFoam,
-      reflection: n => surfaceReflection(reflection, n, view.negate().reflect(n)),
+      reflection: (n, width) => {
+        const ray = view.negate().reflect(n).toVar();
+        const distant = environment(ray);
+        if (surface === lowMaterial) return surfaceReflection(distant, n, ray);
+        const sample = mirrorProjection(ray, cameraViewMatrix, cameraProjectionMatrix);
+        const capture = vec3(0).toVar();
+        const radius = width.mul(vec2(cameraProjectionMatrix.element(0).x.abs().mul(n.dot(view).abs()),
+          cameraProjectionMatrix.element(1).y.abs())).max(0.001);
+        Loop(12, ({ i }) => {
+          const angle = float(i).mul(2.39996323);
+          const disk = vec2(angle.cos(), angle.sin()).mul(float(i).add(0.5).div(12).sqrt());
+          capture.addAssign(limitDisc(sampleReflection(sample.xy.add(disk.mul(radius)))).div(12));
+        });
+        // The lake mirror stays at sea level. Sloping streams use their
+        // own banks and above-horizon sky when local triangle rays miss.
+        const coverage = sample.z.mul(smoothstep(0, 1, current).oneMinus());
+        return surfaceReflection(mix(distant, capture, coverage), n, ray);
+      },
     }) ?? fallback, 'vec3')();
   }
 

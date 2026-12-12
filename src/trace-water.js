@@ -4,6 +4,18 @@ import { traceFunction } from './trace-function.js';
 const eta = 1 / 1.333;
 const up = vec3(0, 1, 0);
 
+// The horizontal lake mirror reverses the view's vertical direction and
+// the virtual camera reverses screen X. Project the actual outgoing ray,
+// including the current jitter, instead of offsetting screen coordinates.
+export function mirrorProjection(ray, worldToView, projection) {
+  const direction = vec4(ray.x, ray.y.negate(), ray.z, 0);
+  const clip = projection.mul(worldToView.mul(direction)).toVar();
+  const uv = clip.xy.div(clip.w.max(0.00001)).mul(-0.5).add(0.5).toVar();
+  const border = uv.min(uv.oneMinus());
+  const coverage = smoothstep(0.005, 0.065, border.x.min(border.y)).mul(smoothstep(0.01, 0.08, clip.w));
+  return vec3(uv, coverage);
+}
+
 // A shared differentiable slope field for reflected, transmitted and incident
 // rays. Wave numbers in radians per metre, deep-water gravity dispersion.
 const waves = [
@@ -12,19 +24,33 @@ const waves = [
   [-28.3, -16.1, 0.012], [37.4, -11.4, 0.008],
   [1.8, -18.6, 0.016], [8.9, 19.5, 0.014], [-13.2, -24.5, 0.012],
 ];
-export const waveNormal = traceFunction(([point, time, strength]) => {
-  const slope = vec2(0).toVar();
+function waveField(point, time, strength, dx, dy) {
+  const slope = vec2(0).toVar(), variance = float(0).toVar();
   for (const [x, z, amplitude] of waves) {
     const k = Math.hypot(x, z);
     // Slowly varying phase across the wave front breaks up long parallel
     // caustic lines without introducing discontinuities in the derivative.
     const phase = point.dot(vec2(-z, x)).mul(0.17).add(time.mul(0.63));
     const angle = point.dot(vec2(x, z)).sub(time.mul(Math.sqrt(9.81*k))).add(phase.sin().mul(1.2));
-    slope.addAssign(vec2(x, z).mul(amplitude/k, angle.sin()));
+    const wave = vec2(x, z).mul(amplitude/k, angle.sin());
+    if (dx) {
+      // Gaussian approximation to the projected pixel box. Include the
+      // derivative of the phase modulation, especially along a crest.
+      const gradient = vec2(x, z).add(vec2(-z, x).mul(phase.cos(), 0.17*1.2));
+      const weight = gradient.dot(dx).pow2().add(gradient.dot(dy).pow2()).mul(-1/24).exp().toVar();
+      slope.addAssign(wave.mul(weight));
+      variance.addAssign(weight.pow2().oneMinus().mul(amplitude*amplitude*0.5));
+    } else slope.addAssign(wave);
   }
   const n = slope.mul(strength);
-  return vec3(n.x, 1, n.y).normalize();
-}, { point: 'vec2', time: 'float', strength: 'float', return: 'vec3' });
+  return vec4(vec3(n.x, 1, n.y).normalize(), variance.mul(strength.pow2()));
+}
+
+export const waveNormal = traceFunction(([point, time, strength]) => waveField(point, time, strength).xyz,
+  { point: 'vec2', time: 'float', strength: 'float', return: 'vec3' });
+
+export const filteredWave = traceFunction(([point, time, strength, dx, dy]) => waveField(point, time, strength, dx, dy),
+  { point: 'vec2', time: 'float', strength: 'float', dx: 'vec2', dy: 'vec2', return: 'vec4' });
 
 const bend = (source, n) => source.negate().refract(n, eta);
 const offset = ray => ray.xz.div(ray.y.negate().max(0.25));
@@ -75,9 +101,12 @@ export function waterLighting(landscape, mesh, sunRGB, skyRGB, shadow) {
     const strength = wind.mul(0.57).add(0.78).toVar();
     const drift = flow.mul(clock.mul(0.41).sin(), 0.45);
     const point = position.xz.sub(drift).toVar();
-    const ripple = waveNormal(point, clock, strength);
-    const n = mix(ripple, normal, current.mul(0.44).add(0.12)).normalize().toVar();
-    const reflected = reflection(n).toVar();
+    const ripple = filteredWave(point, clock, strength, point.dFdx(), point.dFdy()).toVar();
+    const other = current.mul(0.44).add(0.12);
+    const n = mix(ripple.xyz, normal, other).normalize().toVar();
+    // Unresolved wave slopes broaden both the sun and the reflected sky.
+    const variance = ripple.w.mul(other.oneMinus().pow2()).toVar();
+    const reflected = reflection(n, variance.sqrt()).toVar();
     const result = fallback.toVar();
     const gravel = texture(gravelMap);
     const lod = position.xz.fwidth().length().mul(gravelMap.image.width*0.5).max(1).log2().toVar();
@@ -114,8 +143,8 @@ export function waterLighting(landscape, mesh, sunRGB, skyRGB, shadow) {
       const haze = mix(vec3(0.035, 0.19, 0.21), vec3(0.12, 0.20, 0.14), current).mul(light);
       const diffuse = mix(haze, bed.mul(ambient.add(direct)), extinction.mul(path).exp());
       const half = sun.add(view).normalize().toVar();
-      const a2 = 0.028 ** 2;
-      const lobe = float(a2).div(half.dot(n).max(0).pow2().mul(a2 - 1).add(1).pow2());
+      const a2 = variance.add(0.028 ** 2);
+      const lobe = a2.div(half.dot(n).clamp(0, 1).pow2().mul(a2.sub(1)).add(1).pow2());
       const sparkle = sunRGB.mul(lobe, visible, fresnel(half.dot(view))).div(n.dot(view).max(0.07).mul(4));
       const water = mix(diffuse, reflected, fresnel(n.dot(view))).add(sparkle);
       result.assign(mix(fallback, mix(water, light.mul(0.78), foam), edge));
