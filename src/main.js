@@ -599,7 +599,7 @@ function renderStandard() {
 
 async function renderTraced() {
   const cinematicTrace = ui.quality.value === 'cinematic';
-  const presented = await traceLighting.render(ui.lighting.value, model, cinematicTrace);
+  const presented = await traceLighting.render(ui.lighting.value, model, cinematicTrace, isMoving());
   if (isMoving() || needsRender) return;
 
   // A rejected frame clears the history. Restart the still sequence from
@@ -687,6 +687,7 @@ async function frame(now) {
     // refinement can take seconds. Jumping to wall time on resume moves
     // every shadow and invalidates the stationary bake just as driving starts.
     const time = ui.lighting.value === 'current' ? now / 1000 : landscape.clouds.clock.value + dt;
+    landscape.clouds.setMotion(isMoving() && ui.quality.value === 'cinematic' && ui.lighting.value !== 'current');
     landscape.animate(time, camera, focus, model, ui.lighting.value !== 'current');
     if (useCinematic) {
       if (isMoving() && resolutionBudget.observe(delta)) applyRenderScale();

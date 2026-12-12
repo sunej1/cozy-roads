@@ -654,6 +654,8 @@ export class WorldView {
     }
     this.traceCenter = uniform(new THREE.Vector3());
     this.traceEnabled = uniform(0);
+    this.traceMotion = uniform(0);
+    this.canopyPhase = uniform(-1);
     const offset = positionWorld.sub(this.traceCenter).abs();
     const traceRegion = smoothstep(44, 62, offset.x.max(offset.y, offset.z)).oneMinus().mul(this.traceEnabled);
     this.water = makeWater(sunlight, assets.gravel, assets.bedrock, this.skyProbe.sample, this.sunDirection, this.airTint);
@@ -678,7 +680,7 @@ export class WorldView {
     const leafDepth = this.sun.shadow.clone();
     leafDepth.camera.layers.set(TREE_SHADOW_LAYER);
     if (renderer?.backend?.isWebGPUBackend) leafDepth.mapSize.set(4096, 4096);
-    leafDepth.filterNode = canopyShadowFilter;
+    leafDepth.filterNode = canopyShadowFilter(this.canopyPhase);
     const solidDepth = this.sun.shadow.clone();
     // Both cameras share the sun projection. Disjoint layers draw each caster once.
     solidDepth.camera.layers.enable(MEADOW_DETAIL_LAYER);
@@ -704,7 +706,9 @@ export class WorldView {
       // hundreds of metres, so interpolate just this term on its terrain mesh.
       const sky = builder.material === this.terrainMaterial
         ? this.mountainLight.visibility.mul(varying(this.clouds.shadow)) : sunlight;
-      return mixColor(solidVisibility.min(treeVisibility), detailed, traceRegion).mul(sky);
+      // Preserve high-frequency chassis and branch silhouettes when
+      // secondary light is reconstructed from fewer spatial samples.
+      return mixColor(solidVisibility.min(treeVisibility), detailed, traceRegion.mul(this.traceMotion.oneMinus())).mul(sky);
     })();
     scene.fogNode = this.clouds.through(scene.fogNode, grade);
     scene.fogNode = this.weather.mist(scene.fogNode, this.airTint, this.clouds.volume);

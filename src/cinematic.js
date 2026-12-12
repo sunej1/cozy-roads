@@ -127,7 +127,9 @@ export function cinematicFinish(renderer, camera, landscape, beauty, fogged, mot
     },
     // A separate trace pass needs the same Halton offset before the final
     // resolve. Only the resolve advances the jitter sequence.
-    jitter() { resolve.setViewOffset(renderer.domElement.width, renderer.domElement.height); },
+    jitter(scale = 1) {
+      resolve.setViewOffset(Math.floor(renderer.domElement.width * scale), Math.floor(renderer.domElement.height * scale));
+    },
     resetHistory() { resolve.setSize(1, 1); },
     setScale(scale) {
       beauty.setResolutionScale(scale);

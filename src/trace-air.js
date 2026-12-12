@@ -275,7 +275,7 @@ export function reflectionAir(landscape, eye, skyRGB, sunRGB, sunDepth, sunOcclu
   }, { start: 'vec3', dir: 'vec3', distance: 'float', radiance: 'vec3', share: 'float', return: 'vec3' });
 }
 
-export function traceAir(landscape, view, viewToWorld, sunRGB, sunOcclusion, rotation, visibility, skyRGB, probe, sunDepth, rear, fromCar) {
+export function traceAir(landscape, view, viewToWorld, sunRGB, sunOcclusion, rotation, visibility, skyRGB, probe, sunDepth, rear, fromCar, steps = int(32)) {
   const { weather, mountainLight, clouds, sunDirection: sun, traceCenter } = landscape;
   return Fn(() => {
     const scatter = float(0).toVar(), passed = float(1).toVar();
@@ -301,8 +301,8 @@ export function traceAir(landscape, view, viewToWorld, sunRGB, sunOcclusion, rot
       // Interleaved gradient noise moves the sample within each segment.
       // TAA combines neighbouring visibility estimates as the sequence rotates.
       const near = float(0).toVar();
-      Loop(32, ({ i }) => {
-        const far = float(i).add(1).div(32).pow2().mul(88).min(reach).toVar();
+      Loop({ start: int(0), end: steps, type: 'int' }, ({ i }) => {
+        const far = float(i).add(1).div(float(steps)).pow2().mul(88).min(reach).toVar();
         const ds = far.sub(near).toVar();
         const point = origin.add(ray.mul(near.add(ds.mul(jitter)))).toVar();
         const local = point.sub(traceCenter).toVar();

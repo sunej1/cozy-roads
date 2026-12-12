@@ -17,9 +17,9 @@ import { smooth } from './route.js';
 import { daylight } from './climate.js';
 import { traceFunction } from './trace-function.js';
 import { fxaa } from 'three/addons/tsl/display/FXAANode.js';
-import { AdditiveBlending, AgXToneMapping, Color, Matrix4, NearestFilter, NodeUpdateType, RenderPipeline, Vector3, Vector4 } from 'three/webgpu';
+import { AdditiveBlending, AgXToneMapping, Color, LinearMipmapLinearFilter, Matrix4, NearestFilter, NodeUpdateType, RenderPipeline, Vector3, Vector4 } from 'three/webgpu';
 import { F_Schlick, Fn, If, Loop, attribute, clearcoat, clearcoatNormalView, clearcoatRoughness, context, diffuseColor, float, getViewPosition, int, metalness, mix, mrt, normalWorld, normalWorldGeometry, output, pass, positionView, positionViewDirection, positionWorld,
-  reflect, roughness, screenUV, smoothstep, uniform, vec2, vec3, vec4, velocity } from 'three/tsl';
+  reflect, roughness, rtt, screenUV, smoothstep, uniform, vec2, vec3, vec4, velocity } from 'three/tsl';
 import { bakeTraceScene } from './trace-radiance.js';
 import { makeSoftwareTrace } from './software-trace.js';
 import { makeVoxelTrace } from './voxel-trace.js';
@@ -277,6 +277,8 @@ export function makeTraceLighting(renderer, scene, camera, landscape, requestFra
   const sunRGB = uniform(new Color()), skyRGB = uniform(new Color()), groundRGB = uniform(new Color());
   const rayCount = uniform(4, 'int'), diskCount = uniform(1, 'int'), glossCount = uniform(2, 'int'), phase = uniform(0);
   const radial = uniform(0.5);
+  const airSteps = uniform(32, 'int'), reconstruct = uniform(0);
+  let driving = false, sceneScale = 1, lightingScale = 1;
   const method = uniform(0, 'int'); // 0 software, 1 voxel, 2 combined
   // Cast toward the receiving surface, omitting the chassis that houses each lamp.
   // Rays stop just before the receiver to avoid a road face blocking its own light.
@@ -342,9 +344,12 @@ export function makeTraceLighting(renderer, scene, camera, landscape, requestFra
     return (p, n, dir, spread, reach, cones, stratum = 0) => lookup(p, n, dir, spread, reach, cones, stratum);
   };
   const query = chooseQuery(meshQuery);
+  // Wide cones already have a multi-metre footprint. Use the prefiltered
+  // field for these paths in motion, keeping triangle hits on sharp lobes.
+  const broadCones = method.equal(1).or(method.equal(2).and(landscape.traceMotion.greaterThan(0)));
   const sunOcclusion = traceFunction(([p, n, direction, skipTrees]) => {
     const blocked = float(0).toVar();
-    If(method.equal(1), () => { blocked.assign(coneSun(p, n, direction, 2*SOLAR_RADIUS, 84, skipTrees).a); })
+    If(broadCones, () => { blocked.assign(coneSun(p, n, direction, 2*SOLAR_RADIUS, 84, skipTrees).a); })
       .Else(() => { blocked.assign(meshShadow(p, n, direction, 2*SOLAR_RADIUS, 84, skipTrees).a); });
     return blocked;
   }, { p: 'vec3', n: 'vec3', direction: 'vec3', skipTrees: 'bool', return: 'float' });
@@ -441,7 +446,9 @@ export function makeTraceLighting(renderer, scene, camera, landscape, requestFra
     terminal, distant, toWorld: fromCar, scale: CAR_TRACE_SCALE, phase, radial,
     sun, sunlight: sunRGB, visible: secondarySun, sky: skyRGB, ground: groundRGB,
   });
-  const glossQuery = chooseQuery(reflectionQuery(finishHit), glossyCones);
+  const glossy = chooseQuery(reflectionQuery(finishHit), glossyCones);
+  const glossQuery = (p,n,d,spread,reach,cones,i) =>
+    glossy(p,n,d,spread,reach,cones.or(broadCones.and(spread.greaterThan(0.015))),i);
   const integrateGloss = glossyLobe(glossQuery, distant, method, glossCount, radial);
   const detail = detailQuery(base, pigment, depth, clip, projection, viewToWorld);
   const compute = fullResolution => Fn(() => {
@@ -471,7 +478,7 @@ export function makeTraceLighting(renderer, scene, camera, landscape, requestFra
         const dir = facing.mul(r2.oneMinus().sqrt()).add(
           tangent.mul(angle.cos()).add(bitangent.mul(angle.sin())).mul(r2.sqrt())).normalize().toVar();
         const hit = vec4(0).toVar();
-        If(method.equal(2), () => {
+        If(method.equal(2).and(landscape.traceMotion.equal(0)), () => {
           // Split the path: triangle detail for nearby contacts, filtered radiance further away.
           hit.assign(meshQuery(pos, facing, dir, 0, 5, false));
           If(hit.a.lessThan(0.001), () => {
@@ -483,7 +490,7 @@ export function makeTraceLighting(renderer, scene, camera, landscape, requestFra
             hit.addAssign(behind.mul(hit.a.oneMinus()));
           });
         }).Else(() => {
-          hit.assign(query(pos, facing, dir, 0.60, 48, method.equal(1)));
+          hit.assign(query(pos, facing, dir, 0.60, 48, broadCones));
         });
         if (fullResolution) {
           const fragment = detail(view, dir, radial.add(float(i).mul(0.618034)).fract()).toVar();
@@ -511,7 +518,7 @@ export function makeTraceLighting(renderer, scene, camera, landscape, requestFra
           const angle = float(i).mul(2.39996323).add(phase, Math.PI).toVar();
           const dir = reverse.mul(r2.oneMinus().sqrt()).add(
             tangent.mul(angle.cos()).add(bitangent.mul(angle.sin())).mul(r2.sqrt())).normalize().toVar();
-          const hit = query(pos, reverse, dir, 0.6, 48, method.equal(1)).toVar();
+          const hit = query(pos, reverse, dir, 0.6, 48, broadCones).toVar();
           const hemi = mix(groundRGB, skyRGB, smoothstep(-0.25, 0.25, dir.y));
           const ambient = hemi.add(landscape.skyProbe.sample(dir).mul(0.48));
           through.addAssign(hit.rgb.add(ambient.mul(hit.a.oneMinus())));
@@ -520,7 +527,7 @@ export function makeTraceLighting(renderer, scene, camera, landscape, requestFra
       });
       const direct = base.rgb.mul(response.sun).toVar();
       const shadowed = vec3(0).toVar();
-      If(direct.dot(vec3(1)).greaterThan(0.00001), () => {
+      If(direct.dot(vec3(1)).greaterThan(0.00001).and(landscape.traceMotion.equal(0)), () => {
         const cover = landscape.treeShadowCoverage(pos.add(center)).toVar();
         const blocked = float(0).toVar();
         Loop({ start: int(0), end: diskCount, type: 'int' }, ({ i }) => {
@@ -584,8 +591,12 @@ export function makeTraceLighting(renderer, scene, camera, landscape, requestFra
         specular.mul(transmission).add(top).mul(motion.z.abs())).sub(shadowed).mul(edge));
     });
     if (fullResolution) {
-      const air = traceAir(landscape, view, viewToWorld, sunRGB, sunOcclusion, phase, beamQuery, skyRGB, voxels.trace, sunDepth, rear, fromCar).toVar();
-      return vec4(base.rgb.add(delta).mul(air.a).add(air.rgb).clamp(0, 65504), 1);
+      const air = traceAir(landscape, view, viewToWorld, sunRGB, sunOcclusion, phase, beamQuery, skyRGB, voxels.trace, sunDepth, rear, fromCar, airSteps).toVar();
+      const lit = base.rgb.add(delta).mul(air.a).add(air.rgb).clamp(0, 65504).toVar();
+      // Reconstruct a multiplicative lighting change in stops. The small
+      // toe keeps shafts and lens reflections visible on near-black paint.
+      const relative = lit.add(0.035).div(base.rgb.add(0.035)).log2();
+      return reconstruct.greaterThan(0).select(vec4(relative, view.z), vec4(lit, 1));
     }
     // Upsample the relative change in lighting. A bright leaf must not dye an adjacent dark pixel.
     return vec4(delta.div(base.rgb.add(0.035)).clamp(-1, 3), view.z);
@@ -610,7 +621,34 @@ export function makeTraceLighting(renderer, scene, camera, landscape, requestFra
   // Night views can be dominated by foreground scatter absent from the
   // opaque pass. Meter that same lit image after all trace bands finish.
   const full = temporal ? makeTracePass(compute(true)) : null;
-  const filmExposure = full ? makeExposure(renderer, mix(base.rgb, full.output.rgb, landscape.night.max(landscape.weather.fog)), landscape.night) : null;
+  // A ray sample belongs to one surface. Resolve depth and normal edges
+  // from the current camera before accumulating with motion vectors.
+  const resolved = full && rtt(Fn(() => {
+    const result = full.output.rgb.toVar();
+    If(reconstruct.greaterThan(0), () => {
+      const size = full.output.size().xy.toVec2().toVar();
+      const p = screenUV.mul(size).sub(0.5).toVar();
+      const sum = vec3(0).toVar(), weight = float(0).toVar();
+      const n = decodeNormal(surface.xy).toVar();
+      const z = view.z.toVar();
+      const f = p.fract();
+      for (const [x,y] of [[0,0],[0,1],[1,0],[1,1]]) {
+        const at = p.floor().add(vec2(x,y)).clamp(0, size.sub(1));
+        const tap = full.output.load(at.toIVec2()).toVar();
+        const uv = at.add(0.5).div(size);
+        const peer = decodeNormal(surface.sample(uv).xy);
+        const slope = tap.w.sub(z).abs().div(z.abs().mul(0.025).add(0.035));
+        const normalWeight = n.dot(peer).max(0).pow4().mul(0.96).add(0.04);
+        const w = (x ? f.x : f.x.oneMinus()).mul(y ? f.y : f.y.oneMinus(), normalWeight)
+          .div(slope.pow2().add(1)).toVar();
+        sum.addAssign(tap.rgb.mul(w));
+        weight.addAssign(w);
+      }
+      result.assign(base.rgb.add(0.035).mul(sum.div(weight.max(0.008)).exp2()).sub(0.035).clamp(0,65504));
+    });
+    return vec4(result, 1);
+  })(), null, null, { depthBuffer: false, generateMipmaps: true, minFilter: LinearMipmapLinearFilter });
+  const filmExposure = full ? makeExposure(renderer, mix(base.rgb, resolved.rgb, landscape.night.max(landscape.weather.fog)), landscape.night) : null;
   const finalColor = fxaa(vec4(cameraResponse(shaded, exposure.gain, landscape.night), 1));
   const main = new RenderPipeline(renderer, finalColor);
   let powder, cinematic;
@@ -618,19 +656,23 @@ export function makeTraceLighting(renderer, scene, camera, landscape, requestFra
   const draw = async (useCinematic, reset) => {
     if (reset) sampleIndex = 0;
     filmMist.value = Number(useCinematic && temporal && landscape.traceEnabled.value);
-    rayCount.value = useCinematic ? 12 : 4;
-    diskCount.value = useCinematic ? 5 : 1;
-    glossCount.value = useCinematic ? 6 : 2;
+    rayCount.value = driving ? 2 : useCinematic ? 12 : 4;
+    airSteps.value = driving ? 6 : 32;
+    diskCount.value = useCinematic && !driving ? 5 : 1;
+    glossCount.value = driving ? 1 : useCinematic ? 6 : 2;
     // Shift radial strata independently of the golden-angle rotation to
     // reach the spaces between sample rings in still views.
     radial.value = useCinematic ? (0.5 + sampleIndex * Math.SQRT2) % 1 : 0.5;
     phase.value = useCinematic ? (sampleIndex++ * 2.39996323) % (2 * Math.PI) : 0;
     if (useCinematic && temporal) {
       if (!cinematic) {
-        cinematic = cinematicFinish(renderer, camera, landscape, beauty, full.output.rgb, motion, { source: full.output, exposure: filmExposure.gain });
+        cinematic = cinematicFinish(renderer, camera, landscape, beauty, resolved.rgb, motion, { source: resolved, exposure: filmExposure.gain });
       }
       if (reset) cinematic.resetHistory();
-      cinematic.jitter();
+      cinematic.setScale(sceneScale);
+      resolved.setResolutionScale(sceneScale);
+      reconstruct.value = Number(lightingScale < 1);
+      cinematic.jitter(sceneScale);
     }
     try {
       projection.value.copy(camera.projectionMatrixInverse);
@@ -643,7 +685,7 @@ export function makeTraceLighting(renderer, scene, camera, landscape, requestFra
       }
     }
     if (useCinematic && temporal) {
-      if (!await full.render(renderer, invalidated)) return false;
+      if (!await full.render(renderer, invalidated, lightingScale, reconstruct.value === 0, driving)) return false;
       cinematic.render();
       return true;
     }
@@ -739,7 +781,7 @@ export function makeTraceLighting(renderer, scene, camera, landscape, requestFra
     skyRGB.value.copy(landscape.skyLight.color).multiplyScalar(landscape.skyLight.intensity / Math.PI);
     groundRGB.value.copy(landscape.skyLight.groundColor).multiplyScalar(landscape.skyLight.intensity / Math.PI);
     sunRGB.value.copy(landscape.sun.color).multiplyScalar(power);
-    if (landscape.traceEnabled.value) distant.update(renderer, camera.position, climate);
+    if (landscape.traceEnabled.value) distant.update(renderer, camera.position, climate, driving);
     lensHeight.value = model.lensCenter.y;
     plate.value.copy(model.plate);
     rearMount.value.copy(model.rearMount);
@@ -769,7 +811,7 @@ export function makeTraceLighting(renderer, scene, camera, landscape, requestFra
       bakedCar = model; carLight = climate; vehicleState = pose;
     }
     model.root.updateMatrixWorld();
-    front.update(model, headlamps?.faces);
+    front.update(model, headlamps?.faces, driving ? sampleIndex : null);
     inverse.copy(model.root.matrixWorld).invert();
     toCar.value.multiplyMatrices(inverse, translate.makeTranslation(center.value.x, center.value.y, center.value.z));
     fromCar.value.copy(toCar.value).invert();
@@ -777,10 +819,17 @@ export function makeTraceLighting(renderer, scene, camera, landscape, requestFra
   let previousMode;
   return {
     resetHistory() { previousMode = null; lastTime = undefined; },
-    async render(mode, model, useCinematic = false) {
+    async render(mode, model, useCinematic = false, moving = false) {
+      driving = moving && useCinematic && temporal;
+      landscape.traceMotion.value = Number(driving);
+      landscape.canopyPhase.value = driving ? sampleIndex % 6 : -1;
+      const pixels = Math.max(1, renderer.domElement.width * renderer.domElement.height);
+      sceneScale = driving ? Math.min(1, Math.sqrt(1000000 / pixels)) : 1;
+      lightingScale = Math.min(1, Math.sqrt((driving ? 28000 : 951000) / pixels));
+      if (!useCinematic) beauty.setResolutionScale(1);
       method.value = mode === 'software' ? 0 : mode === 'voxel' ? 1 : 2;
       await update(model);
-      const next = [mode, useCinematic, carLight, model.root.id, landscape.traceEnabled.value,
+      const next = [mode, useCinematic, driving, carLight, model.root.id, landscape.traceEnabled.value,
         landscape.weather.fog.value, landscape.haze.value, landscape.low].join('/');
       // Streaks scatter light along a transparent path. Keep the opaque scene's
       // contribution under them and restore the ordinary pass's blend state.

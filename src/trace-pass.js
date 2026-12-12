@@ -34,16 +34,19 @@ export function makeTracePass(node, scale = 1) {
   // pixel count and the temporal sequence unchanged.
   const maxPixels = 4096;
   let pixelBudget = maxPixels, cleanFrames = 0;
+  // Reconstructed motion frames launch fewer rays per sample. Allow
+  // longer bands here without increasing the stationary GPU workload.
+  let motionBudget = 32768;
   return {
     output: texture(target.texture),
     dispose() { material.dispose(); target.dispose(); },
-    async render(renderer, invalidated) {
+    async render(renderer, invalidated, resolution = scale, full = scale === 1, moving = false) {
       renderer.getDrawingBufferSize(size);
-      const width = Math.max(1, Math.floor(size.x * scale));
-      const height = Math.max(1, Math.floor(size.y * scale));
+      const width = Math.max(1, Math.floor(size.x * resolution));
+      const height = Math.max(1, Math.floor(size.y * resolution));
       target.setSize(width, height);
       const queue = renderer.backend.device?.queue;
-      const rows = queue ? Math.max(1, Math.floor(pixelBudget / width)) : height;
+      const rows = queue ? Math.max(1, Math.floor((moving ? motionBudget : pixelBudget) / width)) : height;
       const draw = (y, count, clear) => {
         RendererUtils.resetRendererState(renderer, state);
         try {
@@ -73,9 +76,9 @@ export function makeTracePass(node, scale = 1) {
       for (let retry = 0; retry <= 4; retry++) {
         const pixels = await renderer.readRenderTargetPixelsAsync(target, 0, 0, width, height);
         if (invalidated()) return false;
-        const missing = incompleteRows(pixels, width, scale === 1);
+        const missing = incompleteRows(pixels, width, full);
         if (!missing.length) {
-          if (!retry && ++cleanFrames >= 16) {
+          if (!moving && !retry && ++cleanFrames >= 16) {
             pixelBudget = Math.min(maxPixels, pixelBudget * 2);
             cleanFrames = 0;
           }
@@ -83,7 +86,8 @@ export function makeTracePass(node, scale = 1) {
         }
         if (retry === 4) return false;
         cleanFrames = 0;
-        pixelBudget = Math.max(1024, pixelBudget >> 1);
+        if (moving) motionBudget = Math.max(1024, motionBudget >> 1);
+        else pixelBudget = Math.max(1024, pixelBudget >> 1);
         let end = 0;
         for (const y of missing) {
           if (y < end) continue;

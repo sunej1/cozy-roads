@@ -1,14 +1,15 @@
 import { solarOffset } from './solar-disc.js';
 import { GreaterEqualCompare } from 'three/webgpu';
-import { Fn, Loop, float, texture, vec2 } from 'three/tsl';
+import { Fn, Loop, float, int, texture, vec2 } from 'three/tsl';
 
 // Directional sun. At a distance d from the receiver the solar disc
 // spans a radius d * tan(0.266 degrees) on the orthographic shadow map.
-export function canopyVisibility(visibilityAt) {
+export function canopyVisibility(visibilityAt, phase = float(-1)) {
   const pairs = 12;
   const light = float(0).toVar();
-  Loop(pairs, ({ i }) => {
-    const index = float(i);
+  const count = phase.lessThan(0).select(int(pairs), int(2));
+  Loop({ start: int(0), end: count, type: 'int' }, ({ i }) => {
+    const index = phase.lessThan(0).select(float(i), float(i).mul(6).add(phase));
     const angle = index.mul(Math.PI * 0.61803398875);
     const radius = solarOffset(index.add(0.5).div(pairs));
     const offset = vec2(angle.cos(), angle.sin()).mul(radius).toVar();
@@ -31,15 +32,15 @@ export function canopyVisibility(visibilityAt) {
       light.addAssign(blocked.clamp(0, 1).oneMinus());
     }
   });
-  return light.div(2 * pairs);
+  return light.div(float(count).mul(2));
 }
 
-export const canopyShadowFilter = Fn(({ depthTexture, shadowCoord, shadow }) => {
+export const canopyShadowFilter = phase => Fn(({ depthTexture, shadowCoord, shadow }) => {
   const camera = shadow.camera;
   const inverse = vec2(1 / (camera.right - camera.left), 1 / (camera.top - camera.bottom));
   const towardLight = (depthTexture.compareFunction === GreaterEqualCompare ? 1 : -1) / (camera.far - camera.near);
   return canopyVisibility((offset, distance) => {
     const uv = shadowCoord.xy.add(offset.mul(inverse));
     return texture(depthTexture, uv).compare(shadowCoord.z.add(distance.mul(towardLight)));
-  });
+  }, phase);
 });

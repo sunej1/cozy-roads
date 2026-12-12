@@ -58,13 +58,19 @@ export function makeFrontLighting(weather, visibility) {
   let offsets;
   return {
     shade,
-    update(model, faces) {
+    update(model, faces, phase = null) {
       if (faces) offsets = frontSamples(faces, model.lensCenter);
       if (!weather.beam.value) return;
-      for (let i = 0; i < positions.length; i++) {
-        const { x,y,z,w } = offsets[i%COUNT];
+      // Interleave opposing strata across the lens. Over eight temporal
+      // samples each physical source has the same projected area and flux.
+      const perLamp = phase === null ? COUNT : 2;
+      const stride = COUNT / perLamp;
+      count.value = 2 * perLamp;
+      intensity.value.copy(light.color).multiplyScalar(light.intensity / perLamp);
+      for (let i = 0; i < count.value; i++) {
+        const { x,y,z,w } = offsets[(i%perLamp)*stride + ((phase ?? 0)*5)%stride];
         const spot = positions[i];
-        spot.set(i < COUNT ? x : -x, y, z, 1).applyMatrix4(model.root.matrixWorld);
+        spot.set(i < perLamp ? x : -x, y, z, 1).applyMatrix4(model.root.matrixWorld);
         spot.w = w;
       }
     },

@@ -5,7 +5,7 @@ import {
   cameraPosition,
   color,
   dot,
-  float,
+  float, int,
   Fn,
   If,
   Loop,
@@ -41,6 +41,7 @@ export function cloudLayer(sky, sun, field, rain, clearNight, moonlit) {
   const elapsed = clock.add(drift);
   const fields = new Map();
   const sunlight = sun;
+  const marchSteps = uniform(128, 'int'), lightSteps = uniform(6, 'int');
   const bottom = CLOUD_BOTTOM,
     top = CLOUD_TOP;
   const sampleCloud = Fn(([p]) => {
@@ -68,7 +69,7 @@ export function cloudLayer(sky, sun, field, rain, clearNight, moonlit) {
   // the eye ray. Continue with the pre-integrated field at its endpoint.
   const towardSun = Fn(([point]) => {
     const tau = float(0).toVar(), t = float(0).toVar(), ds = float(17).toVar();
-    Loop(6, () => {
+    Loop({start: int(0), end: lightSteps, type: 'int'}, () => {
       const q = point.add(sunlight.mul(t.add(ds.mul(0.5)))).toVar();
       const coarse = sampleCloud(q).r.mul(2);
       tau.addAssign(detailedDensity(q, coarse, ds).mul(ds));
@@ -90,7 +91,7 @@ export function cloudLayer(sky, sun, field, rain, clearNight, moonlit) {
     const cover = smoothstep(0.022,0.13,direction.y).max(high);
     const exit = a.max(b).min(reach, mix(115000,17000,high)).toVar();
     If(exit.greaterThan(entry).and(cover.greaterThan(0)), () => {
-      const step = exit.sub(entry).div(128).toVar();
+      const step = exit.sub(entry).div(float(marchSteps)).toVar();
       const cos = dot(sunlight, direction).clamp(-1, 1);
       const phase = g => float(1-g*g).div(float(1+g*g).sub(cos.mul(2*g)).pow(1.5));
       // Each successive scattering octave is less directional and
@@ -102,7 +103,7 @@ export function cloudLayer(sky, sun, field, rain, clearNight, moonlit) {
       const p = cameraPosition.add(direction.mul(entry.add(step.mul(0.5)))).toVar();
       const transmission = float(1).toVar(),
         light = vec3(0).toVar();
-      Loop(128, () => {
+      Loop({start: int(0), end: marchSteps, type: 'int'}, () => {
         const cloud = sampleCloud(p).toVar();
         const density = cloud.r.mul(2).toVar();
         const direct = cloud.g.toVar();
@@ -171,5 +172,9 @@ export function cloudLayer(sky, sun, field, rain, clearNight, moonlit) {
     mask: mask.slice(), time: clock.value + drift.value,
     layers: ceiling > bottom ? noise.image.data : null,
   });
-  return { clock, through, shadow: shadowAt(positionWorld), shadowAt, volume, snapshot, setLight };
+  function setMotion(moving) {
+    marchSteps.value = moving ? 40 : 128;
+    lightSteps.value = moving ? 2 : 6;
+  }
+  return { clock, setMotion, through, shadow: shadowAt(positionWorld), shadowAt, volume, snapshot, setLight };
 }

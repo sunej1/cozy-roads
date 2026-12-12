@@ -59,11 +59,14 @@ export function terrainReflections(landscape, sunRGB, skyRGB, groundRGB, air) {
       // of the local weather field, and nearer ones at the actual ridge.
       return air ? air(position, direction, t.div(invRange.max(1e-6)), rgb, 1) : rgb;
     },
-    update(renderer, position, climate) {
+    update(renderer, position, climate, moving = false) {
       const { horizon, low, haze, terrainRevision } = landscape;
-      const key = [climate, low, haze.value, terrainRevision, horizon.pages.size, horizon.pending].join('/');
+      // Inverse-range reprojection tracks small translations. Streaming
+      // an unrelated tile should not invalidate all six faces mid-drive.
+      const key = (moving ? [climate, low, haze.value, 'moving'] :
+        [climate, low, haze.value, terrainRevision, horizon.pages.size, horizon.pending]).join('/');
       const time = clouds.clock.value;
-      if (key === previous && eye.value.distanceToSquared(position) < 4 && Math.abs(time - lastCloudTime) < 2) return;
+      if (key === previous && eye.value.distanceToSquared(position) < (moving ? 144 : 4) && Math.abs(time - lastCloudTime) < 2) return;
       for (const { groundMesh } of landscape.chunks.values()) include(groundMesh);
       for (const { mesh } of landscape.horizon.pages.values()) include(mesh);
       dome.position.copy(position);

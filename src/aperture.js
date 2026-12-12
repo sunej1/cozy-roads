@@ -1,4 +1,4 @@
-import { Vector2 } from 'three/webgpu';
+import { Vector3 } from 'three/webgpu';
 import { Fn, Loop, int, screenUV, uniform, uniformArray, vec2, vec3 } from 'three/tsl';
 
 // Fraunhofer tail of a regular octagon with unit opening diameter.
@@ -31,17 +31,17 @@ export function apertureTaps(height) {
       mass += weight;
       moment += weight * r;
     }
-    taps.push(new Vector2(moment/mass, mass));
+    taps.push(new Vector3(moment/mass, mass, Math.log2(next-first)));
     first = next;
   }
   return taps;
 }
 
 export function diffraction(source) {
-  const taps = Array.from({ length: samples }, () => new Vector2());
+  const taps = Array.from({ length: samples }, () => new Vector3());
   const count = uniform(0, 'int');
   let height;
-  const table = uniformArray(taps, 'vec2').onRenderUpdate(() => {
+  const table = uniformArray(taps, 'vec3').onRenderUpdate(() => {
     if (height === source.value.image.height) return;
     height = source.value.image.height;
     const kernel = apertureTaps(height);
@@ -66,7 +66,9 @@ export function diffraction(source) {
           // Missing light outside the crop must not stretch a clipped
           // headlamp into a bar along the frame boundary.
           const coverage = bounds.add(0.5).clamp(0, 1);
-          const ray = source.sample(uv).level(0).rgb;
+          // Cover the radial interval of a pooled tap. A point sample
+          // would turn an unresolved sun into a row of separate dots.
+          const ray = source.sample(uv).level(source.value.generateMipmaps ? tap.z : 0).rgb;
           ring.addAssign(ray.sub(centre).mul(coverage.x, coverage.y));
         }
       }
