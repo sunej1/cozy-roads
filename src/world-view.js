@@ -993,7 +993,13 @@ export class WorldView {
 
   animate(time, camera, car, model, traced = false) {
     if (this.season === 'autumn') this.seasonalGround.updateBeds(camera.position, this.chunks, this.terrainRevision);
-    for (const shadow of this.traceShadows) shadow.autoUpdate = this.weather.rain.value < 1;
+    // Both directional maps use explicit caster layers and the same sun
+    // projection for the eye and every mirror. Refresh once per scene
+    // update, even if several cameras draw the scene before the next one.
+    for (const shadow of this.traceShadows) {
+      shadow.autoUpdate = false;
+      shadow.needsUpdate = this.weather.rain.value < 1;
+    }
     this.weather.update(time, camera, model, (s, x) => this.surfaceHeight(s, x), traced);
     if (this.puddles.material.visible) {
       // One mirror follows the local grade; distant pools fade before the road bends away from that plane.
