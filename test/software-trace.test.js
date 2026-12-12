@@ -2,14 +2,15 @@ import assert from 'node:assert/strict';
 import test from 'node:test';
 import { packTraceBVH } from '../src/software-trace.js';
 
-test('threaded mesh BVH stores every triangle once with enclosing bounds and valid escape addresses', () => {
+for (const kind of ['vehicle', 'scenery']) test(kind + ' BVH has enclosing bounds and valid escape addresses', () => {
   // Interleave distant faces and coincident centroids to exercise both splits.
   const source = new Float32Array(47 * 12);
   for (let i = 0; i < 47; i++) {
     const x = i % 3 === 0 ? i : -2;
     source.set([x, 1, -7, x + 3, 1, -7, x, 2, -6, i, 0.25, 2.5], i * 12);
   }
-  const tree = packTraceBVH(source);
+  const addresses = kind === 'scenery' ? new Uint32Array(47) : undefined;
+  const tree = packTraceBVH(source, Infinity, addresses);
   const seen = new Set();
   function visit(node, parent) {
     const escape = tree[4 * node + 3], count = tree[4 * node + 7];
@@ -31,6 +32,7 @@ test('threaded mesh BVH stores every triangle once with enclosing bounds and val
         const p = (node + 2 + 3 * i) * 4, id = tree[p + 3];
         assert.ok(!seen.has(id));
         seen.add(id);
+        if (addresses) assert.equal(addresses[id], p);
         for (let axis = 0; axis < 3; axis++) {
           for (let corner = 0; corner < 3; corner++) {
             const v = tree[p + axis] + (corner ? tree[p + 4 * corner + axis] : 0);

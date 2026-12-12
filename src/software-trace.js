@@ -5,6 +5,65 @@ import { If, Loop, float, int, ivec2, texture, uniform, vec2, vec3, vec4 } from 
 const WIDTH = 512;
 const LEAF_SIZE = 4;
 
+function surfacePartition(order, bounds, packed) {
+  // Minimise the projected surface area visited per ray. The coarse
+  // bins avoid sorting hundreds of thousands of triangles for each split.
+  const bins = 8;
+  const sizes = new Int32Array(bins);
+  const boxes = new Float32Array(bins * 6), costs = new Float64Array(bins);
+  const extent = new Float32Array(6);
+  function clear(box, p) {
+    box[p] = box[p+1] = box[p+2] = Infinity;
+    box[p+3] = box[p+4] = box[p+5] = -Infinity;
+  }
+  function expand(box, p, source, k) {
+    for (let j = 0; j < 3; j++) {
+      box[p+j] = Math.min(box[p+j], source[k+j]);
+      box[p+j+3] = Math.max(box[p+j+3], source[k+j+3]);
+    }
+  }
+  function area() {
+    const x = extent[3] - extent[0], y = extent[4] - extent[1], z = extent[5] - extent[2];
+    return x*y + y*z + z*x;
+  }
+  return function partition(start, end, header) {
+    let cost = Infinity, axis = 0, split = 0;
+    for (let a = 0; a < 3; a++) {
+      const low = 2*packed[header+a], range = 2*packed[header+a+4] - low;
+      if (range <= 0.001) continue;
+      const factor = bins / range;
+      sizes.fill(0);
+      for (let i = 0; i < bins; i++) clear(boxes, i*6);
+      for (let i = start; i < end; i++) {
+        const p = order[i]*6;
+        const b = Math.min(bins-1, Math.max(0, Math.floor((bounds[p+a] + bounds[p+a+3] - low) * factor)));
+        sizes[b]++;
+        expand(boxes, b*6, bounds, p);
+      }
+      clear(extent, 0);
+      let n = 0;
+      for (let b = 0; b < bins-1; b++) {
+        n += sizes[b];
+        expand(extent, 0, boxes, b*6);
+        costs[b] = n ? n * area() : Infinity;
+      }
+      n = 0;
+      clear(extent, 0);
+      for (let b = bins-1; b > 0; b--) {
+        n += sizes[b];
+        expand(extent, 0, boxes, b*6);
+        const candidate = costs[b-1] + n*area();
+        if (n && candidate < cost) {
+          cost = candidate;
+          axis = a;
+          split = low + b / factor;
+        }
+      }
+    }
+    return { axis, split };
+  };
+}
+
 // Nodes store two box corners, a forward escape address and a triangle count.
 // A leaf packs three texels per triangle: origin, edges, and RGB in their spare W lanes.
 export function packTraceBVH(triangles, treeStart = Infinity, addresses) {
@@ -24,6 +83,9 @@ export function packTraceBVH(triangles, treeStart = Infinity, addresses) {
   }
 
   const packed = new Float32Array((count * 3 + (2 * count - 1) * 2) * 4);
+  // Only the streamed scenery has an address table and millions of
+  // secondary rays per update. Retain cheap midpoint splits for the car.
+  const partition = addresses && surfacePartition(order, bounds, packed);
   let next = 0;
   function build(start, end) {
     const header = next;
@@ -57,11 +119,15 @@ export function packTraceBVH(triangles, treeStart = Infinity, addresses) {
         next += 12;
       }
     } else {
-      let axis = 0;
-      for (let j = 1; j < 3; j++) {
-        if (packed[header + 4 + j] - packed[header + j] > packed[header + 4 + axis] - packed[header + axis]) axis = j;
+      let axis = 0, split;
+      if (partition) {
+        ({ axis, split } = partition(start, end, header));
+      } else {
+        for (let j = 1; j < 3; j++) {
+          if (packed[header + 4 + j] - packed[header + j] > packed[header + 4 + axis] - packed[header + axis]) axis = j;
+        }
+        split = packed[header + axis] + packed[header + 4 + axis];
       }
-      const split = packed[header + axis] + packed[header + 4 + axis];
       let middle = start;
       for (let i = start; i < end; i++) {
         const id = order[i], p = id * 6 + axis;
@@ -106,7 +172,9 @@ export function makeSoftwareTrace() {
       const exit = far.x.min(far.y, far.z, closest);
       // Misses jump over the whole subtree; an accepted internal node falls through to its first child.
       const first = address.add(2).toVar();
-      address.assign(int(low.w));
+      // Each valid escape skips at least the two header texels. Enforce
+      // forward progress even if a lost texture returns all zeroes.
+      address.assign(int(low.w).max(first));
       If(entry.lessThanEqual(exit), () => {
         If(high.w.equal(0), () => {
           address.assign(first);
