@@ -9,16 +9,22 @@ import retro from '../assets/vehicles/coupe.glb?url';
 import hyper from '../assets/vehicles/hyper.glb?url';
 import trail from '../assets/vehicles/offroad.glb?url';
 
+// The imported emissive maps differ by over an order of magnitude. Reference
+// values are the 90th percentile of nonzero red at lamp triangle centroids
+// with emissiveIntensity = 4. Keep the lens texture and normalize its gain.
+const brakeReference = { wagon: 0.2123, retro: 0.1822, hyper: 2.08, trail: 0.6652, 930: 1.341, gt3rs: 2.8 };
+
 export async function loadVehicles() {
   const loader = new GLTFLoader().setMeshoptDecoder(MeshoptDecoder);
   const urls = { wagon, retro, hyper, trail, 930: turbo, gt3rs };
   const cars = await Promise.all(Object.values(urls).map(url => loader.loadAsync(url)));
-  return new Map(Object.keys(urls).map((id, i) => [id, makeVehicle(cars[i].scene)]));
+  return new Map(Object.keys(urls).map((id, i) => [id, makeVehicle(cars[i].scene, brakeReference[id])]));
 }
 
-function makeVehicle(root) {
+function makeVehicle(root, reference) {
   const tires = [];
-  let brakeLamp;
+  let brakeLamp, rearPower = 0;
+  const rearBounds = new THREE.Box3();
   for (const wheel of [...root.children]) {
     if (!wheel.name.startsWith('wheel_')) continue;
     const pivot = new THREE.Group();
@@ -34,7 +40,10 @@ function makeVehicle(root) {
   root.traverse((object) => {
     if (!object.isMesh) return;
     object.castShadow = object.receiveShadow = true;
-    if (object.material.name === 'RearLamps' || object.material.name === 'Light_Red') brakeLamp = object.material;
+    if (object.material.name === 'RearLamps' || object.material.name === 'Light_Red') {
+      brakeLamp = object.material;
+      rearBounds.expandByObject(object, true);
+    }
   });
   const bounds = new THREE.Box3().setFromObject(root, true);
   const { x: width, y: height, z: length } = bounds.getSize(new THREE.Vector3());
@@ -50,6 +59,8 @@ function makeVehicle(root) {
   return {
     root, bounds,
     lampMount: new THREE.Vector3(width * 0.36, bounds.min.y + height * 0.48, bounds.min.z + 0.17),
+    rearMount: new THREE.Vector3(rearBounds.max.x * 0.83, (rearBounds.max.y + rearBounds.min.y) * 0.5, rearBounds.max.z),
+    get rearPower() { return rearPower; },
     tires,
     grassFootprint: {
       halfWidth: Math.min(...tires.map(({ pivot }) => Math.abs(pivot.position.x))),
@@ -59,8 +70,9 @@ function makeVehicle(root) {
     contactShadow: shadow,
     shadowStrength,
     get brakeIntensity() { return brakeLamp.emissiveIntensity; },
-    brake: (active) => {
-      brakeLamp.emissiveIntensity = active ? 4 : 0.42;
+    brake: (active, traced = false, lampsOn = false) => {
+      rearPower = active ? 9 : lampsOn ? 1.6 : 0;
+      brakeLamp.emissiveIntensity = traced ? 4 * rearPower / reference : active ? 4 : 0.42;
     },
   };
 }

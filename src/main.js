@@ -242,7 +242,8 @@ function poseScene(blend) {
   model.shadowStrength.value = 0.53 / (1 + lift * 3);
   driverEye.value.copy(model.root.position);
   driverEye.value.y += 0.88;
-  model.brake(!freecam && mode === 'driving' && (car.parkedBrake || input.handbrake || (input.brake && car.speed >= 0)));
+  const braking = !freecam && mode === 'driving' && (car.parkedBrake || input.handbrake || (input.brake && car.speed >= 0));
+  model.brake(braking, ui.lighting.value !== 'current', landscape.weather.beam.value > 0);
   model.root.rotation.set(pitch, -heading, roll + bodyLean);
   for (const { pivot, wheel, front, restY } of model.tires) {
     pivot.position.y = restY - extension;

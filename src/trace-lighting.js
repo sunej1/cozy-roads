@@ -56,6 +56,7 @@ export function makeTraceLighting(renderer, scene, camera, landscape, requestFra
   const carMesh = makeSoftwareTrace(), carVoxels = makeVoxelTrace();
   const toCar = uniform(new Matrix4());
   const min = uniform(new Vector3()), max = uniform(new Vector3());
+  const rearMount = uniform(new Vector3()), rearPower = uniform(0);
   const meshQuery = sceneQuery(mesh.trace, carMesh, toCar, min, max, 0.035, 0.025);
   const coneQuery = sceneQuery(voxels.trace, carVoxels, toCar, min, max, 1.25, 0.07);
   const coneSun = sceneQuery(voxels.sunTrace, carVoxels, toCar, min, max, 1.25, 0.07);
@@ -231,6 +232,28 @@ export function makeTraceLighting(renderer, scene, camera, landscape, requestFra
         });
         delta.addAssign(gloss.div(float(glossCount)).mul(smoothstep(0.55, 0.82, surface.z).oneMinus()));
       });
+      // Explicitly sample the small rear emitters. A handful of hemisphere rays
+      // rarely find a lens, especially from the pavement just behind the bumper.
+      If(rearPower.greaterThan(0), () => {
+        const local = toCar.mul(vec4(pos, 1)).xyz.toVar();
+        const localN = toCar.mul(vec4(facing, 0)).xyz.toVar();
+        If(local.z.greaterThan(rearMount.z).and(local.distance(rearMount).lessThan(12)), () => {
+          for (const side of [-1, 1]) {
+            const fromLamp = local.sub(rearMount.mul(vec3(side, 1, 1))).toVar();
+            const r2 = fromLamp.dot(fromLamp).max(0.01).toVar();
+            const outgoing = fromLamp.div(r2.sqrt()).toVar();
+            const incidence = localN.dot(outgoing).negate().max(0);
+            const projected = outgoing.z.max(0).mul(incidence);
+            // A finite lens footprint bounds irradiance as the receiver approaches the lamp.
+            const spill = projected.mul(rearPower, 0.055 / Math.PI).div(r2.add(0.055));
+            If(spill.greaterThan(0.0001), () => {
+              const toward = toCar.transpose().mul(vec4(outgoing.negate(), 0)).xyz;
+              const blocked = mesh.trace(pos.add(facing.mul(0.03)), toward, 0, r2.sqrt().sub(0.08), false).a;
+              delta.addAssign(albedo.mul(vec3(1, 0.012, 0.004), spill, blocked.oneMinus()));
+            });
+          }
+        });
+      });
       delta.mulAssign(edge, motion.z);
     });
     if (fullResolution) return vec4(base.rgb.add(delta).max(0), 1);
@@ -321,6 +344,8 @@ export function makeTraceLighting(renderer, scene, camera, landscape, requestFra
     skyRGB.value.copy(landscape.skyLight.color).multiplyScalar(landscape.skyLight.intensity / Math.PI);
     groundRGB.value.copy(landscape.skyLight.groundColor).multiplyScalar(landscape.skyLight.intensity / Math.PI);
     sunRGB.value.copy(landscape.sun.color).multiplyScalar(power);
+    rearMount.value.copy(model.rearMount);
+    rearPower.value = model.rearPower;
     const { rotation } = model.root;
     // Rigid motion is continuous. Refresh the lighting and wheel pose on substantial
     // turns, changes in suspension travel, or a change in brake emission.
