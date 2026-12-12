@@ -69,6 +69,9 @@ export function makeCinematic(renderer, scene, camera, landscape) {
 // can pick up the last row, projecting headlights into the sky. Keep signed
 // coordinates through the clamp, including for depth dilation and velocity.
 export function clampFrameLoads(input) {
+  // Pass texture clones have a null value until setup. Seed their
+  // reference before Three computes the pipeline cache key.
+  if (input.isPassMultipleTextureNode) input.updateTexture();
   const load = input.load.bind(input);
   const last = input.size().sub(ivec2(1));
   input.load = pixel => load(ivec2(pixel).clamp(ivec2(0), last));
