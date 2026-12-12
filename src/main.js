@@ -69,6 +69,7 @@ let accumulator = 0;
 let wheelTurn = 0;
 let needsRender = true;
 let refinementFrames = 0;
+let traceRestarts = 0;
 let renderer;
 let rendererName;
 let cinematic = null;
@@ -596,6 +597,30 @@ function renderStandard() {
   } else renderer.render(scene, camera);
 }
 
+async function renderTraced() {
+  const cinematicTrace = ui.quality.value === 'cinematic';
+  const presented = await traceLighting.render(ui.lighting.value, model, cinematicTrace);
+  if (isMoving() || needsRender) return;
+
+  // A rejected frame clears the history. Restart the still sequence from
+  // the same pose, even when the last sample failed. Bound restarts across
+  // the whole sequence in case a particular sample fails every time.
+  if (!presented) {
+    refinementFrames = 0;
+    if (++traceRestarts > 2) {
+      traceRestarts = 0;
+      console.warn('Incomplete trace after two restarts. Keeping the last displayed frame.');
+    }
+    return;
+  }
+  if (refinementFrames) {
+    refinementFrames--;
+  } else if (cinematicTrace && landscape.traceEnabled.value) {
+    refinementFrames = 15;
+  }
+  if (!refinementFrames) traceRestarts = 0;
+}
+
 async function frame(now) {
   const delta = previousTime === null ? 0 : now - previousTime;
   previousTime = now;
@@ -640,6 +665,7 @@ async function frame(now) {
   if (isMoving() || needsRender) {
     needsRender = false;
     refinementFrames = 0;
+    traceRestarts = 0;
     poseScene(1 - Math.exp(-11 * Math.min(delta / 1000, 0.13)));
     const groundEffects = landscape.seasonalGround;
     const grounded = !freecam && isMoving() && car.clearance < 0.025;
@@ -668,15 +694,12 @@ async function frame(now) {
     } else if (ui.lighting.value !== 'current') {
       traceLighting ??= makeTraceLighting(renderer, scene, camera, landscape,
         () => { if (!isMoving()) needsRender = true; }, () => needsRender);
-      const cinematicTrace = ui.quality.value === 'cinematic';
-      await traceLighting.render(ui.lighting.value, model, cinematicTrace);
-      if (!isMoving() && cinematicTrace && landscape.traceEnabled.value) refinementFrames = 15;
+      await renderTraced();
     } else renderStandard();
-  } else if (refinementFrames > 0 && !document.hidden) {
+  } else if ((refinementFrames || traceRestarts) && !document.hidden) {
     // Finish one sequence on the start and pause screens. Keep the simulation,
     // wind, camera and weather fixed while the light paths and lens jitter vary.
-    await traceLighting.render(ui.lighting.value, model, true);
-    refinementFrames--;
+    await renderTraced();
   }
 
   if (now >= nextUi) {

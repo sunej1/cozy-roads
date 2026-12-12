@@ -803,7 +803,7 @@ export function makeTraceLighting(renderer, scene, camera, landscape, requestFra
         }
         if (!await draw(useCinematic, next !== previousMode)) {
           previousMode = null;
-          return;
+          return false;
         }
         meter.remember();
       } finally {
@@ -813,6 +813,7 @@ export function makeTraceLighting(renderer, scene, camera, landscape, requestFra
         rain.blending = blending;
       }
       previousMode = next;
+      return true;
     },
   };
 }
