@@ -50,6 +50,9 @@ export function bakeVoxels(triangles, data = volumeBytes(), { solids, treeStart 
   data.fill(0);
   const areaOf = clippedArea();
   const sums = new Float32Array(4 * SIZE ** 3);
+  // A post and a crown can share a cell. Accumulate non-tree coverage
+  // independently so dropping the crown cannot turn the post into a wall.
+  const detailArea = solids && porousStart < treeStart ? new Float32Array(SIZE ** 3) : null;
   solids?.fill(0);
   const triangle = new Triangle(), normal = new Vector3(), bounds = new Box3(), cell = new Box3();
   const vertices = [triangle.a, triangle.b, triangle.c], strides = [1, SIZE, SIZE * SIZE];
@@ -88,7 +91,10 @@ export function bakeVoxels(triangles, data = volumeBytes(), { solids, treeStart 
           for (let c = 0; c < 3; c++) sums[id*4+c] += area * triangles[i+9+c];
           sums[id*4+3] += area;
           if (i < porousStart * 12) data[p + 3] = 255;
-          if (solids && i < treeStart * 12) solids[p / 4] = 255;
+          if (solids && i < treeStart * 12) {
+            if (i < porousStart * 12) solids[p / 4] = 255;
+            else detailArea[id] += area;
+          }
         }
       }
     }
@@ -101,6 +107,7 @@ export function bakeVoxels(triangles, data = volumeBytes(), { solids, treeStart 
     if (!area) continue;
     const p = (id + Math.floor(id / SIZE) * (WIDTH - SIZE)) * 4;
     const alpha = data[p+3] || Math.round(255 * -Math.expm1(-0.5 * area));
+    if (detailArea && !solids[p/4]) solids[p/4] = Math.round(255 * -Math.expm1(-0.5 * detailArea[id]));
     data[p+3] = alpha;
     for (let c = 0; c < 3; c++) {
       const mean = sums[id*4+c] / area;

@@ -715,7 +715,7 @@ export class WorldView {
 
     const detail = band === 0 ? wayside(world, tile, id, rock, this.rockMaterial) : [];
     for (const mesh of detail) chunk.add(mesh);
-    let pools, rails = [];
+    let pools, posts, rails = [];
     if (band === 0) {
       const road = new THREE.Mesh(roadGeometry(world, id), this.roadMaterial);
       pools = new THREE.Mesh(puddleGeometry(world, tile, id), this.puddles.material);
@@ -723,7 +723,8 @@ export class WorldView {
       road.receiveShadow = lines.receiveShadow = true;
       rails = railing(world, tile, id, start, end);
       rails.forEach(rail => { rail.castShadow = rail.receiveShadow = true; });
-      chunk.add(road, pools, lines, delineators(world, start, end), ...rails);
+      posts = delineators(world, start, end);
+      chunk.add(road, pools, lines, posts, ...rails);
     }
 
     const { trees, broadleaves, rocks, nearStones, scanned, shrubs } = scatter(world, tile, id, band, start, band === 0 ? this.rockModels : [], this.conifer, this.rockMaterial);
@@ -731,7 +732,7 @@ export class WorldView {
     trees.castShadow = rocks.castShadow = true;
     trees.receiveShadow = rocks.receiveShadow = shrubs.receiveShadow = true;
     chunk.add(trees, ...broadleaves, rocks, nearStones, ...scanned, shrubs);
-    this.chunks.set(id + ':' + band, { id, band, tile, chunk, groundMesh, outcrops: new Map(), pools, rails, detail, trees, broadleaves, rocks, nearStones, scanned, shrubs, treeCount: trees.count });
+    this.chunks.set(id + ':' + band, { id, band, tile, chunk, groundMesh, outcrops: new Map(), pools, posts, rails, detail, trees, broadleaves, rocks, nearStones, scanned, shrubs, treeCount: trees.count });
     this.scene.add(chunk);
     this.terrainRevision++;
   }

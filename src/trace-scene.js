@@ -1,5 +1,5 @@
 // A camera-local lighting scene. Both tracers receive the same world-aligned triangles and surface colors.
-import { Color, ConeGeometry, CylinderGeometry, IcosahedronGeometry, Matrix4, SRGBColorSpace, Vector2, Vector3 } from 'three/webgpu';
+import { Color, DoubleSide, ConeGeometry, CylinderGeometry, IcosahedronGeometry, Matrix4, SRGBColorSpace, Vector2, Vector3 } from 'three/webgpu';
 import { treeTraceGeometry } from './trace-tree.js';
 import { TERRAIN_STEP } from './terrain.js';
 import { CHUNK_LENGTH, ROAD_EDGE } from './route.js';
@@ -81,7 +81,7 @@ export function buildTraceScene(landscape, origin, chunks) {
       }
     }
   }
-  for (const { tile, rocks, nearStones, scanned, rails, outcrops } of chunks) {
+  for (const { tile, rocks, nearStones, scanned, outcrops } of chunks) {
     const { index, position, normal, groundOffsets } = tile;
     for (let i = 0; i < index.length; i += 3) {
       const k = index[i];
@@ -102,8 +102,23 @@ export function buildTraceScene(landscape, origin, chunks) {
       }
     }
     for (const patch of outcrops.values()) if (patch) instances(patch.mesh, patch.mesh.geometry, colors.rock);
-    for (const mesh of rails) instances(mesh, mesh.geometry, colors.rail);
   }
+  // Small objects retain their exact silhouettes for triangle rays. Cones
+  // see the fraction of each cell they cover, even when tree shadows are
+  // supplied by the raster map and have to be excluded from the query.
+  const porousStart = data.length / 12;
+  const grasses = [];
+  for (const { rails, posts, detail = [] } of chunks) {
+    for (const mesh of rails) instances(mesh, mesh.geometry, colors.rail);
+    if (posts) instances(posts, posts.geometry, posts.material.color);
+    for (const mesh of detail) {
+      if (!mesh.visible) continue;
+      if (mesh.material.side === DoubleSide) grasses.push(mesh);
+      else instances(mesh, mesh.geometry, mesh.material.color, true);
+    }
+  }
+  const grassStart = data.length / 12;
+  for (const mesh of grasses) instances(mesh, mesh.geometry, mesh.material.color);
   const treeStart = data.length / 12;
   const foliage = [];
   for (const { trees, broadleaves } of chunks) {
@@ -130,7 +145,7 @@ export function buildTraceScene(landscape, origin, chunks) {
     ground: (skyLight.groundColor ?? skyLight.color).clone().multiplyScalar(skyLight.intensity * 0.32).toArray(),
     mountain: landscape.mountainLight?.snapshot(), clouds: landscape.clouds?.snapshot(),
   };
-  return { triangles: new Float32Array(data), treeStart, leafStart, light };
+  return { triangles: new Float32Array(data), porousStart, grassStart, treeStart, leafStart, light };
 }
 
 // Sample imported paint and lamp maps in linear light. Keep pixels only as long as

@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { bakeVoxels } from '../src/voxel-trace.js';
+import { bakeVoxels, solidOpacityBytes } from '../src/voxel-trace.js';
 
 test('voxel tracing clips crossing triangles, filters premultiplied radiance and clears streamed geometry', () => {
   const triangles = new Float32Array([
@@ -52,4 +52,15 @@ test('thin canopy opacity builds with area, premultiplies radiance and leaves so
   }
   const mixed = bakeVoxels(new Float32Array([...leaf, ...leaf]), undefined, { porousStart: 1 });
   assert.equal(mixed[centre+3], 255);
+});
+
+test('a thin non-tree blocker retains only its own fractional area under a crown', () => {
+  const solids = solidOpacityBytes();
+  const patchA = patch(1, 1, 1);
+  const triangles = new Float32Array([...patchA, ...patchA, ...patchA]);
+  const grid = bakeVoxels(triangles, undefined, { solids, porousStart: 0, treeStart: 1 });
+  assert.equal(solids[centre/4], Math.round(255 * (1 - Math.exp(-1 / 16))));
+  assert.equal(grid[centre+3], Math.round(255 * (1 - Math.exp(-3 / 16))));
+  bakeVoxels(triangles, grid, { solids, porousStart: 1, treeStart: 2 });
+  assert.equal(solids[centre/4], 255);
 });

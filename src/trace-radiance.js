@@ -82,7 +82,7 @@ const samples = Array.from({ length: RAYS }, (_, i) => {
   return [Math.sqrt(r2)*Math.cos(angle), Math.sqrt(r2)*Math.sin(angle), Math.sqrt(1-r2)];
 });
 
-export function bakeTraceScene({ triangles, treeStart, leafStart = Infinity, light }) {
+export function bakeTraceScene({ triangles, treeStart, leafStart = Infinity, porousStart = treeStart, grassStart = treeStart, light }) {
   const count = triangles.length / 12;
   const addresses = new Uint32Array(count);
   const mesh = packTraceBVH(triangles, treeStart, addresses);
@@ -101,7 +101,7 @@ export function bakeTraceScene({ triangles, treeStart, leafStart = Infinity, lig
     normal.crossVectors(tangent, bitangent).normalize();
     // Leaf cards scatter on both sides. Sample the upper hemisphere so a
     // downward winding cannot turn a sunlit leaf black in a reflection.
-    const leaf = i >= leafStart;
+    const leaf = i >= leafStart || (i >= grassStart && i < treeStart);
     const slot = 4 * Math.floor(p / 12);
     for (let c = 0; c < 3; c++) materials[slot+c] = triangles[i*12+9+c];
     materials[slot+3] = Number(leaf);
@@ -164,6 +164,6 @@ export function bakeTraceScene({ triangles, treeStart, leafStart = Infinity, lig
   }
   for (let i = treeStart; i < count; i++) mesh[addresses[i]+3] = -1 - mesh[addresses[i]+3];
   const solids = solidOpacityBytes();
-  const voxels = bakeVoxels(triangles, undefined, { solids, treeStart, porousStart: treeStart });
+  const voxels = bakeVoxels(triangles, undefined, { solids, treeStart, porousStart });
   return { mesh, materials, voxels, solids };
 }

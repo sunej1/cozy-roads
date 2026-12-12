@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { Box3, BoxGeometry, Color, Group, InstancedMesh, Matrix4, Mesh, MeshStandardMaterial, Vector3 } from 'three/webgpu';
+import { Box3, BoxGeometry, Color, DoubleSide, Group, InstancedMesh, Matrix4, Mesh, MeshStandardMaterial, Vector3 } from 'three/webgpu';
+import { intersect } from '../src/trace-radiance.js';
 import { packTraceBVH } from '../src/software-trace.js';
 import { bakeVoxels, solidOpacityBytes } from '../src/voxel-trace.js';
 import { buildTraceScene, CAR_TRACE_SCALE, vehicleTraceTriangles } from '../src/trace-scene.js';
@@ -97,4 +98,34 @@ test('the active boulder batch replaces the old proxy at its own transform and t
   const far = bake();
   assert.equal(far.length, 12*12);
   for (let i = 0; i < far.length; i += 12) assert.equal(Math.abs(far[i]), 1);
+});
+
+test('posts and visible wayside details retain local silhouettes and colours outside the tree mask', () => {
+  const empty = { count: 0 };
+  const box = (x, tint, side = 0) => {
+    const mesh = new InstancedMesh(new BoxGeometry(0.1, 1.0, 0.05), new MeshStandardMaterial({ color: tint, side }), 1);
+    mesh.setMatrixAt(0, new Matrix4().makeTranslation(x, 0.5, -6000));
+    return mesh;
+  };
+  const post = box(36, 0xffffff), bench = box(37, new Color(0.4,0.2,0.1));
+  const hidden = box(39, 0x000000);
+  hidden.visible = false;
+  const entry = {
+    tile: { index: [] }, rails: [], outcrops: new Map(), rocks: empty, trees: empty, broadleaves: [],
+    posts: post, detail: [bench, hidden, box(38, 0x00ff00, DoubleSide)],
+  };
+  const white = { color: new Color(), intensity: 1 };
+  const view = { sun: white, skyLight: white, sunDirection: { value: new Vector3(0,1,0) },
+    weather: { rain: { value: 0 } }, season: 'summer' };
+  const { triangles, porousStart, grassStart, treeStart } = buildTraceScene(view, new Vector3(35,0,-6000), [entry]);
+  assert.deepEqual([porousStart, grassStart, treeStart, triangles.length/12], [0,24,36,36]);
+  const mesh = packTraceBVH(triangles, treeStart);
+  for (const [x, tint] of [[1,post.material.color], [2,bench.material.color], [3,new Color(0x00ff00)], [4,null]]) {
+    const hit = intersect(mesh, new Vector3(x,0.5,2), new Vector3(0,0,-1), 3);
+    if (!tint) assert.equal(hit, -1);
+    else {
+      assert.ok(hit >= 0);
+      assert.deepEqual([mesh[hit+3],mesh[hit+7],mesh[hit+11]], tint.toArray().map(Math.fround));
+    }
+  }
 });
