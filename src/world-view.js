@@ -1,4 +1,5 @@
-import { Fn, attribute, bumpMap, cameraPosition, color, diffuseColor, dot, float, instanceColor, luminance, materialColor, normalMap, normalWorldGeometry, mix as mixColor, normalViewGeometry, positionWorld, shadow, smoothstep, texture, uniform, uv, varying, vec2, vec3, vec4 } from 'three/tsl';
+import { rainSlope } from './rain-surface.js';
+import { Fn, attribute, bumpMap, cameraPosition, cameraViewMatrix, color, diffuseColor, dot, float, instanceColor, luminance, materialColor, normalMap, normalWorldGeometry, mix as mixColor, normalViewGeometry, positionWorld, shadow, smoothstep, texture, uniform, uv, varying, vec2, vec3, vec4 } from 'three/tsl';
 import { mountainLight } from './mountain-light.js';
 import { canopyShade } from './canopy-shade.js';
 import { plantAspenWoods, WOODS_TREES, WOODS_CORE, WOODS_EDGE, WOODS_INNER_WIDTH, WOODS_OUTER_WIDTH, woodsFloor } from './aspen-woods.js';
@@ -18,7 +19,7 @@ import { Meadow, MEADOW_DETAIL_LAYER } from './meadow.js';
 import * as THREE from 'three/webgpu';
 import { mergeGeometries } from 'three/addons/utils/BufferGeometryUtils.js';
 import { CHUNK_LENGTH, mix, noise, randomFor, LANE_CENTER, restrictedPassing, ROAD_EDGE, smooth } from './route.js';
-import { atmosphere, makePuddles, makeSky, makeReliefTexture, makeTerrainMaterial, makeBoulderMaterial, makeWater, skyEnvironment, SUN } from './landscape.js';
+import { atmosphere, makePuddles, makeSky, makeReliefTexture, makeTerrainMaterial, makeBoulderMaterial, poolCoverage, makeWater, skyEnvironment, SUN } from './landscape.js';
 import { windTime, applyMeadowWind, deciduousTree, aspenMaterial, coniferMaterial, grassMaterial, bladeMaterial, flowerMaterial, understory, understoryMaterial } from './forest.js';
 import { bandBounds, buildTerrain, buildWater, terrainBand, TERRAIN_STEP as STEP, tileSurface } from './terrain.js';
 
@@ -565,8 +566,19 @@ export class WorldView {
     // The surface normal must flatten together with the roughness change.
     const film = smoothstep(0.12, 0.91, wet);
     const scale = mixColor(0.58, 0.085, film);
-    this.roadMaterial.normalNode = normalMap(texture(assets.normal), vec2(scale));
-    this.roadMaterial.roughnessNode = mixColor(dryRoughness, 0.14, wet);
+    const pool = poolCoverage().mul(this.weather.rain, this.winter.oneMinus());
+    const normalTexture = texture(assets.normal);
+    this.roadMaterial.normalNode = Fn((_, { context }) => {
+      if (!context.traceReflection) return normalMap(normalTexture, vec2(scale));
+      const base = normalMap(normalTexture, vec2(mixColor(scale, 0.022, pool)));
+      const surface = film.mul(0.28).max(pool);
+      const slope = rainSlope(positionWorld.xz, this.weather.clock, surface);
+      const gradient = cameraViewMatrix.mul(vec4(slope.x, 0, slope.y, 0)).xyz;
+      return base.add(gradient).normalize();
+    }, 'vec3')();
+    const roadRough = mixColor(dryRoughness, 0.14, wet);
+    this.roadMaterial.roughnessNode = Fn((_, { context }) => context.traceReflection
+      ? mixColor(roadRough, 0.096, pool) : roadRough, 'float')();
     const paintGrain = texture(assets.pavement, positionWorld.xz.div(5.8)).r;
     this.markingMaterial = new THREE.MeshStandardNodeMaterial({ vertexColors: true, roughness: 0.91 });
     this.markingMaterial.colorNode = vec3(smoothstep(0.017, 0.085, paintGrain).mul(0.45).add(0.51));

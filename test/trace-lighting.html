@@ -6,6 +6,7 @@
 <script type="module">
 import { Matrix4, Scene, HalfFloatType, NearestFilter, NodeMaterial, QuadMesh, RenderTarget, WebGPURenderer } from 'three/webgpu';
 import { float, Fn, screenUV, texture, uniform, vec3, vec4 } from 'three/tsl';
+import { rainSlope } from '../src/rain-surface.js';
 import { rainBeam } from '../src/trace-air.js';
 import { glossyLobe } from '../src/trace-gloss.js';
 import { coatCode, packDiffuse, unpackDiffuse, packResponse, unpackResponse } from '../src/trace-material.js';
@@ -56,6 +57,41 @@ async function checkBands(renderer) {
     target.dispose();
     material.dispose();
     pass.dispose();
+  }
+}
+
+async function checkRainSurface(renderer) {
+  const clock = uniform(4), film = uniform(0);
+  const material = new NodeMaterial();
+  material.fragmentNode = Fn(() => {
+    const slope = rainSlope(screenUV.mul(0.76), clock, film);
+    return vec4(slope.abs().mul(6), 0, 1);
+  })();
+  const quad = new QuadMesh(material);
+  const target = new RenderTarget(128, 128, { depthBuffer: false });
+  renderer.setRenderTarget(target);
+  try {
+    let prior;
+    for (const [coverage, time] of [[0,4], [1,4], [1,4], [1,4.05]]) {
+      clock.value = time;
+      film.value = coverage;
+      quad.render(renderer);
+      const pixels = await renderer.readRenderTargetPixelsAsync(target, 0, 0, 128, 128);
+      let moving = 0, changed = 0;
+      for (let i = 0; i < pixels.length; i+=4) {
+        if (pixels[i]+pixels[i+1] > 0) moving++;
+        if (prior && pixels[i] !== prior[i]) changed++;
+      }
+      if ((coverage ? moving < 200 : moving !== 0) || (prior && (time === 4 ? changed !== 0 : changed < 200))) {
+        throw new Error('Rain ripple temporal stability ' + [coverage, time, moving, changed]);
+      }
+      if (coverage) prior = pixels;
+    }
+    log('Dry, wet, paused and moving rain film passed');
+  } finally {
+    renderer.setRenderTarget(null);
+    target.dispose();
+    material.dispose();
   }
 }
 
@@ -367,6 +403,7 @@ try {
       }
       log(forceWebGL ? 'WebGL 2' : 'WebGPU');
       await checkBands(renderer);
+      await checkRainSurface(renderer);
       await checkWater(renderer);
       await checkSun(renderer);
       await checkClosest(renderer);

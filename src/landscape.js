@@ -261,8 +261,7 @@ function groundNoise() {
 
 const mineralNoise=groundNoise();
 
-export function makePuddles(clock) {
-  const mirror = reflector({ resolutionScale: 0.33, bounces: false, samples: 0 });
+export function poolCoverage() {
   const lateral = attribute('roadOffset', 'float');
   const p = vec2(lateral, positionWorld.z);
   const field = texture(mineralNoise, p.mul(vec2(0.067, 0.028))).rgb;
@@ -273,10 +272,15 @@ export function makePuddles(clock) {
   // Broad depressions split each gutter into stretches. The finer field shapes pools within them.
   const depression = texture(mineralNoise, positionWorld.xz.mul(vec2(0.031, 0.014))).r;
   const shoulder = smoothstep(ROAD_EDGE - 0.33, ROAD_EDGE, distance);
-  const pools = smoothstep(0.64, 0.72, basin.mul(mix(1, smoothstep(0.47, 0.75, depression), shoulder)))
+  return smoothstep(0.64, 0.72, basin.mul(mix(1, smoothstep(0.47, 0.75, depression), shoulder)))
     .mul(smoothstep(ROAD_EDGE + 0.85, ROAD_EDGE + 1.35, distance).oneMinus(),
       smoothstep(0.92, 0.99, normalWorldGeometry.y),
       smoothstep(40, 75, positionWorld.distance(cameraPosition)).oneMinus());
+}
+
+export function makePuddles(clock) {
+  const mirror = reflector({ resolutionScale: 0.33, bounces: false, samples: 0 });
+  const pools = poolCoverage();
   const ripple = texture(mineralNoise, positionWorld.xz.mul(0.64).add(clock.mul(vec2(0.045, -0.072)))).gb.sub(0.5);
   const reflected = mirror.sample(screenUV.flipX().add(ripple.mul(0.0024)).clamp(0.002, 0.998));
   const grazing = dot(cameraPosition.sub(positionWorld).normalize(), normalWorldGeometry).abs().oneMinus();
@@ -290,7 +294,13 @@ export function makePuddles(clock) {
   material.traceNormal = poolNormal;
   const direction = positionWorld.sub(cameraPosition).normalize().reflect(poolNormal);
   material.colorNode = surfaceReflection(reflected.rgb, poolNormal, direction).mul(reflectance.div(opacity));
-  material.opacityNode = pools.mul(opacity);
+  // On traced pavement the water film is part of the opaque surface. A
+  // transparent overlay there would erase its material and motion record.
+  material.opacityNode = Fn((_, { context }) => {
+    if (!context.traceReflection) return pools.mul(opacity);
+    const shoulder = smoothstep(ROAD_EDGE - 0.11, ROAD_EDGE + 0.11, attribute('roadOffset', 'float').abs());
+    return pools.mul(opacity, shoulder);
+  }, 'float')();
   material.visible = false;
   return { material, mirror };
 }
