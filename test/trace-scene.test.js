@@ -1,3 +1,4 @@
+import { frontSamples } from '../src/trace-front.js';
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import { Box3, BoxGeometry, Color, DoubleSide, Group, InstancedMesh, Matrix4, Mesh, MeshStandardMaterial, Vector3 } from 'three/webgpu';
@@ -195,4 +196,33 @@ test('cabin data follows the indexed faces and keeps opaque paint out of the win
   assert.ok(panes.every(p => p.opacity === 0.26 && p.environment[0] === 0));
   assert.ok(panes.some(p => source[p.face*12+9] > 0));
   assert.ok(panes.some(p => p.environment[2] === 1));
+});
+
+test('dipped beams only use front-facing neutral lenses at the measured height', () => {
+  const root = new Group();
+  const add = (x, y, z, color) => {
+    const lamp = new Mesh(new BoxGeometry(0.2,0.1,0.12), new MeshStandardMaterial({ color }));
+    lamp.position.set(x,y,z);
+    lamp.material.userData.lensReference = 1;
+    root.add(lamp);
+  };
+  const white = new Color();
+  add(0.6,0.72,-1.9,white);
+  add(-0.6,0.72,-1.9,white);
+  add(0.6,0.72,1.9,white);
+  add(0.6,0.4,-1.9,white);
+  add(0.3,0.72,-1.9,new Color(1,0.25,0));
+  const sky = new Color(0,0,0);
+  const front = {height:0.72,faces:[]};
+  vehicleTraceTriangles(root, { direction: new Vector3(0,1,0), sun:sky, sky, ground:sky }, [], [], front);
+  assert.equal(front.faces.length, 2);
+  const mount = new Vector3(0.6,0.72,-1.96);
+  const samples = frontSamples(front.faces, mount);
+  assert.equal(samples.length, 16);
+  assert.ok(Math.abs(samples.reduce((total,p) => total+p.w, 0) - 0.02) < 1e-6);
+  for (const p of samples) {
+    assert.ok(p.x > 0.5 && p.x < 0.7 && p.y > 0.67 && p.y < 0.77);
+    assert.ok(Math.abs(p.z + 1.96) < 1e-6);
+  }
+  assert.ok(frontSamples([],mount).every(p => p.x === mount.x && p.w === 0));
 });

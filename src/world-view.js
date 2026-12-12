@@ -590,6 +590,8 @@ export class WorldView {
       ? mixColor(roadRough, 0.096, pool) : roadRough, 'float')();
     const paintGrain = texture(assets.pavement, positionWorld.xz.div(5.8)).r;
     this.markingMaterial = new THREE.MeshStandardNodeMaterial({ vertexColors: true, roughness: 0.91 });
+    this.roadMaterial.userData.pavement = true;
+    this.markingMaterial.userData.pavement = true;
     this.markingMaterial.userData.retro = 'stripe';
     this.markingMaterial.colorNode = vec3(smoothstep(0.017, 0.085, paintGrain).mul(0.45).add(0.51));
     this.markingMaterial.roughnessNode = this.weather.rain.mul(-0.62).add(0.91);

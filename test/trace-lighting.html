@@ -10,6 +10,7 @@ import { canopyVisibility } from '../src/canopy-shadow.js';
 import { driftNormal, iceGlints, snowVisibility } from '../src/snow-optics.js';
 import { detailQuery } from '../src/trace-detail.js';
 import { rainSlope } from '../src/rain-surface.js';
+import { makeFrontLighting } from '../src/trace-front.js';
 import { rainBeam } from '../src/trace-air.js';
 import { makeSky, skyEnvironment } from '../src/landscape.js';
 import { terrainReflections } from '../src/trace-horizon.js';
@@ -615,6 +616,30 @@ async function checkHeadlights(renderer) {
       }
     }
     log('Front lens cutoff, colour, height and mounting side passed');
+    // Sweep an occluding edge over both panels. Its crossing should
+    // resolve parts of a headlight rather than extinguishing it at once.
+    const aperture = uniform(-1);
+    const lamps = makeFrontLighting(weather, (beam, origin) => origin.x.greaterThan(aperture).select(beam, 0));
+    const model = { lensCenter: new Vector3(0.5,1,0), root: { matrixWorld: new Matrix4() } };
+    const a = new Vector3(0.36,0.9,0), b = new Vector3(0.64,0.9,0);
+    const c = new Vector3(0.64,1.1,0), d = new Vector3(0.36,1.1,0);
+    const faces = [{ a,b,c,red:1 }, { a,b:c,c:d,red:1 }];
+    const up = vec3(0,1,0);
+    material.fragmentNode = Fn(() => vec4(lamps.shade(vec3(0,0,-6), up, up, vec3(0.25), float(0.5)), 1))();
+    material.needsUpdate = true;
+    let whole;
+    for (const [enabled, edge, share] of [[true,-1,1], [true,0,0.5], [true,0.5,0.25], [true,1,0], [false,-1,0]]) {
+      weather.setHeadlights(enabled);
+      lamps.update(model, faces);
+      aperture.value = edge;
+      quad.render(renderer);
+      const [r] = await renderer.readRenderTargetPixelsAsync(target, 0, 0, 4, 4);
+      whole ??= r;
+      if (whole < 75 || whole > 200 || Math.abs(r - whole*share) > 4) {
+        throw new Error('Pavement lens power ' + [enabled,edge,share,r,whole]);
+      }
+    }
+    log('Front area, partial silhouette and paired beam power passed');
   } finally {
     renderer.setRenderTarget(null);
     weather.ground.dispose();

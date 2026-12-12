@@ -253,7 +253,7 @@ function readMap(map, uv, target) {
 // Transform the imported vehicle into the chassis frame. The GPU can move the
 // entire acceleration structure with a single inverse transform between builds.
 export const CAR_TRACE_SCALE = 20;
-export function vehicleTraceTriangles(root, { direction, sun, sky, ground }, rearFaces, panes) {
+export function vehicleTraceTriangles(root, { direction, sun, sky, ground }, rearFaces, panes, front) {
   root.updateWorldMatrix(true, true);
   const inverse = root.matrixWorld.clone().invert(), local = new Matrix4();
   const toSun = direction.clone().transformDirection(inverse);
@@ -289,7 +289,24 @@ export function vehicleTraceTriangles(root, { direction, sun, sky, ground }, rea
       light.r += sun.r * cosine;
       light.g += sun.g * cosine;
       light.b += sun.b * cosine;
-      light.multiply(material.color).multiply(readMap(material.map, uv, texel));
+      readMap(material.map, uv, texel).multiply(material.color);
+      light.multiply(texel);
+      const lens = material.userData.lensReference;
+      if (front && lens && normal.z < 0) {
+        // Match the luminous portion of the lens, rejecting amber turn
+        // indicators and low fog lights. Reverse its front-facing winding
+        // for the shared projected-area sampler.
+        const p = data.length - 9;
+        const x = (data[p]+data[p+3]+data[p+6])/(3*CAR_TRACE_SCALE);
+        const y = (data[p+1]+data[p+4]+data[p+7])/(3*CAR_TRACE_SCALE);
+        const z = (data[p+2]+data[p+5]+data[p+8])/(3*CAR_TRACE_SCALE);
+        const neutral = Math.min(1, texel.r/lens, texel.g/lens, texel.b/lens);
+        const mask = (1-smooth(0.105,0.135,Math.abs(y-front.height))) * smooth(1.1,1.5,-z);
+        if (x >= 0 && neutral*mask > 0) {
+          const vertex = start => new Vector3().fromArray(data,p+start).divideScalar(CAR_TRACE_SCALE);
+          front.faces.push({ a: vertex(0), b: vertex(6), c: vertex(3), red: mask * neutral**1.5 });
+        }
+      }
       if (material.emissive && material.emissiveIntensity) {
         const emitted = readMap(material.emissiveMap, uv, texel).multiply(material.emissive).multiplyScalar(material.emissiveIntensity);
         if (rearFaces && material.userData.rearLens) {

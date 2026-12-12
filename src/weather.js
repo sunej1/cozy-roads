@@ -36,7 +36,9 @@ export class Weather {
       light.colorNode = Fn((_, builder) => {
         // The point approximation sits behind parts of the grille. The
         // lens itself is shaded from its map, not by the lamp inside it.
-        if (builder.context.traceBeam && builder.material.userData.vehicle) return float(0);
+        // Road materials integrate the projected lens areas explicitly.
+        const { vehicle, pavement } = builder.material.userData;
+        if (builder.context.traceBeam && (vehicle || pavement)) return float(0);
         const offset = positionWorld.sub(origin).toVar();
         return visibleBeam(this.lowBeam(offset), origin, offset);
       });

@@ -1,3 +1,4 @@
+import { makeFrontLighting } from './trace-front.js';
 import { iceGlints, snowVisibility } from './snow-optics.js';
 import { detailQuery } from './trace-detail.js';
 import { terrainReflections } from './trace-horizon.js';
@@ -134,6 +135,11 @@ export function makeTraceLighting(renderer, scene, camera, landscape, requestFra
       const emission = frontEmission(landscape.weather, local, eye, diffuseColor.rgb.div(lens), lensHeight);
       radiance = radiance.add(emission.mul(fog));
     }
+    if (material.userData.pavement) {
+      const eye = viewToWorld.mul(vec4(positionViewDirection, 0)).xyz;
+      const lit = front.shade(positionWorld, normalWorld, eye, diffuseColor.rgb, roughness);
+      radiance = radiance.add(lit.mul(fog));
+    }
     const retro = material.userData.retro;
     if (retro) {
       const mask = retro === 'sheet' ? attribute('retro', 'float') : float(1);
@@ -222,6 +228,7 @@ export function makeTraceLighting(renderer, scene, camera, landscape, requestFra
     });
     return result;
   }, { beam: 'float', source: 'vec3', offset: 'vec3', return: 'float' });
+  const front = makeFrontLighting(landscape.weather, beamQuery);
   const lampReturn = headlightBounce(landscape.weather, center, beamQuery);
   const illuminated = mesh.relitHit(lampReturn);
   const meshQuery = sceneQuery(illuminated, carMesh, toCar, min, max, 0.025, 0.025);
@@ -602,11 +609,12 @@ export function makeTraceLighting(renderer, scene, camera, landscape, requestFra
     // turns, changes in suspension travel, or a change in brake emission.
     const pose = [model.brakeIntensity, Math.round(rotation.y * 8),
       ...model.tires.flatMap(({ pivot }) => [Math.round(pivot.rotation.y * 8), Math.round(pivot.position.y * 12)])].join('/');
+    const headlamps = model !== bakedCar ? { height: model.lensCenter.y, faces: [] } : null;
     if (model !== bakedCar || carLight !== climate || pose !== vehicleState) {
       const lenses = [], panes = [];
       const triangles = vehicleTraceTriangles(model.root, {
         direction: sun.value, sun: sunRGB.value, sky: skyRGB.value, ground: groundRGB.value,
-      }, lenses, panes);
+      }, lenses, panes, headlamps);
       rear.update(lenses);
       min.value.set(Infinity, Infinity, Infinity); max.value.set(-Infinity, -Infinity, -Infinity);
       const vertex = new Vector3();
@@ -620,6 +628,7 @@ export function makeTraceLighting(renderer, scene, camera, landscape, requestFra
       bakedCar = model; carLight = climate; vehicleState = pose;
     }
     model.root.updateMatrixWorld();
+    front.update(model, headlamps?.faces);
     inverse.copy(model.root.matrixWorld).invert();
     toCar.value.multiplyMatrices(inverse, translate.makeTranslation(center.value.x, center.value.y, center.value.z));
   }
