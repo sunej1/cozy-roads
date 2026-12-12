@@ -242,48 +242,67 @@ export function makeSoftwareTrace() {
   // Follow window crossings in depth order, ending at the first piece of
   // bodywork or at a nearer scenery hit. Return premultiplied radiance and
   // the fraction removed from the background (also the solar shadow).
-  const cabin = traceFunction(([origin, direction, reach]) => {
-    const rgb = vec3(0).toVar(), through = float(1).toVar();
-    const travelled = float(0).toVar();
-    Loop(6, () => {
-      const start = origin.add(direction.mul(travelled));
-      const result = intersect(start, direction, 0, reach.sub(travelled), false).toVar();
-      If(result.x.lessThan(0), () => { Break(); });
-      const p = int(result.x).toVar();
-      const e1 = load(p.add(1)).toVar(), e2 = load(p.add(2)).toVar();
-      If(e1.w.greaterThanEqual(0), () => {
-        rgb.addAssign(vec3(load(p).w, e1.w, e2.w).mul(through));
-        through.assign(0);
-        Break();
+  function makeCabin(shadowLoss) {
+    return traceFunction(([origin, direction, reach]) => {
+      const rgb = vec3(0).toVar(), through = float(1).toVar();
+      const travelled = float(0).toVar();
+      Loop(6, () => {
+        const start = origin.add(direction.mul(travelled));
+        const result = intersect(start, direction, 0, reach.sub(travelled), false).toVar();
+        If(result.x.lessThan(0), () => { Break(); });
+        const p = int(result.x).toVar();
+        const e1 = load(p.add(1)).toVar(), e2 = load(p.add(2)).toVar();
+        const direct = vec3(0).toVar();
+        if (shadowLoss) {
+          const sun = load(end.add(p.div(3))).rgb.toVar();
+          If(sun.dot(vec3(1)).greaterThan(1e-6), () => {
+            direct.assign(shadowLoss(start.add(direction.mul(result.y)), sun));
+          });
+        }
+        If(e1.w.greaterThanEqual(0), () => {
+          rgb.addAssign(vec3(load(p).w, e1.w, e2.w).sub(direct).max(0).mul(through));
+          through.assign(0);
+          Break();
+        });
+        const index = end.add(int(e1.w.negate()).sub(1)).toVar();
+        const pane = load(index).toVar();
+        const environment = load(index.add(1)).rgb;
+        const normal = e1.xyz.cross(e2.xyz).normalize();
+        const weights = paneOptics(normal.dot(direction), pane.w).toVar();
+        rgb.addAssign(pane.rgb.sub(direct).max(0).mul(weights.z).add(environment.mul(weights.x)).mul(through));
+        through.mulAssign(weights.y);
+        // The car BVH is scaled up by 20. Step 0.1 mm beyond coplanar seams.
+        travelled.addAssign(result.y.add(0.002));
+        If(through.lessThan(0.0001).or(travelled.greaterThanEqual(reach)), () => { Break(); });
       });
-      const index = end.add(int(e1.w.negate()).sub(1).mul(2)).toVar();
-      const pane = load(index).toVar();
-      const environment = load(index.add(1)).rgb;
-      const normal = e1.xyz.cross(e2.xyz).normalize();
-      const weights = paneOptics(normal.dot(direction), pane.w).toVar();
-      rgb.addAssign(pane.rgb.mul(weights.z).add(environment.mul(weights.x)).mul(through));
-      through.mulAssign(weights.y);
-      // The car BVH is scaled up by 20. Step 0.1 mm beyond coplanar seams.
-      travelled.addAssign(result.y.add(0.002));
-      If(through.lessThan(0.0001).or(travelled.greaterThanEqual(reach)), () => { Break(); });
-    });
-    return vec4(rgb, through.oneMinus());
-  }, { origin: 'vec3', direction: 'vec3', reach: 'float', return: 'vec4' });
+      return vec4(rgb, through.oneMinus());
+    }, { origin: 'vec3', direction: 'vec3', reach: 'float', return: 'vec4' });
+  }
 
-  function updateVehicle(triangles, panes) {
-    if (!panes.length) return upload(packTraceBVH(triangles));
+  function updateVehicle(triangles, panes, direct) {
+    if (!panes.length && !direct) return upload(packTraceBVH(triangles));
     const addresses = new Uint32Array(triangles.length / 12);
     const packed = packTraceBVH(triangles, Infinity, addresses);
-    const glass = new Float32Array(panes.length * 8);
+    // Consecutive triangle origins are at least three texels apart,
+    // including across leaf boundaries. Their quotients are unique.
+    const offset = direct ? Math.ceil(packed.length / 12) : 0;
+    const extra = new Float32Array(offset * 4 + panes.length * 8);
+    if (direct) {
+      for (let i = 0; i < addresses.length; i++) {
+        const index = Math.floor(addresses[i] / 12) * 4;
+        for (let j = 0; j < 3; j++) extra[index+j] = direct[3*i+j];
+      }
+    }
     panes.forEach(({ face, opacity, environment }, i) => {
       const p = addresses[face];
-      glass.set([packed[p+3], packed[p+7], packed[p+11], opacity], i*8);
-      glass.set(environment, i*8+4);
+      const slot = offset + 2*i;
+      extra.set([packed[p+3], packed[p+7], packed[p+11], opacity], slot*4);
+      extra.set(environment, slot*4+4);
       // Green is otherwise nonnegative in a vehicle. Keep the voxel
       // source unmodified and reuse the hierarchy's existing texture.
-      packed[p+7] = -1-i;
+      packed[p+7] = -1-slot;
     });
-    upload(packed, glass);
+    upload(packed, extra);
   }
 
   const closestHit = makeHit();
@@ -304,7 +323,7 @@ export function makeSoftwareTrace() {
     end.value = packed.length / 4;
   }
   return {
-    closestHit, surfaceHit, upload, cabin, updateVehicle, relitHit: makeHit,
+    closestHit, surfaceHit, upload, cabin: makeCabin(), relitCabin: makeCabin, updateVehicle, relitHit: makeHit,
     trace: opaque(closestHit),
     relitTrace: relight => opaque(makeHit(relight)),
     blocked(origin, direction, reach) {

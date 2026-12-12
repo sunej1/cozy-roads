@@ -191,7 +191,12 @@ test('cabin data follows the indexed faces and keeps opaque paint out of the win
   const light = { sun: new Color(1,0,0), direction: new Vector3(0,1,0),
     sky: new Color(0,0,1), ground: new Color(0,1,0) };
   const panes = [];
-  const source = vehicleTraceTriangles(model, light, [], panes);
+  const direct = [];
+  const source = vehicleTraceTriangles(model, { ...light, direct }, [], panes);
+  assert.equal(direct.length, source.length / 4);
+  for (let i = 0; i < direct.length; i += 3) {
+    assert.deepEqual(direct.slice(i, i+3), [source[4*i+9], 0, 0]);
+  }
   assert.deepEqual(panes.map(p => p.face), Array.from({ length: 12 }, (_, i) => 12+i));
   assert.ok(panes.every(p => p.opacity === 0.26 && p.environment[0] === 0));
   assert.ok(panes.some(p => source[p.face*12+9] > 0));

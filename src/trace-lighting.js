@@ -237,7 +237,22 @@ export function makeTraceLighting(renderer, scene, camera, landscape, requestFra
   const front = makeFrontLighting(landscape.weather, beamQuery);
   const lampReturn = headlightBounce(landscape.weather, center, beamQuery);
   const illuminated = mesh.relitHit(lampReturn);
-  const meshQuery = sceneQuery(illuminated, carMesh, toCar, min, max, 0.025, 0.025);
+  // Secondary hits move with the car. Trace from the actual hit to
+  // the sun, including any glass between the cabin and the sky. Use
+  // the original visibility query here to avoid recursive relighting.
+  const fromCar = uniform(new Matrix4());
+  const shadowLoss = traceFunction(([point, direct]) => {
+    const local = fromCar.mul(vec4(point.div(CAR_TRACE_SCALE), 1)).xyz.toVar();
+    const world = local.add(center);
+    const visible = landscape.mountainLight.visibilityAt(world).mul(landscape.clouds.shadowAt(world)).toVar();
+    If(visible.greaterThan(0.001), () => {
+      const blocked = meshShadow(local, sun, sun, 0, 84, false).a;
+      visible.mulAssign(blocked.oneMinus());
+    });
+    return direct.mul(visible.clamp(0, 1).oneMinus());
+  }, { point: 'vec3', direct: 'vec3', return: 'vec3' });
+  const vehicle = { cabin: carMesh.relitCabin(shadowLoss) };
+  const meshQuery = sceneQuery(illuminated, vehicle, toCar, min, max, 0.025, 0.025);
   const query = traceFunction(([p, normal, direction, aperture, distance, useCones]) => {
     const hit = vec4(0).toVar();
     If(useCones, () => { hit.assign(coneQuery(p, normal, direction, aperture, distance, false)); })
@@ -622,9 +637,9 @@ export function makeTraceLighting(renderer, scene, camera, landscape, requestFra
       ...model.tires.flatMap(({ pivot }) => [Math.round(pivot.rotation.y * 8), Math.round(pivot.position.y * 12)])].join('/');
     const headlamps = model !== bakedCar ? { height: model.lensCenter.y, faces: [] } : null;
     if (model !== bakedCar || carLight !== climate || pose !== vehicleState) {
-      const lenses = [], panes = [];
+      const lenses = [], panes = [], direct = [];
       const triangles = vehicleTraceTriangles(model.root, {
-        direction: sun.value, sun: sunRGB.value, sky: skyRGB.value, ground: groundRGB.value,
+        direction: sun.value, sun: sunRGB.value, sky: skyRGB.value, ground: groundRGB.value, direct,
       }, lenses, panes, headlamps);
       rear.update(lenses);
       min.value.set(Infinity, Infinity, Infinity); max.value.set(-Infinity, -Infinity, -Infinity);
@@ -635,13 +650,14 @@ export function makeTraceLighting(renderer, scene, camera, landscape, requestFra
           min.value.min(vertex); max.value.max(vertex);
         }
       }
-      carMesh.updateVehicle(triangles, panes); carVoxels.update(triangles, undefined, panes);
+      carMesh.updateVehicle(triangles, panes, direct); carVoxels.update(triangles, undefined, panes);
       bakedCar = model; carLight = climate; vehicleState = pose;
     }
     model.root.updateMatrixWorld();
     front.update(model, headlamps?.faces);
     inverse.copy(model.root.matrixWorld).invert();
     toCar.value.multiplyMatrices(inverse, translate.makeTranslation(center.value.x, center.value.y, center.value.z));
+    fromCar.value.copy(toCar.value).invert();
   }
   let previousMode;
   return {

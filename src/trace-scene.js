@@ -253,7 +253,7 @@ function readMap(map, uv, target) {
 // Transform the imported vehicle into the chassis frame. The GPU can move the
 // entire acceleration structure with a single inverse transform between builds.
 export const CAR_TRACE_SCALE = 20;
-export function vehicleTraceTriangles(root, { direction, sun, sky, ground }, rearFaces, panes, front) {
+export function vehicleTraceTriangles(root, { direction, sun, sky, ground, direct }, rearFaces, panes, front) {
   root.updateWorldMatrix(true, true);
   const inverse = root.matrixWorld.clone().invert(), local = new Matrix4();
   const toSun = direction.clone().transformDirection(inverse);
@@ -291,6 +291,9 @@ export function vehicleTraceTriangles(root, { direction, sun, sky, ground }, rea
       light.b += sun.b * cosine;
       readMap(material.map, uv, texel).multiply(material.color);
       light.multiply(texel);
+      // The voxel path keeps its complete radiance. Triangle hits can
+      // suppress just the direct term without dimming paint fill or lamps.
+      if (direct) direct.push(sun.r*cosine*texel.r, sun.g*cosine*texel.g, sun.b*cosine*texel.b);
       const lens = material.userData.lensReference;
       if (front && lens && normal.z < 0) {
         // Match the luminous portion of the lens, rejecting amber turn
