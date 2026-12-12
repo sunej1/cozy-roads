@@ -1,3 +1,4 @@
+import { packDiffuse, unpackDiffuse } from './trace-material.js';
 import { makeExposure } from './exposure.js';
 import { daylight } from './climate.js';
 import { traceFunction } from './trace-function.js';
@@ -84,9 +85,11 @@ export function makeTraceLighting(renderer, scene, camera, landscape, requestFra
   const solar = float(0).toVar('traceSunVisibility');
   // Preserve the actual cloud, mountain and canopy attenuation seen by this fragment.
   // The fourth buffer also carries weather on WebGL, which has no motion history.
+  const diffuseSky = vec3(0).toVar('traceDiffuseSky');
+  const materialLight = Fn(() => packDiffuse(diffuseColor.rgb, diffuseSky), 'vec3');
   const targets = {
     output, surface: vec4(encodeNormal(traceNormal()), materialResponse()),
-    pigment: vec4(diffuseColor.rgb, solar),
+    pigment: vec4(materialLight(), solar),
   };
   targets[temporal ? 'velocity' : 'weather'] = vec4(temporal ? velocity : vec2(0), fog, layer());
   beauty.setMRT(mrt(targets));
@@ -143,7 +146,10 @@ export function makeTraceLighting(renderer, scene, camera, landscape, requestFra
       const incident = sky.mul(1.45).add(skyRGB.mul(2.6));
       return incident.div(incident.mul(0.65).add(1)).add(vec3(1, 0.012, 0.004).mul(red));
     },
-    getShadow(light) {
+    getShadow(light, builder) {
+      // Three sets up direct lights before evaluating indirect lighting.
+      // Share its diffuse accumulator with the final material attachment.
+      builder.context.reflectedLight.indirectDiffuse = diffuseSky;
       if (light.light === landscape.sun || light.light === landscape.lowSun) solar.assign(light.shadowNode.x);
       return light.shadowColorNode;
     },
@@ -171,10 +177,11 @@ export function makeTraceLighting(renderer, scene, camera, landscape, requestFra
       const a = sign.add(facing.z).reciprocal().negate();
       const tangent = vec3(sign.mul(facing.x.pow2(), a).add(1), sign.mul(facing.x, facing.y, a), sign.mul(facing.x).negate());
       const bitangent = facing.cross(tangent);
-      const albedo = pigment.rgb.clamp(0, 1).mul(surface.w.oneMinus()).toVar();
+      const { paint, indirect } = unpackDiffuse(pigment.rgb);
+      const albedo = paint.mul(surface.w.oneMinus()).toVar();
       // Integrate a cosine-weighted hemisphere. A hit replaces the corresponding
       // part of the sky and hemisphere lights, including when the hit is black.
-      const bounce = vec3(0).toVar();
+      const bounce = vec3(0).toVar(), open = vec3(0).toVar(), occluded = vec3(0).toVar();
       Loop({ start: int(0), end: rayCount, type: 'int' }, ({ i }) => {
         const r2 = float(i).add(0.5).div(float(rayCount)).toVar();
         const angle = float(i).mul(2.39996323).add(phase).toVar();
@@ -192,10 +199,14 @@ export function makeTraceLighting(renderer, scene, camera, landscape, requestFra
         });
         const hemi = mix(groundRGB, skyRGB, smoothstep(-0.25, 0.25, dir.y));
         const ambient = hemi.add(landscape.skyProbe.sample(dir).mul(0.48));
-        bounce.addAssign(hit.rgb.sub(ambient.mul(hit.a)));
+        open.addAssign(ambient);
+        occluded.addAssign(ambient.mul(hit.a));
+        bounce.addAssign(hit.rgb);
       });
-      // Preserve emissive and directly lit detail even when the probe is much brighter than the material.
-      delta.addAssign(bounce.mul(albedo).div(float(rayCount)).max(base.rgb.mul(-0.68)));
+      // Weight the fraction of blocked sky per channel. Only the diffuse
+      // environment term can be removed, even on glowing or directly lit paint.
+      const lost = indirect.mul(occluded.div(open.max(0.00001))).toVar();
+      delta.addAssign(bounce.mul(albedo, 0.96).div(float(rayCount)).sub(lost));
       const ndl = facing.dot(sun).max(0);
       If(ndl.greaterThan(0.001).and(pigment.a.greaterThan(0.001)), () => {
         const cover = landscape.treeShadowCoverage(pos.add(center)).toVar();
@@ -213,12 +224,12 @@ export function makeTraceLighting(renderer, scene, camera, landscape, requestFra
           blocked.addAssign(shadow);
         });
         const direct = albedo.mul(sunRGB, ndl, pigment.a, 0.96);
-        delta.subAssign(direct.min(base.rgb.mul(0.92)).mul(blocked).div(float(diskCount)));
+        delta.subAssign(direct.min(base.rgb.sub(indirect).max(0)).mul(blocked).div(float(diskCount)));
       });
       If(surface.z.lessThan(0.82), () => {
         const v = eye.negate(), nv = facing.dot(v).clamp(0.0001, 1).toVar();
         const alpha = surface.z.pow2().max(0.001).toVar();
-        const f0 = mix(vec3(0.04), pigment.rgb.clamp(0, 1), surface.w);
+        const f0 = mix(vec3(0.04), paint, surface.w);
         // Dupuy & Benyoub, Sampling Visible GGX Normals with Spherical Caps (HPG 2023).
         // Stretch the view into the unit-roughness frame, then unstretch each halfway vector.
         const stretched = v.mul(alpha).add(facing.mul(nv, alpha.oneMinus())).normalize().toVar();

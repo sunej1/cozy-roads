@@ -4,8 +4,9 @@
 <title>Cozy Roads lighting checks</title>
 <pre></pre>
 <script type="module">
-import { NodeMaterial, QuadMesh, RenderTarget, WebGPURenderer } from 'three/webgpu';
-import { uniform, vec3, vec4 } from 'three/tsl';
+import { HalfFloatType, NearestFilter, NodeMaterial, QuadMesh, RenderTarget, WebGPURenderer } from 'three/webgpu';
+import { Fn, screenUV, texture, uniform, vec3, vec4 } from 'three/tsl';
+import { packDiffuse, unpackDiffuse } from '../src/trace-material.js';
 import { makeExposure } from '../src/exposure.js';
 import { makeVoxelTrace } from '../src/voxel-trace.js';
 
@@ -42,6 +43,36 @@ async function checkSun(renderer) {
     material.dispose();
     target.dispose();
     volume.dispose();
+  }
+}
+
+async function checkDiffuse(renderer) {
+  const field = new RenderTarget(128, 128, {
+    type: HalfFloatType, depthBuffer: false, minFilter: NearestFilter, magFilter: NearestFilter,
+  });
+  const target = new RenderTarget(128, 128, { depthBuffer: false });
+  const pack = new NodeMaterial(), unpack = new NodeMaterial();
+  // Exercise every pair, including black paint in full shade and white in full sun.
+  const input = screenUV.mul(128).floor().div(127).pow2();
+  pack.fragmentNode = Fn(() => vec4(packDiffuse(vec3(input.x), vec3(input.y.mul(2))), 1))();
+  unpack.fragmentNode = Fn(() => {
+    const { paint, indirect } = unpackDiffuse(texture(field.texture, screenUV).rgb);
+    return vec4(paint.sub(input.x).abs().mul(100), indirect.x.sub(input.y.mul(2)).abs().mul(100));
+  })();
+  try {
+    renderer.setRenderTarget(field);
+    new QuadMesh(pack).render(renderer);
+    renderer.setRenderTarget(target);
+    new QuadMesh(unpack).render(renderer);
+    const error = await renderer.readRenderTargetPixelsAsync(target, 0, 0, 128, 128);
+    if (error.some(e => e > 1)) throw new Error('Diffuse attachment lost data');
+    log('All 16384 paint and indirect light pairs passed');
+  } finally {
+    renderer.setRenderTarget(null);
+    pack.dispose();
+    unpack.dispose();
+    field.dispose();
+    target.dispose();
   }
 }
 
@@ -93,6 +124,7 @@ try {
       log(forceWebGL ? 'WebGL 2' : 'WebGPU');
       await checkSun(renderer);
       await checkExposure(renderer);
+      await checkDiffuse(renderer);
     } finally {
       renderer.dispose();
     }
