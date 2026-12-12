@@ -356,8 +356,8 @@ export function makeTraceLighting(renderer, scene, camera, landscape, requestFra
       delta.assign(delta.mul(transmission).add(top).mul(motion.z, visibility).sub(shadowed).mul(edge));
     });
     if (fullResolution) {
-      const air = traceAir(landscape, view, viewToWorld, sunRGB, sunOcclusion, phase);
-      return vec4(base.rgb.add(delta, air).max(0), 1);
+      const air = traceAir(landscape, view, viewToWorld, sunRGB, sunOcclusion, phase, beamQuery, skyRGB).toVar();
+      return vec4(base.rgb.add(delta).mul(air.a).add(air.rgb).max(0), 1);
     }
     // Upsample the relative change in lighting. A bright leaf must not dye an adjacent dark pixel.
     return vec4(delta.div(base.rgb.add(0.035)).clamp(-1, 3), view.z);

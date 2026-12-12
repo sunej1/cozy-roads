@@ -6,6 +6,7 @@
 <script type="module">
 import { Matrix4, Scene, HalfFloatType, NearestFilter, NodeMaterial, QuadMesh, RenderTarget, WebGPURenderer } from 'three/webgpu';
 import { float, Fn, screenUV, texture, uniform, vec3, vec4 } from 'three/tsl';
+import { rainBeam } from '../src/trace-air.js';
 import { glossyLobe } from '../src/trace-gloss.js';
 import { coatCode, packDiffuse, unpackDiffuse, packResponse, unpackResponse } from '../src/trace-material.js';
 import { makeTracePass } from '../src/trace-pass.js';
@@ -195,6 +196,26 @@ async function checkHeadlights(renderer) {
         throw new Error('Headlight bounce failed ' + [on, obstructed, r, g, b]);
       }
       log('Headlight bounce passed with RGB ' + [r, g, b]);
+    }
+    // View a section of the low beam from the side. Both integration
+    // endpoints are beyond the wall, so inserting it must kill all scatter.
+    const panel = [-6, -1, -4, 6, -1, -4, 0, 3, -4, 0, 0, 0];
+    const reach = uniform(8);
+    material.fragmentNode = Fn(() => {
+      const scattered = rainBeam(weather, vec3(-4,0.6,-8), vec3(1,0,0), reach, float(0.5), float(0.0048), visible);
+      return vec4(scattered.mul(10), 1);
+    })();
+    material.needsUpdate = true;
+    for (const [depth, blocked] of [[8,true], [0,false], [8,false]]) {
+      reach.value = depth;
+      const triangles = new Float32Array(blocked ? [...road, ...panel] : road);
+      mesh.update(triangles, triangles.length/12);
+      quad.render(renderer);
+      const [r,g,b] = await renderer.readRenderTargetPixelsAsync(target, 0, 0, 4, 4);
+      if (!blocked && depth ? !(r > g && g > b && b > 0) : r+g+b !== 0) {
+        throw new Error('Scattered low beam failed ' + [depth,blocked,r,g,b]);
+      }
+      log('Rain beam passed with RGB ' + [r,g,b]);
     }
   } finally {
     renderer.setRenderTarget(null);
