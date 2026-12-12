@@ -9,7 +9,7 @@ import { bool, float, Fn, screenUV, texture, uniform, vec2, vec3, vec4 } from 't
 import { canopyVisibility } from '../src/canopy-shadow.js';
 import { driftNormal, iceGlints, snowVisibility } from '../src/snow-optics.js';
 import { detailQuery } from '../src/trace-detail.js';
-import { rainSlope } from '../src/rain-surface.js';
+import { rainSlope, throughBead, windowBeads } from '../src/rain-surface.js';
 import { makeFrontLighting } from '../src/trace-front.js';
 import { rainBeam } from '../src/trace-air.js';
 import { makeSky, skyEnvironment } from '../src/landscape.js';
@@ -209,6 +209,40 @@ async function checkRainSurface(renderer) {
       if (coverage) prior = pixels;
     }
     log('Dry, wet, paused and moving rain film passed');
+    const pane = vec3(0,0,1);
+    const scale = uniform(0.076);
+    material.fragmentNode = Fn(() => {
+      const water = windowBeads(vec3(screenUV.mul(scale), 0), pane, clock, film).toVar();
+      const ray = throughBead(vec3(0,0,-1), water.xyz, pane);
+      // An oblique ray crossing a flat stack emerges parallel.
+      const eye = vec3(0.6, 0, -0.8);
+      const error = throughBead(eye, pane, pane).sub(eye).length().mul(100);
+      return vec4(water.w, ray.xy.length().mul(4), error, 1);
+    })();
+    material.needsUpdate = true;
+    prior = null;
+    for (const [wet, time, span] of [[0,4,0.076],[1,4,0.076],[1,4,0.076],[1,4.12,0.076],[1,4,2]]) {
+      film.value = wet;
+      clock.value = time;
+      scale.value = span;
+      quad.render(renderer);
+      const pixels = await renderer.readRenderTargetPixelsAsync(target, 0, 0, 128, 128);
+      let visible = 0, changing = 0, stationary = 0;
+      for (let i = 0; i < pixels.length; i += 4) {
+        if (pixels[i+2] > 1) throw new Error('Flat parallel interfaces deflected the ray');
+        if (pixels[i] && pixels[i+1]) visible++;
+        if (prior && pixels[i] !== prior[i]) changing++;
+        if (prior && pixels[i] && pixels[i] === prior[i]) stationary++;
+      }
+      if (wet && span < 1) {
+        if (visible < 200 || visible > 5000 || (prior && time === 4 && changing) ||
+            (time > 4 && (changing < 50 || stationary < 50))) {
+          throw new Error('Window beads ' + [time, visible, changing, stationary]);
+        }
+        prior = pixels;
+      } else if (visible) throw new Error('Dry or distant pane has beads');
+    }
+    log('Dry, distant, paused, pinned and sliding window drops passed');
   } finally {
     renderer.setRenderTarget(null);
     target.dispose();

@@ -1,4 +1,4 @@
-import { Fn, If, Loop, float, hash, int, smoothstep, vec2 } from 'three/tsl';
+import { Fn, If, Loop, float, hash, int, smoothstep, vec2, vec3, vec4 } from 'three/tsl';
 
 // Capillary-gravity wave packets. The envelope travels at the group
 // velocity while individual crests run through it at the phase velocity.
@@ -45,3 +45,58 @@ export const rainSlope = Fn(([point, clock, wet]) => {
   });
   return slope.mul(wet, 0.063);
 }, 'vec2');
+
+// Project onto the main pane axis in chassis metres. Reconstruct the
+// missing coordinate on the tangent plane to keep beads round on a
+// raked windscreen. The two populations have independent size and time.
+export const windowBeads = Fn(([point, normal, clock, rain]) => {
+  const result = vec4(normal, 0).toVar();
+  const footprint = point.fwidth().length().toVar();
+  If(rain.greaterThan(0).and(footprint.lessThan(0.009)), () => {
+    const side = normal.x.abs().greaterThan(normal.z.abs());
+    const axis = side.select(vec3(1,0,0), vec3(0,0,1));
+    const facing = normal.dot(axis).toVar();
+    const inverse = facing.lessThan(0).select(-1,1).div(facing.abs().max(0.25));
+    const uv = vec2(side.select(point.z, point.x), point.y);
+    for (const running of [false, true]) {
+      const size = running ? 0.024 : 0.007;
+      const p = uv.div(size).toVar();
+      // Include adjacent cells so drops can overlap and move through
+      // boundaries. Each column has a distinct speed and slip cycle.
+      Loop(9, ({ i }) => {
+        const x = p.x.floor().add(float(i.mod(3)).sub(1)).toVar();
+        const column = x.toInt().toUint().mul(11939).add(running ? 7159 : 41).toVar();
+        const t = clock.mul(hash(column).mul(1.5).add(0.33));
+        const phase = t.mul(4).add(hash(column.add(9)).mul(6.283185));
+        const drift = running ? t.add(phase.sin().mul(0.22)) : float(0);
+        const height = p.y.add(drift).toVar();
+        const y = height.floor().add(float(i.div(3)).sub(1)).toVar();
+        const seed = column.bitXor(y.toInt().toUint().mul(15313)).toVar();
+        const radius = hash(seed).pow2().mul(0.128).add(0.038).toVar();
+        const dx = p.x.sub(x, hash(seed.add(1)));
+        const dy = height.sub(y, hash(seed.add(2)));
+        // Gravity elongates the upper edge of a moving bead.
+        const stretch = running ? smoothstep(-0.06, 0.15, dy).mul(-0.49).add(1) : float(1);
+        const plane = side.select(vec3(0, dy.mul(stretch), dx), vec3(dx, dy.mul(stretch), 0));
+        const delta = plane.sub(axis.mul(plane.dot(normal), inverse)).div(radius).toVar();
+        const relative = footprint.div(radius.mul(size)).toVar();
+        const filter = relative.mul(0.35).clamp(0.035, 0.40);
+        const coverage = smoothstep(filter.oneMinus(), filter.add(1), delta.length()).oneMinus()
+          .mul(smoothstep(0.4, 2.2, relative).oneMinus(), rain);
+        If(coverage.greaterThan(result.w), () => {
+          // Spherical cap. The normal tilts progressively near the rim.
+          const lateral = delta.mul(0.81);
+          const depth = lateral.dot(lateral).oneMinus().max(0.12).sqrt();
+          result.assign(vec4(normal.mul(depth).add(lateral).normalize(), coverage));
+        });
+      });
+    }
+  });
+  return result;
+}, 'vec4');
+
+// Air to water at the cap, then parallel water/glass and glass/air
+// interfaces. The glass index cancels in the final angular deflection.
+export function throughBead(incident, cap, pane) {
+  return incident.refract(cap, 1/1.333).refract(pane, 1.333);
+}

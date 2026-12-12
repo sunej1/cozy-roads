@@ -1,3 +1,4 @@
+import { throughBead, windowBeads } from './rain-surface.js';
 import { makeFrontLighting } from './trace-front.js';
 import { iceGlints, snowVisibility } from './snow-optics.js';
 import { detailQuery } from './trace-detail.js';
@@ -94,7 +95,17 @@ export function makeTraceLighting(renderer, scene, camera, landscape, requestFra
   const beauty = pass(scene, camera, { samples: 0 });
   // Freeze one G-buffer across all command submissions for a frame.
   beauty.updateBeforeType = NodeUpdateType.NONE;
-  const traceNormal = Fn((_, builder) => builder.material.traceNormal ?? normalWorld, 'vec3');
+  const fromCar = uniform(new Matrix4());
+  const beads = Fn(() => {
+    const local = toCar.mul(vec4(positionWorld.sub(center), 1)).xyz;
+    const n = toCar.mul(vec4(normalWorld, 0)).xyz;
+    const water = windowBeads(local, n, landscape.weather.clock, landscape.weather.rain).toVar();
+    return vec4(fromCar.mul(vec4(water.xyz, 0)).xyz, water.w.mul(landscape.traceEnabled));
+  }, 'vec4')();
+  const traceNormal = Fn((_, { material }) => {
+    if (material.userData.cabinGlass) return mix(normalWorld, beads.xyz, beads.w).normalize();
+    return material.traceNormal ?? normalWorld;
+  }, 'vec3');
   const fog = landscape.weather.transmission;
   const sunDiffuse = vec3(0).toVar('traceDirectDiffuse');
   const sunSpecular = vec3(0).toVar('traceDirectSpecular');
@@ -153,7 +164,22 @@ export function makeTraceLighting(renderer, scene, camera, landscape, requestFra
       // pick up the tint. Keep the direct glint independent of opacity.
       const weights = paneWeights.toVar();
       const glint = sunSpecular.mul(fog, weights.y.sub(weights.x));
-      return vec4(radiance.mul(weights.x).add(glint).div(weights.z.max(1e-5)), weights.z);
+      const light = radiance.mul(weights.x).add(glint).toVar();
+      const alpha = weights.z.toVar();
+      const eye = viewToWorld.mul(vec4(positionViewDirection, 0)).xyz;
+      const local = positionWorld.sub(center);
+      // Replace the straight-through contribution only over a resolved
+      // drop. Keep the dry pane at total internal reflection or on a miss.
+      If(beads.w.greaterThan(0).and(eye.dot(beads.xyz).greaterThan(0)), () => {
+        const ray = throughBead(eye.negate(), beads.xyz, normalWorld).toVar();
+        If(ray.dot(normalWorld).lessThan(-0.02), () => {
+          const hit = query(local, normalWorld.negate(), ray, 0.012, 80, method.equal(1)).toVar();
+          const weight = weights.z.oneMinus().mul(beads.w);
+          light.addAssign(hit.rgb.mul(weight, fog));
+          alpha.addAssign(hit.a.mul(weight));
+        });
+      });
+      return vec4(light.div(alpha.max(1e-5)), alpha);
     }
     return vec4(radiance, output.a);
   }, 'vec4')();
@@ -240,7 +266,6 @@ export function makeTraceLighting(renderer, scene, camera, landscape, requestFra
   // Secondary hits move with the car. Trace from the actual hit to
   // the sun, including any glass between the cabin and the sky. Use
   // the original visibility query here to avoid recursive relighting.
-  const fromCar = uniform(new Matrix4());
   const shadowLoss = traceFunction(([point, direct]) => {
     const local = fromCar.mul(vec4(point.div(CAR_TRACE_SCALE), 1)).xyz.toVar();
     const world = local.add(center);
