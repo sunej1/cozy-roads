@@ -10,6 +10,7 @@ import { driftNormal, iceGlints, snowVisibility } from '../src/snow-optics.js';
 import { detailQuery } from '../src/trace-detail.js';
 import { rainSlope } from '../src/rain-surface.js';
 import { rainBeam } from '../src/trace-air.js';
+import { makeSky, skyEnvironment } from '../src/landscape.js';
 import { terrainReflections } from '../src/trace-horizon.js';
 import { glossyLobe } from '../src/trace-gloss.js';
 import { coatCode, packDiffuse, unpackDiffuse, packResponse, unpackResponse } from '../src/trace-material.js';
@@ -346,9 +347,11 @@ async function checkSun(renderer) {
 async function checkHorizon(renderer) {
   const geometry = new PlaneGeometry(50, 50).rotateY(-Math.PI/2).translate(100, 0, 0);
   const ridge = { geometry, visible: true };
+  const sky = skyEnvironment(makeSky());
+  sky.dome.material.colorNode = vec3(0,1,0);
   const view = {
     terrainMaterial: { colorNode: vec3(1,0,0), aoNode: float(1) }, haze: float(0),
-    skyProbe: { sample: () => vec3(0,1,0) }, sunDirection: vec3(-1,0,0),
+    skyProbe: sky, traceCenter: vec3(0), sunDirection: vec3(-1,0,0),
     mountainLight: { visibility: float(1), visibilityAt: () => float(1) },
     clouds: { shadow: float(1), clock: { value: 0 } },
     chunks: new Map(), horizon: { pages: new Map([[0, { mesh: ridge }]]) },
@@ -356,26 +359,33 @@ async function checkHorizon(renderer) {
   const probe = terrainReflections(view, vec3(1), vec3(0), vec3(0));
   const material = new NodeMaterial();
   const direction = uniform(new Vector3());
-  material.fragmentNode = Fn(() => vec4(probe.sample(direction, 0), 1))();
+  const origin = uniform(new Vector3());
+  material.fragmentNode = Fn(() => vec4(probe.sample(direction, 0, origin), 1))();
   const quad = new QuadMesh(material);
   const target = new RenderTarget(4, 4, { depthBuffer: false });
   renderer.setRenderTarget(target);
   try {
-    for (const [x, eye, expected] of [[1,0,true], [-1,0,false], [1,50,false], [1,0,true]]) {
+    for (const [x, eye, z, expected] of [
+      [1,0,0,true], [-1,0,0,false], [1,50,50,false], [1,0,0,true], [1,0,30,false], [1,0,20,true],
+    ]) {
+      origin.value.set(0,0,z);
       probe.update(renderer, new Vector3(0,0,eye), 'day');
       direction.value.set(x,0,0);
       quad.render(renderer);
       const [r,g] = await renderer.readRenderTargetPixelsAsync(target, 0, 0, 4, 4);
       if (expected ? r < 254 || g !== 0 : r !== 0 || Math.abs(g-122) > 1) {
-        throw new Error('Reflection horizon at ' + [x,eye,r,g]);
+        throw new Error('Reflection horizon at ' + [x,eye,z,r,g]);
       }
     }
-    log('Offscreen terrain, opposite sky and moving probe passed');
+    log('Offscreen terrain, opposite sky, moving probe and parallax passed');
   } finally {
     renderer.setRenderTarget(null);
     target.dispose();
     material.dispose();
     probe.dispose();
+    sky.dome.material.dispose();
+    sky.dome.geometry.dispose();
+    sky.texture.dispose();
     geometry.dispose();
   }
 }

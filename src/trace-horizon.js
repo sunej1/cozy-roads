@@ -1,6 +1,6 @@
 import { CubeCamera, CubeRenderTarget, HalfFloatType, LinearMipmapLinearFilter, Mesh, MeshBasicNodeMaterial,
   RendererUtils, Scene, Vector3 } from 'three/webgpu';
-import { cubeTexture, mix, normalWorldGeometry, varying } from 'three/tsl';
+import { cameraPosition, cubeTexture, mix, normalWorldGeometry, output, positionWorld, uniform, varying, vec4 } from 'three/tsl';
 import { atmosphere } from './landscape.js';
 
 // Keep near geometry in the ray hierarchy. A distant reflection can see
@@ -10,9 +10,17 @@ export function terrainReflections(landscape, sunRGB, skyRGB, groundRGB) {
   const target = new CubeRenderTarget(256, {
     type: HalfFloatType, generateMipmaps: true, minFilter: LinearMipmapLinearFilter,
   });
-  const camera = new CubeCamera(32, 14500, target);
+  const near = 32;
+  const camera = new CubeCamera(near, 14500, target);
   const capture = new Scene();
+  // Capture the live cloud field with the terrain so rough reflections
+  // filter both sides of the skyline. Zero inverse distance means sky.
+  const dome = skyProbe.dome.clone();
+  dome.material = skyProbe.dome.material.clone();
+  dome.material.outputNode = vec4(output.rgb.mul(0.48), 0);
+  dome.renderOrder = 100;
   const material = new MeshBasicNodeMaterial();
+  material.outputNode = vec4(output.rgb, positionWorld.sub(cameraPosition).length().reciprocal().mul(near));
   const n = normalWorldGeometry.normalize();
   const visibility = mountainLight.visibility.mul(varying(clouds.shadow));
   const direct = sunRGB.mul(n.dot(sunDirection).max(0), visibility);
@@ -32,23 +40,30 @@ export function terrainReflections(landscape, sunRGB, skyRGB, groundRGB) {
     capture.add(copy);
   }
 
-  const state = {}, eye = new Vector3();
+  const state = {}, eye = uniform(new Vector3());
   let previous, lastCloudTime = -Infinity;
   return {
-    dispose() { target.dispose(); material.dispose(); },
-    sample(direction, lod) {
-      // Black transparent texels leave the sky untouched. Mip filtering
-      // therefore integrates partial skyline coverage in linear light.
-      const ridge = cubeTexture(target.texture, direction).level(lod).toVar();
-      return ridge.rgb.add(skyProbe.sample(direction, lod).mul(0.48, ridge.a.oneMinus()));
+    dispose() { target.dispose(); material.dispose(); dome.material.dispose(); },
+    sample(direction, lod, position) {
+      // Reproject the local surface's ray to the measured range of the
+      // distant hit. Solve |offset + t * direction| = 1 in units of that
+      // range. Bound the shift near the entrance to the local volume.
+      const invRange = cubeTexture(target.texture, direction).level(0).a.div(near);
+      const delta = position.add(landscape.traceCenter.sub(eye)).mul(invRange).toVar();
+      const offset = delta.div(delta.length().div(0.85).max(1)).toVar();
+      const b = offset.dot(direction);
+      const t = b.pow2().add(offset.dot(offset).oneMinus()).sqrt().sub(b);
+      return cubeTexture(target.texture, direction.mul(t).add(offset)).level(lod).rgb;
     },
     update(renderer, position, climate) {
       const { horizon, low, haze, terrainRevision } = landscape;
       const key = [climate, low, haze.value, terrainRevision, horizon.pages.size, horizon.pending].join('/');
       const time = clouds.clock.value;
-      if (key === previous && eye.distanceToSquared(position) < 4 && Math.abs(time - lastCloudTime) < 2) return;
+      if (key === previous && eye.value.distanceToSquared(position) < 4 && Math.abs(time - lastCloudTime) < 2) return;
       for (const { groundMesh } of landscape.chunks.values()) include(groundMesh);
       for (const { mesh } of landscape.horizon.pages.values()) include(mesh);
+      dome.position.copy(position);
+      capture.add(dome);
       camera.position.copy(position);
       RendererUtils.resetRendererState(renderer, state);
       try {
@@ -56,7 +71,7 @@ export function terrainReflections(landscape, sunRGB, skyRGB, groundRGB) {
         camera.update(renderer, capture);
         previous = key;
         lastCloudTime = time;
-        eye.copy(position);
+        eye.value.copy(position);
       } finally {
         capture.clear();
         RendererUtils.restoreRendererState(renderer, state);

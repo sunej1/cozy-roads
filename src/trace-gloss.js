@@ -25,7 +25,7 @@ export function glossyLobe(query, distant, method, count, radial) {
         const weight = nl.mul(nv.add(masking(nv))).div(nl.mul(masking(nv)).add(nv.mul(masking(nl))));
         const fresnel = mix(f0, vec3(1), v.dot(micro).clamp(0, 1).oneMinus().pow(5));
         const hit = query(pos, n, dir, alpha.mul(0.25).add(0.009), 80, method.equal(1)).toVar();
-        const incoming = hit.rgb.add(distant.sample(dir, rough.mul(3)).mul(hit.a.oneMinus()));
+        const incoming = hit.rgb.add(distant.sample(dir, rough.mul(3), pos).mul(hit.a.oneMinus()));
         gloss.addAssign(incoming.mul(fresnel, weight));
       });
     });

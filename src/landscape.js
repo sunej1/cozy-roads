@@ -77,7 +77,7 @@ export function skyEnvironment(sky) {
   const broadLight = radiance.div(radiance.r.max(radiance.g).max(radiance.b).div(3).max(1));
   material.colorNode = mix(ground, broadLight, smoothstep(-0.14, -0.015, sight.y));
   return {
-    texture: target.texture,
+    dome, texture: target.texture,
     sample: (direction, lod = 2) => cubeTexture(target.texture, direction).level(lod).rgb,
     update(renderer, position, groundColor, intensity) {
       ground.value.copy(groundColor).multiplyScalar(intensity);
