@@ -8,7 +8,7 @@ import { makeTracePass } from './trace-pass.js';
 import { waterLighting } from './trace-water.js';
 import { makeRearLighting } from './trace-rear.js';
 import { frontEmission, headlightBounce } from './trace-lamps.js';
-import { traceAir } from './trace-air.js';
+import { fogTransmission, traceAir } from './trace-air.js';
 import { coatCode, packDiffuse, unpackDiffuse, packResponse, unpackResponse } from './trace-material.js';
 import { cameraResponse, makeExposure } from './exposure.js';
 import { daylight } from './climate.js';
@@ -258,6 +258,10 @@ export function makeTraceLighting(renderer, scene, camera, landscape, requestFra
       const blocker = mesh.blocked(local, offset.div(distance), distance.sub(0.10));
       result.mulAssign(blocker.mul(coverage).oneMinus());
     });
+    If(landscape.weather.fog.greaterThan(0).and(result.greaterThan(0.0001)), () => {
+      const densityAt = p => landscape.weather.mistAt(p, landscape.clouds.volume).density;
+      result.mulAssign(fogTransmission(source, offset, densityAt));
+    });
     return result;
   }, { beam: 'float', source: 'vec3', offset: 'vec3', return: 'float' });
   const front = makeFrontLighting(landscape.weather, beamQuery);
@@ -298,7 +302,9 @@ export function makeTraceLighting(renderer, scene, camera, landscape, requestFra
       .Else(() => { blocked.assign(meshShadow(p, n, direction, 0.0093, 84, skipTrees).a); });
     return blocked;
   }, { p: 'vec3', n: 'vec3', direction: 'vec3', skipTrees: 'bool', return: 'float' });
+  const filmMist = uniform(0);
   beauty.contextNode = context({
+    filmMist,
     traceWater: waterLighting(landscape, mesh, sunRGB, skyRGB, sunOcclusion),
     traceBeam: (beam, origin, offset) => beamQuery(beam, origin, offset),
     traceRain: (p, toEye) => {
@@ -540,6 +546,7 @@ export function makeTraceLighting(renderer, scene, camera, landscape, requestFra
   let sampleIndex = 0;
   const draw = async (useCinematic, reset) => {
     if (reset) sampleIndex = 0;
+    filmMist.value = Number(useCinematic && temporal);
     rayCount.value = useCinematic ? 12 : 4;
     diskCount.value = useCinematic ? 5 : 1;
     glossCount.value = useCinematic ? 6 : 2;

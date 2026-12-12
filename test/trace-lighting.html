@@ -15,7 +15,7 @@ import { driftNormal, iceGlints, snowVisibility } from '../src/snow-optics.js';
 import { detailQuery } from '../src/trace-detail.js';
 import { rainSlope, throughBead, windowBeads } from '../src/rain-surface.js';
 import { makeFrontLighting } from '../src/trace-front.js';
-import { rainBeam } from '../src/trace-air.js';
+import { fogTransmission, scatteredBeam } from '../src/trace-air.js';
 import { makeSky, skyEnvironment } from '../src/landscape.js';
 import { terrainReflections } from '../src/trace-horizon.js';
 import { glossyLobe, paneOptics } from '../src/trace-gloss.js';
@@ -598,7 +598,7 @@ async function checkHeadlights(renderer) {
     const panel = [-6, -1, -4, 6, -1, -4, 0, 3, -4, 0, 0, 0];
     const reach = uniform(8);
     material.fragmentNode = Fn(() => {
-      const scattered = rainBeam(weather, vec3(-4,0.6,-8), vec3(1,0,0), reach, float(0.5), float(0.0048), visible);
+      const scattered = scatteredBeam(weather, vec3(-4,0.6,-8), vec3(1,0,0), reach, float(0.5), float(0.0048), visible);
       return vec4(scattered.mul(10), 1);
     })();
     material.needsUpdate = true;
@@ -619,7 +619,7 @@ async function checkHeadlights(renderer) {
     const eye = uniform(new Vector3()), path = uniform(new Vector3());
     const offset = uniform(0), scale = uniform(1);
     material.fragmentNode = Fn(() => {
-      const light = rainBeam(weather, eye, path.normalize(), reach, offset, float(0.0048), beam => beam);
+      const light = scatteredBeam(weather, eye, path.normalize(), reach, offset, float(0.0048), beam => beam);
       return vec4(light.mul(scale), 1);
     })();
     material.needsUpdate = true;
@@ -642,6 +642,43 @@ async function checkHeadlights(renderer) {
       }
     }
     log('Dipped beam cutoff and near-axis energy passed');
+    // A linear density ramp integrates exactly. Check it in both
+    // directions and compare with the product of two half paths.
+    material.fragmentNode = Fn(() => {
+      const densityAt = p => p.x.mul(0.004).add(0.03);
+      const near = vec3(0), end = vec3(12,0,0), mid = end.mul(0.5);
+      return vec4(fogTransmission(near, end, densityAt),
+        fogTransmission(end, end.negate(), densityAt),
+        fogTransmission(near, mid, densityAt).mul(fogTransmission(mid, mid, densityAt)),
+        fogTransmission(near, near, densityAt));
+    })();
+    material.needsUpdate = true;
+    quad.render(renderer);
+    const transfer = await renderer.readRenderTargetPixelsAsync(target, 0, 0, 4, 4);
+    const expected = Math.exp(-12*(0.03 + 6*0.004))*255;
+    if (transfer.slice(0,3).some(t => Math.abs(t-expected) > 1) || transfer[3] !== 255) {
+      throw new Error('Fog segment transmission ' + transfer.slice(0,4));
+    }
+    log('Forward, reverse, split and empty fog paths passed');
+    // Compare to 100,000 equal midpoint samples along the same 8 m
+    // side view. A denser bank first reveals then obscures the shaft.
+    const mist = uniform(0);
+    weather.fog.value = 1;
+    material.fragmentNode = Fn(() => {
+      const attenuate = (beam, source, delta) => beam.mul(fogTransmission(source, delta, () => mist));
+      const value = scatteredBeam(weather, vec3(-4,0.6,-8), vec3(1,0,0), float(8), float(0.5),
+        float(0), attenuate, () => mist);
+      return vec4(value.mul(8), 1);
+    })();
+    material.needsUpdate = true;
+    for (const [density, red] of [[0,0], [0.02,0.059531], [0.06,0.111180], [0.2,0.072500]]) {
+      mist.value = density;
+      quad.render(renderer);
+      const [r] = await renderer.readRenderTargetPixelsAsync(target, 0, 0, 4, 4);
+      if (Math.abs(r-255*8*red) > 2) throw new Error('Two-leg fog scatter ' + [density,r]);
+    }
+    weather.fog.value = 0;
+    log('Two-leg headlight scattering through four fog densities passed');
     // Observe the same lit surface from just above a headlamp and from
     // the side. A wall or a disabled headlamp must suppress the return.
     const slope = uniform(0), mask = uniform(1);

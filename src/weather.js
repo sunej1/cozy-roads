@@ -119,7 +119,7 @@ export class Weather {
   }
 
   mist(base, airTint, volume) {
-    return Fn(() => {
+    return Fn((_, { context }) => {
       const result = vec4(base).toVar();
       const transmission = this.transmission;
       transmission.assign(1);
@@ -137,7 +137,9 @@ export class Weather {
           const { spill, density } = this.mistAt(p, volume);
           const passed = far.sub(near).mul(density).negate().exp().toVar();
           const lighting = ambient.mul(spill.mul(0.64).add(0.83)).toVar();
-          If(this.beam.greaterThan(0), () => {
+          // The traced Cinematic pass integrates both legs of the
+          // headlight path separately after the depth buffer is complete.
+          If(this.beam.greaterThan(context.filmMist ?? 0), () => {
             for (const { origin } of this.headlights) {
               const offset = p.sub(origin).toVar();
               const range2 = dot(offset, offset);

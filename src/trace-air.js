@@ -7,6 +7,18 @@ function phase(cosine, g) {
   return float(1 - g*g).div(float(1 + g*g).sub(cosine.mul(2*g)).pow(1.5));
 }
 
+// Integrate the inhomogeneous fog along either leg of a light path.
+// Terraced banks vary most strongly with height, so a single density
+// at the receiver can leave a long beam entirely clear or opaque.
+export function fogTransmission(start, offset, densityAt) {
+  const total = float(0).toVar();
+  Loop(8, ({ i }) => {
+    const sample = start.add(offset.mul(float(i).add(0.5).div(8)));
+    total.addAssign(densityAt(sample));
+  });
+  return total.mul(offset.length(), -1/8).exp();
+}
+
 // Clip a camera ray against the five outer planes of the dipped beam.
 // The side and elevation limits include the near-field offsets in lowBeam.
 // Clipping before the angle transform matters when only a tiny part of the
@@ -34,7 +46,7 @@ function beamInterval(weather, delta, ray, reach) {
 // perpendicular to the viewing ray the inverse-square source is brightest.
 // Integrating in angle cancels that singularity. A finite aperture makes
 // the on-axis case continuous when the eye looks straight into a lamp.
-export function rainBeam(weather, eye, ray, reach, jitter, extinction, visibility) {
+export function scatteredBeam(weather, eye, ray, reach, jitter, extinction, visibility, densityAt) {
   const glow = vec3(0).toVar();
   const count = 48;
   for (const { light, origin } of weather.headlights) {
@@ -72,16 +84,28 @@ export function rainBeam(weather, eye, ray, reach, jitter, extinction, visibilit
           const midpoint = delta.add(ray.mul(t)).length().mul(-0.5/86).exp();
           const opticalPath = density.oneMinus().mul(86)
             .add(sourceDensity.add(midpoint.mul(4), density).mul(r, 1/6));
-          const transmission = opticalPath.mul(extinction).negate().exp().mul(density);
+          const transmission = opticalPath.mul(extinction).negate().exp().toVar();
+          const incident = scatter.mul(extinction, density, 0.91).toVar();
+          if (densityAt) {
+            If(weather.fog.greaterThan(0), () => {
+              // Visibility includes fog between each lens and the
+              // parcel. Attenuate its return leg through the same field.
+              const segment = ray.mul(t).toVar();
+              transmission.mulAssign(fogTransmission(eye, segment, densityAt));
+              const mist = densityAt(eye.add(segment));
+              const response = phase(cosine, 0.77).mul(0.83).add(0.17);
+              incident.addAssign(vec3(mist.mul(response, 0.97)));
+            });
+          }
           const falloff = getDistanceAttenuation({
             lightDistance: r, cutoffDistance: float(light.distance), decayExponent: float(light.decay),
           });
           const jacobian = along.pow2().add(distance.pow2()).div(distance);
-          sum.addAssign(visibility(beam, origin, offset).mul(transmission, scatter, falloff, jacobian));
+          sum.addAssign(visibility(beam, origin, offset).mul(transmission, incident, falloff, jacobian));
         });
       });
     });
-    glow.addAssign(source.mul(sum, step, extinction, 0.91));
+    glow.addAssign(source.mul(sum, step));
   }
   return glow;
 }
@@ -97,21 +121,17 @@ export function traceAir(landscape, view, viewToWorld, sunRGB, sunOcclusion, rot
     const response = phase(cos, 0.73).mul(0.76).add(phase(cos, -0.18).mul(0.24));
     const jitter = interleavedGradientNoise(screenCoordinate.xy).add(rotation.div(2*Math.PI)).fract().toVar();
     const extra = vec3(0).toVar(), rainThrough = float(1).toVar();
+    const extinction = weather.rain.mul(6.9 * Math.LN10 / 10000);
     If(weather.rain.greaterThan(0), () => {
       // Local shower with an exponential density envelope. Integrate it to
       // the actual receiver. A distant peak should see only the thickness
       // of this shower. The rolling fog has its own extinction and lamps.
       // ITU-R P.1817-1 strong rain (25 mm/h). Convert 6.9 dB/km of
       // power attenuation to the natural exponential per metre.
-      const extinction = weather.rain.mul(6.9 * Math.LN10 / 10000);
       const length = view.length().mul(-1/86).exp().oneMinus().mul(86);
       rainThrough.assign(length.mul(extinction).negate().exp());
       const ambient = skyRGB.mul(mix(vec3(0.81), vec3(0.116, 0.195, 0.38), landscape.night));
       extra.assign(ambient.mul(rainThrough.oneMinus()));
-      If(weather.beam.greaterThan(0), () => {
-        const lamps = rainBeam(weather, origin, ray, reach, jitter, extinction, visibility);
-        extra.addAssign(lamps.mul(weather.fog.mul(-0.84).add(1)));
-      });
     }).ElseIf(landscape.traceEnabled.greaterThan(0), () => {
       // Interleaved gradient noise moves the sample within each segment.
       // TAA combines neighbouring visibility estimates as the sequence rotates.
@@ -141,6 +161,10 @@ export function traceAir(landscape, view, viewToWorld, sunRGB, sunOcclusion, rot
         near.assign(far);
         If(far.greaterThanEqual(reach).or(passed.lessThan(0.004)), () => { Break(); });
       });
+    });
+    If(weather.beam.greaterThan(0).and(weather.rain.add(weather.fog).greaterThan(0)), () => {
+      const densityAt = point => weather.mistAt(point, clouds.volume).density;
+      extra.addAssign(scatteredBeam(weather, origin, ray, reach, jitter, extinction, visibility, densityAt));
     });
     return vec4(sunRGB.mul(scatter, response, 0.23).add(extra), rainThrough);
   })();
