@@ -27,22 +27,34 @@ export function unpackDiffuse(data) {
 
 // Each channel stores the fraction of HDR output contributed by the sun,
 // including specular highlights. Ratios stay bounded even on a mirror.
-export function packResponse(roughness, metalness, share, leaf) {
+export function packResponse(roughness, metalness, share, leaf, layer = float(0)) {
   const response = vec2(roughness, metalness).clamp(0, 1).mul(127).round().toVar();
   const sun = share.clamp(0, 1).toVar();
   // Packed values are always positive, nonzero and finite. The sign bit
   // distinguishes thin foliage without giving up a roughness level.
   const red = pair(response.x, sun.r.mul(127).round());
-  return vec3(leaf ? leaf.select(red.negate(), red) : red, pair(response.y, sun.g.mul(127).round()), sun.b);
+  return vec3(leaf ? leaf.select(red.negate(), red) : red, pair(response.y, sun.g.mul(127).round()),
+    pair(sun.b.mul(127).round(), layer));
 }
 
 export function unpackResponse(data) {
   const bits = vec2(channel(data.x.abs()), channel(data.y)).toVar();
+  const blue = channel(data.z).toVar();
+  const layer = blue.mod(128);
   const response = bits.div(128).floor().div(127);
   return {
     leaf: data.x.lessThan(0),
     roughness: response.x,
     metalness: response.y,
-    sun: vec3(bits.mod(128).div(127), data.z),
+    sun: vec3(bits.mod(128), blue.div(128).floor()).div(127),
+    coat: layer.div(16).floor().div(7),
+    coatRoughness: layer.mod(16).div(15).pow2(),
+    opacity: layer.div(127),
   };
+}
+
+// Opaque surfaces use three bits for coating strength and four for the
+// square root of roughness. Transparent glass uses these bits for coverage.
+export function coatCode(strength, rough) {
+  return strength.clamp(0,1).mul(7).round().mul(16).add(rough.clamp(0,1).sqrt().mul(15).round());
 }

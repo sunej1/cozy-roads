@@ -77,7 +77,7 @@ export function skyEnvironment(sky) {
   material.colorNode = mix(ground, broadLight, smoothstep(-0.14, -0.015, sight.y));
   return {
     texture: target.texture,
-    sample: direction => cubeTexture(target.texture, direction).level(2).rgb,
+    sample: (direction, lod = 2) => cubeTexture(target.texture, direction).level(lod).rgb,
     update(renderer, position, groundColor, intensity) {
       ground.value.copy(groundColor).multiplyScalar(intensity);
       camera.position.copy(position);

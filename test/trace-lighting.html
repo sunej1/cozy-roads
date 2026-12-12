@@ -5,8 +5,9 @@
 <pre></pre>
 <script type="module">
 import { Matrix4, Scene, HalfFloatType, NearestFilter, NodeMaterial, QuadMesh, RenderTarget, WebGPURenderer } from 'three/webgpu';
-import { Fn, screenUV, texture, uniform, vec3, vec4 } from 'three/tsl';
-import { packDiffuse, unpackDiffuse, packResponse, unpackResponse } from '../src/trace-material.js';
+import { float, Fn, screenUV, texture, uniform, vec3, vec4 } from 'three/tsl';
+import { glossyLobe } from '../src/trace-gloss.js';
+import { coatCode, packDiffuse, unpackDiffuse, packResponse, unpackResponse } from '../src/trace-material.js';
 import { makeTracePass } from '../src/trace-pass.js';
 import { connectSun, waveNormal } from '../src/trace-water.js';
 import { makeExposure } from '../src/exposure.js';
@@ -206,6 +207,37 @@ async function checkHeadlights(renderer) {
   }
 }
 
+async function checkGloss(renderer) {
+  const cover = uniform(0);
+  const query = () => vec4(cover, 0, 0, cover);
+  const sky = { sample: () => vec3(0, 1, 0) };
+  const integrate = glossyLobe(query, sky, uniform(0, 'int'), uniform(6, 'int'), float(0.5));
+  const material = new NodeMaterial();
+  material.fragmentNode = Fn(() => {
+    const n = vec3(0, 1, 0);
+    const color = integrate(vec3(0), n, n, vec3(1,0,0), vec3(0,0,1), 0.02, vec3(0.04), 0);
+    return vec4(color.mul(20), 1);
+  })();
+  const quad = new QuadMesh(material);
+  const target = new RenderTarget(4, 4, { depthBuffer: false });
+  renderer.setRenderTarget(target);
+  try {
+    for (const amount of [0, 0.5, 1]) {
+      cover.value = amount;
+      quad.render(renderer);
+      const [r,g,b] = await renderer.readRenderTargetPixelsAsync(target, 0, 0, 4, 4);
+      if (Math.abs(r - 204*amount) > 1 || Math.abs(g - 204*0.48*(1-amount)) > 1 || b !== 0) {
+        throw new Error('Incorrect reflected radiance ' + [r,g,b]);
+      }
+      log('Coat at coverage ' + amount + ' returned ' + [r,g,b]);
+    }
+  } finally {
+    renderer.setRenderTarget(null);
+    target.dispose();
+    material.dispose();
+  }
+}
+
 async function checkDiffuse(renderer) {
   const field = new RenderTarget(128, 128, {
     type: HalfFloatType, depthBuffer: false, minFilter: NearestFilter, magFilter: NearestFilter,
@@ -242,6 +274,22 @@ async function checkDiffuse(renderer) {
     const sunError = await renderer.readRenderTargetPixelsAsync(target, 0, 0, 128, 128);
     if (sunError.some(e => e > 1)) throw new Error('Solar attachment lost data');
     log('All 16384 response and solar light pairs passed');
+    const layer = v.x.mul(127).round();
+    const strength = layer.div(16).floor().div(7), rough = layer.mod(16).div(15).pow2();
+    pack.fragmentNode = Fn(() => vec4(packResponse(v.x, v.y, vec3(v.y), null, coatCode(strength, rough)), 1))();
+    unpack.fragmentNode = Fn(() => {
+      const data = unpackResponse(texture(field.texture, screenUV).rgb);
+      return vec4(data.coat.sub(strength), data.coatRoughness.sub(rough),
+        data.opacity.sub(v.x), data.sun.b.sub(v.y)).abs().mul(100);
+    })();
+    pack.needsUpdate = unpack.needsUpdate = true;
+    renderer.setRenderTarget(field);
+    new QuadMesh(pack).render(renderer);
+    renderer.setRenderTarget(target);
+    new QuadMesh(unpack).render(renderer);
+    const layerError = await renderer.readRenderTargetPixelsAsync(target, 0, 0, 128, 128);
+    if (layerError.some(e => e > 1)) throw new Error('Lost the coating or glass response');
+    log('All coating, glass and solar blue pairs passed');
   } finally {
     renderer.setRenderTarget(null);
     pack.dispose();
@@ -304,6 +352,7 @@ try {
       await checkHeadlights(renderer);
       await checkExposure(renderer);
       await checkDiffuse(renderer);
+      await checkGloss(renderer);
     } finally {
       renderer.dispose();
     }

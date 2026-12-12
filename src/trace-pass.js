@@ -19,7 +19,7 @@ export function makeTracePass(node, scale = 1) {
       const height = Math.max(1, Math.floor(size.y * scale));
       target.setSize(width, height);
       const queue = renderer.backend.device?.queue;
-      const rows = queue ? Math.max(1, Math.floor(65536 / width)) : height;
+      const rows = queue ? Math.max(1, Math.floor(16384 / width)) : height;
       for (let y = 0; y < height; y += rows) {
         RendererUtils.resetRendererState(renderer, state);
         try {

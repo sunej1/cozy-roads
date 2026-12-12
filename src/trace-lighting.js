@@ -1,15 +1,16 @@
+import { glossyLobe } from './trace-gloss.js';
 import { makeTracePass } from './trace-pass.js';
 import { waterLighting } from './trace-water.js';
 import { makeRearLighting } from './trace-rear.js';
 import { headlightBounce } from './trace-lamps.js';
 import { traceAir } from './trace-air.js';
-import { packDiffuse, unpackDiffuse, packResponse, unpackResponse } from './trace-material.js';
+import { coatCode, packDiffuse, unpackDiffuse, packResponse, unpackResponse } from './trace-material.js';
 import { cameraResponse, makeExposure } from './exposure.js';
 import { daylight } from './climate.js';
 import { traceFunction } from './trace-function.js';
 import { fxaa } from 'three/addons/tsl/display/FXAANode.js';
 import { AdditiveBlending, AgXToneMapping, Color, Matrix4, NearestFilter, NodeUpdateType, RenderPipeline, Vector3 } from 'three/webgpu';
-import { F_Schlick, Fn, If, Loop, clearcoat, clearcoatNormalView, context, diffuseColor, float, getViewPosition, int, metalness, mix, mrt, normalWorld, output, pass, positionView, positionViewDirection,
+import { F_Schlick, Fn, If, Loop, clearcoat, clearcoatNormalView, clearcoatRoughness, context, diffuseColor, float, getViewPosition, int, metalness, mix, mrt, normalWorld, output, pass, positionView, positionViewDirection, positionWorld,
   reflect, roughness, screenUV, smoothstep, uniform, vec2, vec3, vec4, velocity } from 'three/tsl';
 import { bakeTraceScene } from './trace-radiance.js';
 import { makeSoftwareTrace } from './software-trace.js';
@@ -94,17 +95,35 @@ export function makeTraceLighting(renderer, scene, camera, landscape, requestFra
   const sunSpecular = vec3(0).toVar('traceDirectSpecular');
   const lamps = vec3(0).toVar('tracePriorLights');
   const coat = vec3(0).toVar('traceCoatDirect'), priorCoat = vec3(0).toVar('tracePriorCoat');
+  const specularSky = vec3(0).toVar('traceSpecularSky'), coatSky = vec3(0).toVar('traceCoatSky');
+  const physical = material => material.isMeshStandardMaterial || material.isMeshStandardNodeMaterial;
+  const transparent = material => material.transparent && !material.depthWrite && material.isMeshStandardMaterial;
+  const coatTransmission = () => {
+    const dotVH = clearcoatNormalView.dot(positionViewDirection).clamp(0, 1);
+    return F_Schlick({ f0: vec3(0.04), f90: float(1), dotVH }).mul(clearcoat).oneMinus();
+  };
+  const glossWeight = r => smoothstep(0.55, 0.82, r).oneMinus();
+  // Remove only the actual environment reflection, leaving analytic lights
+  // and emission intact. The ray integral supplies both hits and misses.
+  const withoutProbe = Fn((_, { material }) => {
+    if (!physical(material)) return output;
+    let probe = specularSky.mul(glossWeight(roughness));
+    if (material.clearcoat > 0) probe = probe.mul(coatTransmission()).add(coatSky.mul(clearcoat));
+    const p = positionWorld.sub(center).abs();
+    const edge = smoothstep(44, 62, p.x.max(p.y, p.z)).oneMinus().mul(landscape.traceEnabled);
+    return vec4(output.rgb.sub(probe.mul(fog, edge)).max(0), output.a);
+  }, 'vec4')();
   const materialResponse = Fn((_, { material }) => {
-    if (material.isMeshStandardMaterial || material.isMeshStandardNodeMaterial) {
+    if (physical(material)) {
       let sunlight = sunDiffuse.add(sunSpecular).sub(lamps).max(0);
+      let code = float(0);
       if (material.clearcoat > 0) {
-        // The physical model layers a second specular response over the paint.
-        const dotVH = clearcoatNormalView.dot(positionViewDirection).clamp(0, 1);
-        const fresnel = F_Schlick({ f0: vec3(0.04), f90: float(1), dotVH });
-        sunlight = sunlight.mul(fresnel.mul(clearcoat).oneMinus()).add(coat.sub(priorCoat).mul(clearcoat));
+        sunlight = sunlight.mul(coatTransmission()).add(coat.sub(priorCoat).mul(clearcoat));
+        code = coatCode(clearcoat, clearcoatRoughness);
       }
-      const share = sunlight.mul(fog, diffuseColor.a).div(output.rgb.max(0.00001));
-      return packResponse(roughness, metalness, share, material.leafCoverage?.greaterThan(0.5));
+      if (transparent(material)) code = diffuseColor.a.clamp(0, 1).mul(127).round();
+      const share = sunlight.mul(fog, diffuseColor.a).div(withoutProbe.rgb.max(0.00001));
+      return packResponse(roughness, metalness, share, material.leafCoverage?.greaterThan(0.5), code);
     }
     // Unlit layers such as puddles and the contact decal have already been composited.
     return vec3(1, -1, 0);
@@ -113,7 +132,7 @@ export function makeTraceLighting(renderer, scene, camera, landscape, requestFra
   // glass fragment's own negative view Z in the same lane as positive rain coverage.
   const layer = Fn((_, { material }) => {
     if (material.userData.rainStreak) return diffuseColor.a.mul(2).min(1);
-    if (material.transparent && !material.depthWrite && material.isMeshStandardMaterial) return positionView.z;
+    if (transparent(material)) return positionView.z;
     return float(0);
   }, 'float');
   const temporal = renderer.backend.isWebGPUBackend;
@@ -122,7 +141,7 @@ export function makeTraceLighting(renderer, scene, camera, landscape, requestFra
   const diffuseSky = vec3(0).toVar('traceDiffuseSky');
   const materialLight = Fn(() => packDiffuse(diffuseColor.rgb, diffuseSky), 'vec3');
   const targets = {
-    output, surface: vec4(encodeNormal(traceNormal()), materialResponse.xy),
+    output: withoutProbe, surface: vec4(encodeNormal(traceNormal()), materialResponse.xy),
     pigment: vec4(materialLight(), materialResponse.z),
   };
   targets[temporal ? 'velocity' : 'weather'] = vec4(temporal ? velocity : vec2(0), fog, layer());
@@ -190,6 +209,7 @@ export function makeTraceLighting(renderer, scene, camera, landscape, requestFra
       // Share its diffuse accumulator with the final material attachment.
       const reflected = builder.context.reflectedLight;
       reflected.indirectDiffuse = diffuseSky;
+      reflected.indirectSpecular = specularSky;
       if (light.light === landscape.sun || light.light === landscape.lowSun) {
         // Weather creates both headlights before the sun. Three processes
         // lights by creation ID, so the directional light is the last one.
@@ -213,6 +233,7 @@ export function makeTraceLighting(renderer, scene, camera, landscape, requestFra
           priorCoat.assign(physical.clearcoatSpecularDirect);
           coat.assign(priorCoat);
           physical.clearcoatSpecularDirect = coat;
+          physical.clearcoatSpecularIndirect = coatSky;
         }
       }
       return light.shadowColorNode;
@@ -231,6 +252,7 @@ export function makeTraceLighting(renderer, scene, camera, landscape, requestFra
       return reflection;
     })(),
   });
+  const integrateGloss = glossyLobe(query, landscape.skyProbe, method, glossCount, radial);
   const compute = fullResolution => Fn(() => {
     const delta = vec3(0).toVar();
     const pos = viewToWorld.mul(vec4(view, 1)).xyz.sub(center).toVar();
@@ -312,39 +334,26 @@ export function makeTraceLighting(renderer, scene, camera, landscape, requestFra
         // Direct already includes the path's fog attenuation.
         shadowed.assign(direct.mul(blocked).div(float(diskCount)));
       });
-      If(response.roughness.lessThan(0.82), () => {
-        const v = eye.negate(), nv = facing.dot(v).clamp(0.0001, 1).toVar();
-        const alpha = response.roughness.pow2().max(0.001).toVar();
-        const f0 = mix(vec3(0.04), paint, response.metalness);
-        // Dupuy & Benyoub, Sampling Visible GGX Normals with Spherical Caps (HPG 2023).
-        // Stretch the view into the unit-roughness frame, then unstretch each halfway vector.
-        const stretched = v.mul(alpha).add(facing.mul(nv, alpha.oneMinus())).normalize().toVar();
-        const height = stretched.dot(facing).add(1).toVar();
-        const masking = cosine => alpha.pow2().mul(cosine.pow2().oneMinus()).add(cosine.pow2()).sqrt();
-        const gloss = vec3(0).toVar();
-        Loop({ start: int(0), end: glossCount, type: 'int' }, ({ i }) => {
-          const z = float(i).add(radial).div(float(glossCount)).mul(height).oneMinus().toVar();
-          const angle = float(i).mul(2.39996323).add(phase, 1.618034);
-          const cap = tangent.mul(angle.cos()).add(bitangent.mul(angle.sin()))
-            .mul(z.pow2().oneMinus().max(0).sqrt()).add(facing.mul(z));
-          const h = stretched.add(cap).toVar();
-          const micro = h.mul(alpha).add(facing.mul(h.dot(facing), alpha.oneMinus())).normalize().toVar();
-          const dir = reflect(eye, micro).toVar();
-          const nl = facing.dot(dir).toVar();
-          If(nl.greaterThan(0.0001), () => {
-            // Correlated Smith visibility divided by the visible-normal sampling density.
-            const weight = nl.mul(nv.add(masking(nv))).div(nl.mul(masking(nv)).add(nv.mul(masking(nl))));
-            const fresnel = mix(f0, vec3(1), v.dot(micro).clamp(0, 1).oneMinus().pow(5));
-            const hit = query(pos, facing, dir, alpha.mul(0.25).add(0.009), 80, method.equal(1)).toVar();
-            const sky = landscape.skyProbe.sample(dir);
-            gloss.addAssign(hit.rgb.sub(sky.mul(hit.a, 0.48)).mul(fresnel, weight));
-          });
-        });
-        delta.addAssign(gloss.div(float(glossCount)).mul(smoothstep(0.55, 0.82, response.roughness).oneMinus()));
-      });
       const fresnel = mix(vec3(0.04), paint, response.metalness);
+      const glass = motion.w.lessThan(0);
+      const visibility = glass.select(response.opacity, 1);
+      const coating = glass.select(0, response.coat).toVar();
+      const v = eye.negate();
+      const top = vec3(0).toVar();
+      const transmission = float(1).toVar();
+      If(coating.greaterThan(0), () => {
+        const dotVH = facing.dot(v).clamp(0, 1);
+        const f = F_Schlick({ f0: vec3(0.04), f90: float(1), dotVH });
+        transmission.assign(f.x.mul(coating).oneMinus());
+        const glossy = integrateGloss(pos, facing, v, tangent, bitangent, response.coatRoughness, vec3(0.04), phase);
+        top.assign(glossy.mul(coating));
+      });
+      If(response.roughness.lessThan(0.82), () => {
+        const glossy = integrateGloss(pos, facing, v, tangent, bitangent, response.roughness, fresnel, phase.add(1.618034));
+        delta.addAssign(glossy.mul(glossWeight(response.roughness)));
+      });
       delta.addAssign(rear.shade(pos, facing, eye.negate(), albedo, fresnel, response.roughness));
-      delta.assign(delta.mul(motion.z).sub(shadowed).mul(edge));
+      delta.assign(delta.mul(transmission).add(top).mul(motion.z, visibility).sub(shadowed).mul(edge));
     });
     if (fullResolution) {
       const air = traceAir(landscape, view, viewToWorld, sunRGB, sunOcclusion, phase);
