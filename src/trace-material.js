@@ -27,16 +27,20 @@ export function unpackDiffuse(data) {
 
 // Each channel stores the fraction of HDR output contributed by the sun,
 // including specular highlights. Ratios stay bounded even on a mirror.
-export function packResponse(roughness, metalness, share) {
+export function packResponse(roughness, metalness, share, leaf) {
   const response = vec2(roughness, metalness).clamp(0, 1).mul(127).round().toVar();
   const sun = share.clamp(0, 1).toVar();
-  return vec3(pair(response.x, sun.r.mul(127).round()), pair(response.y, sun.g.mul(127).round()), sun.b);
+  // Packed values are always positive, nonzero and finite. The sign bit
+  // distinguishes thin foliage without giving up a roughness level.
+  const red = pair(response.x, sun.r.mul(127).round());
+  return vec3(leaf ? leaf.select(red.negate(), red) : red, pair(response.y, sun.g.mul(127).round()), sun.b);
 }
 
 export function unpackResponse(data) {
-  const bits = vec2(channel(data.x), channel(data.y)).toVar();
+  const bits = vec2(channel(data.x.abs()), channel(data.y)).toVar();
   const response = bits.div(128).floor().div(127);
   return {
+    leaf: data.x.lessThan(0),
     roughness: response.x,
     metalness: response.y,
     sun: vec3(bits.mod(128).div(127), data.z),

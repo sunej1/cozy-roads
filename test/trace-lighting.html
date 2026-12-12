@@ -7,6 +7,7 @@
 import { Matrix4, Scene, HalfFloatType, NearestFilter, NodeMaterial, QuadMesh, RenderTarget, WebGPURenderer } from 'three/webgpu';
 import { Fn, screenUV, texture, uniform, vec3, vec4 } from 'three/tsl';
 import { packDiffuse, unpackDiffuse, packResponse, unpackResponse } from '../src/trace-material.js';
+import { makeTracePass } from '../src/trace-pass.js';
 import { connectSun, waveNormal } from '../src/trace-water.js';
 import { makeExposure } from '../src/exposure.js';
 import { makeSoftwareTrace } from '../src/software-trace.js';
@@ -20,6 +21,42 @@ import { makeVoxelTrace } from '../src/voxel-trace.js';
 // Run with the Vite dev server. Testing the compiled fragment shader catches
 // unexpected returns inside a march that a CPU-only volume test cannot see.
 const log = message => document.querySelector('pre').textContent += message + '\n';
+async function checkBands(renderer) {
+  const width = 633, height = 351;
+  renderer.setSize(width, height, false);
+  const pass = makeTracePass(vec4(screenUV, 1, 1));
+  const material = new NodeMaterial();
+  material.fragmentNode = pass.output;
+  const target = new RenderTarget(width, height, { depthBuffer: false });
+  try {
+    if (renderer.backend.isWebGPUBackend && await pass.render(renderer, () => true)) {
+      throw new Error('Presented an interrupted lighting pass');
+    }
+    if (!await pass.render(renderer, () => false)) throw new Error('Dropped complete pass');
+    renderer.setRenderTarget(target);
+    new QuadMesh(material).render(renderer);
+    const pixels = await renderer.readRenderTargetPixelsAsync(target, 0, 0, width, height);
+    // Different backends expose different row origins. Both must produce
+    // a continuous ramp with exactly one copy of every row, including the tail.
+    const reverse = pixels[1] > 128;
+    for (let y = 0; y < height; y++) {
+      const row = (reverse ? height - y - 0.5 : y + 0.5) / height;
+      for (let x = 0; x < width; x++) {
+        const i = 4 * (x + y * width);
+        if (Math.abs(pixels[i] - 255*(x+0.5)/width) > 1 || Math.abs(pixels[i+1] - 255*row) > 1 || pixels[i+2] !== 255) {
+          throw new Error('Broken trace band at ' + [x,y]);
+        }
+      }
+    }
+    log('Continuous lighting across ' + width + ' x ' + height);
+  } finally {
+    renderer.setRenderTarget(null);
+    target.dispose();
+    material.dispose();
+    pass.dispose();
+  }
+}
+
 async function checkWater(renderer) {
   const strength = uniform(0);
   const material = new NodeMaterial();
@@ -191,10 +228,11 @@ async function checkDiffuse(renderer) {
     if (error.some(e => e > 1)) throw new Error('Diffuse attachment lost data');
     log('All 16384 paint and indirect light pairs passed');
     const v = input.sqrt();
-    pack.fragmentNode = Fn(() => vec4(packResponse(v.x, v.y, vec3(v.y, v.x, 1)), 1))();
+    pack.fragmentNode = Fn(() => vec4(packResponse(v.x, v.y, vec3(v.y, v.x, 1), v.x.greaterThan(0.5)), 1))();
     unpack.fragmentNode = Fn(() => {
-      const { roughness, metalness, sun } = unpackResponse(texture(field.texture, screenUV).rgb);
-      return vec4(roughness.sub(v.x), metalness.sub(v.y), sun.x.sub(v.y), sun.y.sub(v.x)).abs().mul(100);
+      const { roughness, metalness, sun, leaf } = unpackResponse(texture(field.texture, screenUV).rgb);
+      const error = leaf.equal(v.x.greaterThan(0.5)).select(0, 1);
+      return vec4(roughness.sub(v.x), metalness.sub(v.y), sun.x.sub(v.y), sun.y.sub(v.x)).abs().mul(100).add(error);
     })();
     pack.needsUpdate = unpack.needsUpdate = true;
     renderer.setRenderTarget(field);
@@ -259,6 +297,7 @@ try {
         continue;
       }
       log(forceWebGL ? 'WebGL 2' : 'WebGPU');
+      await checkBands(renderer);
       await checkWater(renderer);
       await checkSun(renderer);
       await checkClosest(renderer);

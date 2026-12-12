@@ -91,6 +91,7 @@ export function makeTreeImpostor(species, source, atlas, meshMaterial, autumn, w
     rgb = mix(rgb, color('#d6e1e8'), frost);
   } else {
     const leaf = foliage.div(divisor).saturate();
+    material.leafCoverage = leaf;
     const woodsTint = instanceColor.r.greaterThanEqual(1.65).select(
       mix(instanceColor.max(0.01).reciprocal(), vec3(1), leaf.mul(autumn)), vec3(1));
     rgb = rgb.mul(mix(vec3(1), uniform(meshMaterial.color), leaf), woodsTint);

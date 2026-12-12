@@ -1,4 +1,4 @@
-import { Fn, attribute, bumpMap, cameraPosition, color, diffuseColor, dot, instanceColor, luminance, materialColor, normalMap, normalWorldGeometry, mix as mixColor, normalViewGeometry, positionWorld, shadow, smoothstep, texture, uniform, uv, varying, vec2, vec3, vec4 } from 'three/tsl';
+import { Fn, attribute, bumpMap, cameraPosition, color, diffuseColor, dot, float, instanceColor, luminance, materialColor, normalMap, normalWorldGeometry, mix as mixColor, normalViewGeometry, positionWorld, shadow, smoothstep, texture, uniform, uv, varying, vec2, vec3, vec4 } from 'three/tsl';
 import { mountainLight } from './mountain-light.js';
 import { canopyShade } from './canopy-shade.js';
 import { plantAspenWoods, WOODS_TREES, WOODS_CORE, WOODS_EDGE, WOODS_INNER_WIDTH, WOODS_OUTER_WIDTH, woodsFloor } from './aspen-woods.js';
@@ -612,9 +612,14 @@ export class WorldView {
       return builder.context.traceBeam && builder.material === this.terrainMaterial ? varying(sky) : sky;
     }, 'vec3');
     this.far = atmosphere(scene, this.mountainLight.visibilityAt, aerialSky, this.haze);
+    aspenMaterial.leafCoverage = bark.select(0, 1);
     const backlight = dot(positionWorld.sub(cameraPosition).normalize(), this.sunDirection).max(0).pow(3);
     for (const material of [grassMaterial, grassImpostor.material, bladeMaterial, flowerMaterial, aspenMaterial, ...broadleafSpecies.map(species => this.treeImpostors[species].material)]) {
-      material.emissiveNode = diffuseColor.rgb.mul(backlight.mul(sunlight, 0.53).add(0.19).mul(this.airTint));
+      material.leafCoverage ??= float(1);
+      const glow = diffuseColor.rgb.mul(backlight.mul(sunlight, 0.53).add(0.19).mul(this.airTint));
+      // Traced views transmit the light arriving on the other side of the
+      // leaf instead. Preserve the original approximation on the base pass.
+      material.emissiveNode = Fn((_, { context }) => context.traceReflection ? vec3(0) : glow, 'vec3')();
     }
     this.traceCenter = uniform(new THREE.Vector3());
     this.traceEnabled = uniform(0);

@@ -1,3 +1,4 @@
+import { makeTracePass } from './trace-pass.js';
 import { waterLighting } from './trace-water.js';
 import { makeRearLighting } from './trace-rear.js';
 import { headlightBounce } from './trace-lamps.js';
@@ -7,9 +8,9 @@ import { cameraResponse, makeExposure } from './exposure.js';
 import { daylight } from './climate.js';
 import { traceFunction } from './trace-function.js';
 import { fxaa } from 'three/addons/tsl/display/FXAANode.js';
-import { AdditiveBlending, AgXToneMapping, Color, Matrix4, NearestFilter, RenderPipeline, Vector3 } from 'three/webgpu';
+import { AdditiveBlending, AgXToneMapping, Color, Matrix4, NearestFilter, NodeUpdateType, RenderPipeline, Vector3 } from 'three/webgpu';
 import { F_Schlick, Fn, If, Loop, clearcoat, clearcoatNormalView, context, diffuseColor, float, getViewPosition, int, metalness, mix, mrt, normalWorld, output, pass, positionView, positionViewDirection,
-  reflect, roughness, rtt, screenUV, smoothstep, uniform, vec2, vec3, vec4, velocity } from 'three/tsl';
+  reflect, roughness, screenUV, smoothstep, uniform, vec2, vec3, vec4, velocity } from 'three/tsl';
 import { bakeTraceScene } from './trace-radiance.js';
 import { makeSoftwareTrace } from './software-trace.js';
 import { makeVoxelTrace } from './voxel-trace.js';
@@ -72,7 +73,7 @@ export function sceneQuery(worldTrace, vehicle, toCar, boundsMin, boundsMax, wor
   }, { surface: 'vec3', normal: 'vec3', dir: 'vec3', spread: 'float', reach: 'float', skipTrees: 'bool', return: 'vec4' });
 }
 
-export function makeTraceLighting(renderer, scene, camera, landscape, requestFrame) {
+export function makeTraceLighting(renderer, scene, camera, landscape, requestFrame, invalidated = () => false) {
   const mesh = makeSoftwareTrace(), voxels = makeVoxelTrace(true);
   const carMesh = makeSoftwareTrace(), carVoxels = makeVoxelTrace();
   const toCar = uniform(new Matrix4());
@@ -82,9 +83,11 @@ export function makeTraceLighting(renderer, scene, camera, landscape, requestFra
   const meshShadow = sceneQuery(mesh.trace, carMesh, toCar, min, max, 0.025, 0.025);
   const coneQuery = sceneQuery(voxels.trace, carVoxels, toCar, min, max, 1.25, 0.07);
   const coneSun = sceneQuery(voxels.sunTrace, carVoxels, toCar, min, max, 1.25, 0.07);
-  const projection = uniform(camera.projectionMatrixInverse), viewToWorld = uniform(camera.matrixWorld);
+  const projection = uniform(camera.projectionMatrixInverse.clone()), viewToWorld = uniform(camera.matrixWorld);
   const center = landscape.traceCenter;
   const beauty = pass(scene, camera, { samples: 0 });
+  // Freeze one G-buffer across all command submissions for a frame.
+  beauty.updateBeforeType = NodeUpdateType.NONE;
   const traceNormal = Fn((_, builder) => builder.material.traceNormal ?? normalWorld, 'vec3');
   const fog = landscape.weather.transmission;
   const sunDiffuse = vec3(0).toVar('traceDirectDiffuse');
@@ -101,7 +104,7 @@ export function makeTraceLighting(renderer, scene, camera, landscape, requestFra
         sunlight = sunlight.mul(fresnel.mul(clearcoat).oneMinus()).add(coat.sub(priorCoat).mul(clearcoat));
       }
       const share = sunlight.mul(fog, diffuseColor.a).div(output.rgb.max(0.00001));
-      return packResponse(roughness, metalness, share);
+      return packResponse(roughness, metalness, share, material.leafCoverage?.greaterThan(0.5));
     }
     // Unlit layers such as puddles and the contact decal have already been composited.
     return vec3(1, -1, 0);
@@ -131,6 +134,7 @@ export function makeTraceLighting(renderer, scene, camera, landscape, requestFra
   for (const attachment of [surface, pigment, motion]) {
     attachment.value.minFilter = attachment.value.magFilter = NearestFilter;
   }
+  beauty.setup({ renderer });
   const opaque = getViewPosition(screenUV, depth.r, projection);
   const view = opaque.mul(motion.w.lessThan(0).select(motion.w.div(opaque.z), float(1)));
   const sun = landscape.sunDirection;
@@ -192,6 +196,16 @@ export function makeTraceLighting(renderer, scene, camera, landscape, requestFra
         sunDiffuse.assign(reflected.directDiffuse);
         sunSpecular.assign(reflected.directSpecular);
         lamps.assign(sunDiffuse.add(sunSpecular));
+        const leaf = builder.material.leafCoverage;
+        if (leaf) {
+          // Add transmission after recording the lamps so the same solar
+          // visibility and contact-shadow resolve apply to both leaf faces.
+          const opposite = normalWorld.dot(sun).negate().max(0);
+          const forward = viewToWorld.mul(vec4(positionViewDirection, 0)).xyz.dot(sun).negate().max(0);
+          const scatter = forward.pow(5).mul(0.67).add(0.48);
+          const filter = diffuseColor.rgb.clamp(0, 1).pow(1.16);
+          sunDiffuse.addAssign(light.shadowColorNode.mul(filter, leaf, opposite, scatter, 1/Math.PI));
+        }
         reflected.directDiffuse = sunDiffuse;
         reflected.directSpecular = sunSpecular;
         const physical = builder.context.lightingModel;
@@ -261,6 +275,23 @@ export function makeTraceLighting(renderer, scene, camera, landscape, requestFra
       // environment term can be removed, even on glowing or directly lit paint.
       const lost = indirect.mul(occluded.div(open.max(0.00001))).toVar();
       delta.addAssign(bounce.mul(albedo, 0.96).div(float(rayCount)).sub(lost));
+      If(response.leaf, () => {
+        // Integrate the reverse hemisphere separately. An occluding twig can
+        // block the skylight behind a leaf while its camera side stays open.
+        const through = vec3(0).toVar();
+        const reverse = facing.negate().toVar();
+        Loop({ start: int(0), end: rayCount, type: 'int' }, ({ i }) => {
+          const r2 = float(i).add(radial).div(float(rayCount)).toVar();
+          const angle = float(i).mul(2.39996323).add(phase, Math.PI).toVar();
+          const dir = reverse.mul(r2.oneMinus().sqrt()).add(
+            tangent.mul(angle.cos()).add(bitangent.mul(angle.sin())).mul(r2.sqrt())).normalize().toVar();
+          const hit = query(pos, reverse, dir, 0.6, 48, method.equal(1)).toVar();
+          const hemi = mix(groundRGB, skyRGB, smoothstep(-0.25, 0.25, dir.y));
+          const ambient = hemi.add(landscape.skyProbe.sample(dir).mul(0.48));
+          through.addAssign(hit.rgb.add(ambient.mul(hit.a.oneMinus())));
+        });
+        delta.addAssign(through.mul(albedo.pow(1.16), 0.42).div(float(rayCount)));
+      });
       const direct = base.rgb.mul(response.sun).toVar();
       const shadowed = vec3(0).toVar();
       If(direct.dot(vec3(1)).greaterThan(0.00001), () => {
@@ -322,7 +353,8 @@ export function makeTraceLighting(renderer, scene, camera, landscape, requestFra
     // Upsample the relative change in lighting. A bright leaf must not dye an adjacent dark pixel.
     return vec4(delta.div(base.rgb.add(0.035)).clamp(-1, 3), view.z);
   })();
-  const light = rtt(compute(false), null, null, { depthBuffer: false, resolutionScale: 0.5 });
+  const half = makeTracePass(compute(false), 0.5);
+  const light = half.output;
   // Reject half-resolution samples on the opposite side of a depth edge.
   const correction = Fn(() => {
     const sum = vec3(0).toVar(), weight = float(0).toVar();
@@ -340,9 +372,9 @@ export function makeTraceLighting(renderer, scene, camera, landscape, requestFra
   const exposure = makeExposure(renderer, base);
   const finalColor = fxaa(vec4(cameraResponse(shaded, exposure.gain, landscape.night), 1));
   const main = new RenderPipeline(renderer, finalColor);
-  let powder, cinematic;
+  let powder, cinematic, full;
   let sampleIndex = 0;
-  const draw = (useCinematic, reset) => {
+  const draw = async (useCinematic, reset) => {
     if (reset) sampleIndex = 0;
     rayCount.value = useCinematic ? 12 : 4;
     diskCount.value = useCinematic ? 5 : 1;
@@ -353,31 +385,45 @@ export function makeTraceLighting(renderer, scene, camera, landscape, requestFra
     phase.value = useCinematic ? (sampleIndex++ * 2.39996323) % (2 * Math.PI) : 0;
     if (useCinematic && temporal) {
       if (!cinematic) {
-        const full = rtt(compute(true), null, null, { depthBuffer: false });
-        cinematic = cinematicFinish(renderer, camera, landscape, beauty, full.rgb, motion, { source: full, exposure: exposure.gain });
+        full = makeTracePass(compute(true));
+        cinematic = cinematicFinish(renderer, camera, landscape, beauty, full.output.rgb, motion, { source: full.output, exposure: exposure.gain });
       }
       if (reset) cinematic.resetHistory();
-      cinematic.render();
-      return;
+      cinematic.jitter();
     }
+    try {
+      projection.value.copy(camera.projectionMatrixInverse);
+      beauty.updateBefore({ renderer });
+    } finally {
+      if (useCinematic && temporal) {
+        camera.clearViewOffset();
+        velocity.setProjectionMatrix(null);
+      }
+    }
+    if (useCinematic && temporal) {
+      if (!await full.render(renderer, invalidated)) return false;
+      cinematic.render();
+      return true;
+    }
+    if (!await half.render(renderer, invalidated)) return false;
     if (landscape.seasonalGround.puffs.count) {
       powder ??= powderPipeline(renderer, camera, beauty, finalColor, landscape, exposure.gain);
       powder.render();
     } else main.render();
+    return true;
   };
 
   const snapped = new Vector3(), inverse = new Matrix4(), translate = new Matrix4();
   let bakedClimate, key = '', pending = null, bakedCar, carLight, entries = [], version = -1;
-  let worker, vehicleState, buildSeconds = 0, lastTime, cloudTime = -Infinity;
+  let worker, completed, vehicleState, buildSeconds = 0, lastTime, cloudTime = -Infinity;
   const lastEye = new Vector3(), speed = new Vector3(), step = new Vector3();
   try {
     worker = new Worker(new URL('./trace-worker.js', import.meta.url), { type: 'module' });
     worker.onmessage = ({ data }) => {
-      mesh.upload(data.mesh, data.materials); voxels.upload(data.voxels, data.solids);
-      center.value.copy(pending.origin);
-      bakedClimate = pending.climate;
+      // A frame can span several submissions. Swap both light caches and
+      // the origin together at the start of the next frame.
+      completed = data;
       buildSeconds = Math.min(1.5, (performance.now() - pending.start) / 1000);
-      pending = null;
       requestFrame();
     };
     worker.onerror = () => {
@@ -387,6 +433,14 @@ export function makeTraceLighting(renderer, scene, camera, landscape, requestFra
   } catch { /* Workerless environments build the same cache synchronously. */ }
 
   function update(model) {
+    if (completed) {
+      const data = completed;
+      mesh.upload(data.mesh, data.materials);
+      voxels.upload(data.voxels, data.solids);
+      center.value.copy(pending.origin);
+      bakedClimate = pending.climate;
+      completed = pending = null;
+    }
     camera.updateMatrixWorld();
     // Centre the next field near the camera's expected location at upload time.
     // Keep an abrupt stop or reversal inside full coverage even after grid snapping.
@@ -455,7 +509,7 @@ export function makeTraceLighting(renderer, scene, camera, landscape, requestFra
   let previousMode;
   return {
     resetHistory() { previousMode = null; lastTime = undefined; },
-    render(mode, model, useCinematic = false) {
+    async render(mode, model, useCinematic = false) {
       method.value = mode === 'software' ? 0 : mode === 'voxel' ? 1 : 2;
       update(model);
       const next = [mode, useCinematic, carLight, model.root.id, landscape.traceEnabled.value,
@@ -469,7 +523,10 @@ export function makeTraceLighting(renderer, scene, camera, landscape, requestFra
       rain.blending = AdditiveBlending;
       exposure.prepare(daylight[landscape.timeOfDay].ambient, next !== previousMode);
       try {
-        draw(useCinematic, next !== previousMode);
+        if (!await draw(useCinematic, next !== previousMode)) {
+          previousMode = null;
+          return;
+        }
         exposure.remember();
       } finally {
         renderer.toneMapping = mapping;

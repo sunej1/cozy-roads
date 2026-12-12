@@ -595,7 +595,7 @@ function renderStandard() {
   } else renderer.render(scene, camera);
 }
 
-function frame(now) {
+async function frame(now) {
   const delta = previousTime === null ? 0 : now - previousTime;
   previousTime = now;
 
@@ -637,6 +637,7 @@ function frame(now) {
   }
 
   if (isMoving() || needsRender) {
+    needsRender = false;
     refinementFrames = 0;
     poseScene(1 - Math.exp(-11 * Math.min(delta / 1000, 0.13)));
     const groundEffects = landscape.seasonalGround;
@@ -663,16 +664,16 @@ function frame(now) {
       if (isMoving() && resolutionBudget.observe(delta)) applyRenderScale();
       cinematic.render();
     } else if (ui.lighting.value !== 'current') {
-      traceLighting ??= makeTraceLighting(renderer, scene, camera, landscape, () => { needsRender = true; });
+      traceLighting ??= makeTraceLighting(renderer, scene, camera, landscape,
+        () => { if (!isMoving()) needsRender = true; }, () => needsRender);
       const cinematicTrace = ui.quality.value === 'cinematic';
-      traceLighting.render(ui.lighting.value, model, cinematicTrace);
+      await traceLighting.render(ui.lighting.value, model, cinematicTrace);
       if (!isMoving() && cinematicTrace && landscape.traceEnabled.value) refinementFrames = 15;
     } else renderStandard();
-    needsRender = false;
   } else if (refinementFrames > 0 && !document.hidden) {
     // Finish one sequence on the start and pause screens. Keep the simulation,
     // wind, camera and weather fixed while the light paths and lens jitter vary.
-    traceLighting.render(ui.lighting.value, model, true);
+    await traceLighting.render(ui.lighting.value, model, true);
     refinementFrames--;
   }
 
