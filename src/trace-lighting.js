@@ -103,14 +103,14 @@ export function makeTraceLighting(renderer, scene, camera, landscape, requestFra
   const method = uniform(0, 'int'); // 0 software, 1 voxel, 2 combined
   const query = traceFunction(([p, normal, direction, aperture, distance, useCones]) => {
     const hit = vec4(0).toVar();
-    If(useCones, () => hit.assign(coneQuery(p, normal, direction, aperture, distance, false)))
-      .Else(() => hit.assign(meshQuery(p, normal, direction, aperture, distance, false)));
+    If(useCones, () => { hit.assign(coneQuery(p, normal, direction, aperture, distance, false)); })
+      .Else(() => { hit.assign(meshQuery(p, normal, direction, aperture, distance, false)); });
     return hit;
   }, { p: 'vec3', normal: 'vec3', direction: 'vec3', aperture: 'float', distance: 'float', useCones: 'bool', return: 'vec4' });
   const sunOcclusion = traceFunction(([p, n, direction, skipTrees]) => {
     const blocked = float(0).toVar();
-    If(method.equal(1), () => blocked.assign(coneSun(p, n, direction, 0.0093, 84, skipTrees).a))
-      .Else(() => blocked.assign(meshQuery(p, n, direction, 0.0093, 84, skipTrees).a));
+    If(method.equal(1), () => { blocked.assign(coneSun(p, n, direction, 0.0093, 84, skipTrees).a); })
+      .Else(() => { blocked.assign(meshQuery(p, n, direction, 0.0093, 84, skipTrees).a); });
     return blocked;
   }, { p: 'vec3', n: 'vec3', direction: 'vec3', skipTrees: 'bool', return: 'float' });
   // Cast toward the receiving surface, omitting the chassis that houses each lamp.

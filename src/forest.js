@@ -49,7 +49,7 @@ for (const material of [coniferMaterial, aspenMaterial]) {
         const clearance = relative.sub(sight.mul(t)).length();
         visible.mulAssign(smoothstep(radius, radius.add(0.75), clearance));
       });
-      If(visible.lessThanEqual(interleavedGradientNoise(screenCoordinate.xy)), () => threshold.assign(1));
+      If(visible.lessThanEqual(interleavedGradientNoise(screenCoordinate.xy)), () => { threshold.assign(1); });
     });
     return threshold;
   })();

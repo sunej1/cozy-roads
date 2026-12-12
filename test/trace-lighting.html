@@ -1,0 +1,67 @@
+<!doctype html>
+<meta charset="utf-8">
+<link rel="icon" href="data:,">
+<title>Cozy Roads lighting checks</title>
+<pre></pre>
+<script type="module">
+import { NodeMaterial, QuadMesh, RenderTarget, WebGPURenderer } from 'three/webgpu';
+import { vec3, vec4 } from 'three/tsl';
+import { makeVoxelTrace } from '../src/voxel-trace.js';
+
+// Run with the Vite dev server. Testing the compiled fragment shader catches
+// unexpected returns inside a march that a CPU-only volume test cannot see.
+const log = message => document.querySelector('pre').textContent += message + '\n';
+async function checkSun(renderer) {
+  const volume = makeVoxelTrace(true);
+  const slab = y => [-10, y, -10, 0, y, 20, 10, y, -10, 1, 1, 1];
+  const trace = skipTrees => volume.sunTrace(vec3(0), vec3(0,1,0), 0.0093, 48, skipTrees).a;
+  const material = new NodeMaterial();
+  material.fragmentNode = vec4(trace(false), trace(true), 0, 1);
+  const quad = new QuadMesh(material);
+  const target = new RenderTarget(4, 4, { depthBuffer: false });
+  renderer.setRenderTarget(target);
+  try {
+    for (const [name, triangles, treeStart, all, solid] of [
+      ['Clear sky', [], 0, false, false],
+      ['Rock at 20 m', slab(20), 1, true, true],
+      ['Canopy at 24 m', slab(24), 0, true, false],
+      ['Canopy in front of rock', [...slab(28), ...slab(14)], 1, true, true],
+      ['Beyond reach', slab(58), 1, false, false],
+    ]) {
+      volume.update(new Float32Array(triangles), treeStart);
+      quad.render(renderer);
+      const [r, g] = await renderer.readRenderTargetPixelsAsync(target, 0, 0, 4, 4);
+      if ((all ? r < 128 : r !== 0) || (solid ? g < 128 : g !== 0)) {
+        throw new Error(name + ' returned unexpected opacity ' + [r, g]);
+      }
+      log(name + ' passed with opacity ' + [r, g]);
+    }
+  } finally {
+    renderer.setRenderTarget(null);
+    material.dispose();
+    target.dispose();
+    volume.dispose();
+  }
+}
+
+try {
+  for (const forceWebGL of [false, true]) {
+    const renderer = new WebGPURenderer({ forceWebGL });
+    try {
+      await renderer.init();
+      if (!forceWebGL && !renderer.backend.isWebGPUBackend) {
+        log('WebGPU unavailable, skipping');
+        continue;
+      }
+      log(forceWebGL ? 'WebGL 2' : 'WebGPU');
+      await checkSun(renderer);
+    } finally {
+      renderer.dispose();
+    }
+  }
+  log('Finished');
+} catch (error) {
+  log('FAILED ' + error.message);
+  throw error;
+}
+</script>

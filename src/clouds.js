@@ -65,7 +65,7 @@ export function cloudLayer(sky, sun, field, rain) {
         const source = mix(litCloud, rainCloud, rain);
         light.addAssign(source.mul(opacity).mul(transmission));
         transmission.mulAssign(opacity.oneMinus());
-        If(transmission.lessThan(0.009), () => Break());
+        If(transmission.lessThan(0.009), () => { Break(); });
         p.addAssign(direction.mul(step));
       });
       result.assign(mix(base, base.mul(transmission).add(light), smoothstep(0.022, 0.13, direction.y).mul(0.9)));

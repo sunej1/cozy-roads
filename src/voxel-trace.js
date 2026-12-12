@@ -108,7 +108,13 @@ export function makeVoxelTrace(splitTreeShadows = false) {
     const all = texture3D(volume, coord).level(0);
     if (!skipTrees) return all;
     const value = vec4(0).toVar();
-    If(skipTrees, () => value.a.assign(texture3D(solids, coord).level(0).r)).Else(() => value.assign(all));
+    // An expression-bodied assignment becomes a return from the enclosing TSL
+    // function, ending the entire march at the first texel.
+    If(skipTrees, () => {
+      value.a.assign(texture3D(solids, coord).level(0).r);
+    }).Else(() => {
+      value.assign(all);
+    });
     return value;
   };
   const makeQuery = forSun => traceFunction(([origin, direction, aperture, maxDistance, skipTrees]) => {
@@ -120,7 +126,7 @@ export function makeVoxelTrace(splitTreeShadows = false) {
     const t = entry.x.max(entry.y).max(entry.z).max(CELL * 1.25).toVar();
     const result = vec4(0).toVar();
     Loop(150, () => {
-      If(t.greaterThanEqual(end).or(result.a.greaterThan(0.985)), () => Break());
+      If(t.greaterThanEqual(end).or(result.a.greaterThan(0.985)), () => { Break(); });
       const width = aperture.mul(t).max(CELL).toVar();
       const lod = width.div(CELL).log2().clamp(0, LEVELS - 1);
       const uv = origin.add(direction.mul(t)).add(EXTENT).div(2 * EXTENT);
