@@ -21,6 +21,8 @@ export function fogTransmission(start, offset, densityAt, steps = int(8)) {
   return total.mul(offset.length()).div(float(steps)).negate().exp();
 }
 
+export const SCATTER_RANGE = 88;
+
 // A point on the 88 m camera march has at least 360 m left in the
 // snapped fog field. Follow the slope of the actual bank toward the sun.
 // Midpoints of quadratic intervals resolve the layer closest to the eye.
@@ -279,10 +281,15 @@ export function traceAir(landscape, view, viewToWorld, sunRGB, sunOcclusion, rot
     const scatter = float(0).toVar(), passed = float(1).toVar();
     const origin = viewToWorld.mul(vec4(0, 0, 0, 1)).xyz.toVar();
     const ray = viewToWorld.mul(vec4(view, 0)).xyz.normalize().toVar();
-    const reach = view.length().min(88).toVar();
+    const reach = view.length().min(SCATTER_RANGE).toVar();
     const cos = ray.dot(sun).clamp(-1, 1).toVar();
     const response = phase(cos, 0.73).mul(0.76).add(phase(cos, -0.18).mul(0.24)).toVar();
-    const jitter = interleavedGradientNoise(screenCoordinate.xy).add(rotation.div(2*Math.PI)).fract().toVar();
+    // A fixed sampling phase on the coarse driving grid projects the noise
+    // pattern onto the fog. Use segment midpoints for that grid. Stationary
+    // refinement still rotates the strata and integrates over the sequence.
+    const moving = steps.lessThan(32);
+    const noise = interleavedGradientNoise(screenCoordinate.xy).add(rotation.div(2*Math.PI)).fract();
+    const jitter = moving.select(float(0.5), noise).toVar();
     const extra = vec3(0).toVar(), rainThrough = float(1).toVar();
     // ITU-R P.1817-1 strong rain (25 mm/h), 6.9 dB/km in natural units.
     const extinction = weather.rain.mul(6.9 * Math.LN10 / 10000);
@@ -296,11 +303,9 @@ export function traceAir(landscape, view, viewToWorld, sunRGB, sunOcclusion, rot
       extra.assign(ambient.mul(rainThrough.oneMinus()));
     });
     If(landscape.traceEnabled.greaterThan(0).and(weather.rain.lessThan(1).or(weather.fog.greaterThan(0))), () => {
-      // Interleaved gradient noise moves the sample within each segment.
-      // TAA combines neighbouring visibility estimates as the sequence rotates.
       const near = float(0).toVar();
       Loop({ start: int(0), end: steps, type: 'int' }, ({ i }) => {
-        const far = float(i).add(1).div(float(steps)).pow2().mul(88).min(reach).toVar();
+        const far = float(i).add(1).div(float(steps)).pow2().mul(SCATTER_RANGE).min(reach).toVar();
         const ds = far.sub(near).toVar();
         const point = origin.add(ray.mul(near.add(ds.mul(jitter)))).toVar();
         const local = point.sub(traceCenter).toVar();
@@ -349,7 +354,6 @@ export function traceAir(landscape, view, viewToWorld, sunRGB, sunOcclusion, rot
     });
     // Preserve the endpoints and mirrored strata of the lens integrals.
     // Motion history supplies the remaining equiangular samples.
-    const moving = steps.lessThan(32);
     const litFog = weather.fog.mul(landscape.traceEnabled);
     If(weather.beam.greaterThan(0).and(weather.rain.add(litFog).greaterThan(0)), () => {
       const densityAt = point => weather.mistAt(point, clouds.volume).density;

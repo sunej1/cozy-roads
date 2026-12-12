@@ -5,7 +5,7 @@
 <pre></pre>
 <script type="module">
 import { Color, Vector4, Data3DTexture, RGFormat, RepeatWrapping, PlaneGeometry, DataUtils, LinearFilter, DataTexture, RedFormat, FloatType, Vector2, PerspectiveCamera, Vector3, WebGLCoordinateSystem, Matrix4, Scene, HalfFloatType, NearestFilter, NodeMaterial, QuadMesh, RenderTarget, WebGPURenderer } from 'three/webgpu';
-import { cameraPosition, positionWorld, bool, float, Fn, ivec2, Loop, screenUV, texture, uniform, vec2, vec3, vec4 } from 'three/tsl';
+import { cameraPosition, positionWorld, bool, float, Fn, int, ivec2, Loop, screenUV, texture, uniform, vec2, vec3, vec4 } from 'three/tsl';
 import { accumulateSky } from '../src/sky-radiance.js';
 import { plateLight, addPlateLight } from '../src/plate-light.js';
 import { clampFrameLoads } from '../src/cinematic.js';
@@ -905,6 +905,20 @@ async function checkFogBounce(renderer) {
       }
     }
     log('Open, partially covered and enclosed fog banks passed');
+    // Every pixel sees the same 25 m ray. A linear fog ramp integrates
+    // exactly at segment midpoints. Screen-space noise must not appear
+    // as a fixed pattern when there is no temporal rotation.
+    weather.mistAt = p => ({ density: float(0.01).sub(p.z.mul(0.0008)) });
+    material.fragmentNode = traceAir(landscape, vec3(0,0,-25), uniform(new Matrix4()), vec3(0),
+      () => float(0), float(0), v => v, vec3(0), probe, () => float(0), null, null, int(6));
+    material.needsUpdate = true;
+    quad.render(renderer);
+    const ramp = await renderer.readRenderTargetPixelsAsync(target, 0, 0, 4, 4);
+    const expectedRed = 255 * 0.73 * (1 - Math.exp(-0.5));
+    for (let i = 0; i < ramp.length; i += 4) {
+      if (Math.abs(ramp[i] - expectedRed) > 1) throw new Error('Driving fog ramp ' + [i, ramp[i]]);
+    }
+    log('Driving fog integrated the same linear ramp across all pixels');
     // A sloping density field has an exact midpoint integral. Looking
     // up through a thinning bank must transmit more than a level ray.
     material.fragmentNode = Fn(() => {

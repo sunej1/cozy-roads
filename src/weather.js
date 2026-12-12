@@ -40,7 +40,13 @@ export class Weather {
         const { vehicle, pavement } = builder.material.userData;
         if (builder.context.traceBeam && (vehicle || pavement)) return float(0);
         const offset = positionWorld.sub(origin).toVar();
-        return visibleBeam(this.lowBeam(offset), origin, offset);
+        // SpotLight attenuation is exactly zero outside its range.
+        // Skip both the projected beam and the fog integral there.
+        const projected = float(0).toVar();
+        If(offset.dot(offset).lessThan(light.distance * light.distance), () => {
+          projected.assign(visibleBeam(this.lowBeam(offset), origin, offset));
+        });
+        return projected;
       });
       return { light, origin, side };
     });

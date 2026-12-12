@@ -718,8 +718,14 @@ export class WorldView {
       If(this.weather.rain.lessThan(1), () => {
         // Both atlases end at the same orthographic boundary. Fade both
         // caster groups there, even when moving rays rely on the maps.
-        const mapped = mixColor(vec3(1), solidVisibility.min(treeVisibility), cover);
-        visibility.assign(mixColor(mapped, detailed, traceRegion.mul(this.traceMotion.oneMinus())).mul(sky));
+        // Outside the shared footprint both maps have zero weight.
+        // Avoid all blocker-distance taps there and in full terrain shade.
+        const sunlightAtSurface = sky.toVar();
+        visibility.assign(vec3(sunlightAtSurface));
+        If(cover.greaterThan(0).and(sunlightAtSurface.greaterThan(0)), () => {
+          const mapped = mixColor(vec3(1), solidVisibility.min(treeVisibility), cover);
+          visibility.assign(mixColor(mapped, detailed, traceRegion.mul(this.traceMotion.oneMinus())).mul(sunlightAtSurface));
+        });
       });
       return visibility;
     })();

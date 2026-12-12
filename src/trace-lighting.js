@@ -14,7 +14,7 @@ import { makeTracePass } from './trace-pass.js';
 import { waterLighting } from './trace-water.js';
 import { makeRearLighting } from './trace-rear.js';
 import { frontEmission, headlightBounce } from './trace-lamps.js';
-import { fogTransmission, reflectionAir, solarDepth, traceAir } from './trace-air.js';
+import { SCATTER_RANGE, fogTransmission, reflectionAir, solarDepth, traceAir } from './trace-air.js';
 import { coatCode, packDiffuse, unpackDiffuse, packResponse, unpackResponse } from './trace-material.js';
 import { cameraResponse, makeExposure } from './exposure.js';
 import { smooth } from './route.js';
@@ -427,9 +427,12 @@ export function makeTraceLighting(renderer, scene, camera, landscape, requestFra
         sunDiffuse.assign(reflected.directDiffuse);
         sunSpecular.assign(reflected.directSpecular);
         lamps.assign(sunDiffuse.add(sunSpecular));
-        // Weather.mist covers only the path from the surface to the eye.
+        // A fully shadowed fragment receives no sun through the fog.
+        // Test the actual incident light before the 24-step light path.
+        // The camera path and the headlamps remain independent.
+        incident = incident.toVar();
         const direct = float(1).toVar();
-        If(landscape.weather.fog.greaterThan(0).and(sunRGB.r.greaterThan(0)), () => {
+        If(landscape.weather.fog.greaterThan(0).and(incident.rgb.greaterThan(vec3(0)).any()), () => {
           direct.assign(sunDepth(positionWorld).negate().exp());
         });
         incident = incident.mul(direct);
@@ -689,7 +692,11 @@ export function makeTraceLighting(renderer, scene, camera, landscape, requestFra
       const p = screenUV.mul(size).sub(0.5, shift).toVar();
       const sum = vec3(0).toVar(), weight = float(0).toVar();
       const n = decodeNormal(surface.xy).toVar();
-      const z = view.z.toVar();
+      // Beyond the fog march the correction describes the same column
+      // of air, even if the next pixel hits a much farther mountain.
+      // Bound the filter distance only. Keep the real depth for TAA.
+      const limit = landscape.weather.fog.greaterThan(0).select(float(-SCATTER_RANGE), float(-65504));
+      const z = view.z.max(limit).toVar();
       const f = p.fract();
       for (const [x,y] of [[0,0],[0,1],[1,0],[1,1]]) {
         const at = p.floor().add(vec2(x,y)).clamp(0, size.sub(1));
@@ -699,7 +706,7 @@ export function makeTraceLighting(renderer, scene, camera, landscape, requestFra
           .and(tap.rgb.abs().lessThanEqual(vec3(65504)).all());
         const uv = at.add(0.5, shift).div(size);
         const peer = decodeNormal(surface.sample(uv).xy);
-        const slope = tap.w.sub(z).abs().div(z.abs().mul(0.025).add(0.035));
+        const slope = tap.w.max(limit).sub(z).abs().div(z.abs().mul(0.025).add(0.035));
         const normalWeight = n.dot(peer).max(0).pow4().mul(0.96).add(0.04);
         const sameLayer = motion.z.mul(motion.sample(uv).z).greaterThanEqual(0);
         const w = (x ? f.x : f.x.oneMinus()).mul(y ? f.y : f.y.oneMinus(), normalWeight, sameLayer.select(1, 0))
