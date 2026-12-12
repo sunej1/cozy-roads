@@ -6,6 +6,7 @@ import { clamp, mix, noise, ROAD_EDGE, smooth } from './route.js';
 const STEP = 0.2,
   CELLS = 40,
   TILE = STEP * CELLS;
+const RADIUS = 2, SPAN = 2 * RADIUS + 1;
 const TREAD_SIZE = 256, TEXEL = TILE / TREAD_SIZE;
 const key = (x, z) => x + ',' + z;
 
@@ -121,6 +122,10 @@ export class SnowSurface {
     this.blank = new THREE.DataTexture(new Uint8Array([255]), 1, 1, THREE.RedFormat);
     this.blank.needsUpdate = true;
     this.center = uniform(new THREE.Vector2());
+    this.shadowOrigin = uniform(new THREE.Vector2());
+    const width = CELLS * SPAN + 1;
+    this.shadowHeights = new THREE.DataTexture(new Float32Array(width*width), width, width, THREE.RedFormat, THREE.FloatType);
+    this.shadowStep = STEP;
     this.material = new THREE.MeshStandardNodeMaterial({ roughness: 0.87, map: this.blank, transparent: true });
     const cover = attribute('snowCover', 'vec3');
     const distance = positionGeometry.xz.sub(this.center).length();
@@ -286,12 +291,12 @@ export class SnowSurface {
     const cx = Math.floor(x / TILE),
       cz = Math.floor(z / TILE);
     for (const [id, t] of this.meshes)
-      if (Math.max(Math.abs(t.cx - cx), Math.abs(t.cz - cz)) > (this.pack.tiles.has(id) ? 8 : 2)) {
+      if (Math.max(Math.abs(t.cx - cx), Math.abs(t.cz - cz)) > (this.pack.tiles.has(id) ? 8 : RADIUS)) {
         this.release(t.mesh);
         this.meshes.delete(id);
       }
-    for (let j = cz - 2; j <= cz + 2; j++)
-      for (let i = cx - 2; i <= cx + 2; i++) {
+    for (let j = cz - RADIUS; j <= cz + RADIUS; j++)
+      for (let i = cx - RADIUS; i <= cx + RADIUS; i++) {
         const id = key(i, j);
         let t = this.meshes.get(id);
         if (!t) {
@@ -301,6 +306,31 @@ export class SnowSurface {
         } else if (this.pack.dirty.has(id)) this.refresh(t);
       }
     this.pack.dirty.clear();
+    this.shadowDirty = true;
+  }
+
+  // Assemble the same five-by-five neighbourhood rendered by update().
+  // Outside this window old tread marks still render, but cast no local
+  // shadows. The vertex shader lowers the skirt as the car moves away.
+  updateShadowHeights() {
+    if (!this.shadowDirty) return;
+    const { x, y: z } = this.center.value;
+    const x0 = Math.floor(x / TILE) - RADIUS, z0 = Math.floor(z / TILE) - RADIUS;
+    this.shadowOrigin.value.set(x0*TILE, z0*TILE);
+    const { data, width } = this.shadowHeights.image;
+    for (let j = 0; j < SPAN; j++) for (let i = 0; i < SPAN; i++) {
+      const tile = this.meshes.get(key(x0+i, z0+j));
+      const { position, snowCover } = tile.mesh.geometry.attributes;
+      for (let v = 0; v <= CELLS; v++) for (let u = 0; u <= CELLS; u++) {
+        const k = v*(CELLS+1)+u;
+        const distance = Math.hypot(position.getX(k)-x, position.getZ(k)-z);
+        const thickness = snowCover.getX(k) * (1 - snowCover.getZ(k));
+        const skirt = smooth(8, 15.6, distance) * Math.max(0, thickness - 0.012);
+        data[(j*CELLS+v)*width + i*CELLS+u] = position.getY(k) - skirt;
+      }
+    }
+    this.shadowHeights.needsUpdate = true;
+    this.shadowDirty = false;
   }
 
   clear() {

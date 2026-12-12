@@ -1,4 +1,4 @@
-import { iceGlints } from './snow-optics.js';
+import { iceGlints, snowVisibility } from './snow-optics.js';
 import { detailQuery } from './trace-detail.js';
 import { glossyLobe } from './trace-gloss.js';
 import { makeTracePass } from './trace-pass.js';
@@ -231,6 +231,7 @@ export function makeTraceLighting(renderer, scene, camera, landscape, requestFra
     getShadow(light, builder) {
       // Three sets up direct lights before evaluating indirect lighting.
       // Share its diffuse accumulator with the final material attachment.
+      let incident = light.shadowColorNode;
       const reflected = builder.context.reflectedLight;
       reflected.indirectDiffuse = diffuseSky;
       reflected.indirectSpecular = specularSky;
@@ -244,7 +245,8 @@ export function makeTraceLighting(renderer, scene, camera, landscape, requestFra
           const eye = viewToWorld.mul(vec4(positionViewDirection, 0)).xyz;
           const loose = attribute('snowCover', 'vec3').z.max(0).oneMinus();
           const glints = iceGlints(positionWorld.xz, normalWorld, sun, eye);
-          sunSpecular.addAssign(light.shadowColorNode.mul(glints, loose));
+          incident = incident.mul(snowVisibility(landscape.snow, positionWorld, sun));
+          sunSpecular.addAssign(incident.mul(glints, loose));
         }
         const leaf = builder.material.leafCoverage;
         if (leaf) {
@@ -266,7 +268,7 @@ export function makeTraceLighting(renderer, scene, camera, landscape, requestFra
           physical.clearcoatSpecularIndirect = coatSky;
         }
       }
-      return light.shadowColorNode;
+      return incident;
     },
     traceReflection: (fallback, position, normal, direction) => Fn(() => {
       const local = position.sub(center).toVar();
@@ -486,6 +488,7 @@ export function makeTraceLighting(renderer, scene, camera, landscape, requestFra
   } catch { /* Workerless environments build the same cache synchronously. */ }
 
   function update(model) {
+    if (landscape.winter.value) landscape.snow.updateShadowHeights();
     if (completed) {
       const data = completed;
       mesh.upload(data.mesh, data.materials);

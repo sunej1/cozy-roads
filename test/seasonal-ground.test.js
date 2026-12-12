@@ -290,3 +290,29 @@ test('the body wake lifts centerline leaves behind the bumper in either directio
     assert.ok(cell.leaves.every(leaf => !leaf.airborne));
   }
 });
+
+test('sun occlusion follows pressed snow across tile seams and a moving height field', () => {
+  const snow = new SnowSurface(new THREE.Scene(), world, () => 1);
+  const sample = (x, z) => {
+    const { width, data } = snow.shadowHeights.image;
+    const origin = snow.shadowOrigin.value;
+    const u = Math.round((x-origin.x)/snow.shadowStep);
+    const v = Math.round((z-origin.y)/snow.shadowStep);
+    return data[v*width+u];
+  };
+  snow.update(7.99, -0.01);
+  snow.updateShadowHeights();
+  const unmarked = sample(8, 0);
+  assert.ok(unmarked > 1.32);
+  snow.pack.stamp(8, 0, 0, 1, 0.4);
+  snow.update(8.01, 0.01);
+  snow.updateShadowHeights();
+  const groove = sample(8, 0);
+  assert.ok(groove < unmarked - 0.15);
+  assert.ok(sample(8.4, 0) > unmarked);
+  assert.equal(groove, snow.meshes.get('1,0').mesh.geometry.attributes.position.getY(0));
+  snow.update(19, 0);
+  snow.updateShadowHeights();
+  assert.ok(sample(8, 0) < groove, 'the shader lowers snow in the transition to terrain');
+  snow.clear();
+});

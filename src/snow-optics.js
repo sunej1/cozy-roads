@@ -1,4 +1,4 @@
-import { Fn, If, Loop, cameraViewMatrix, float, hash, int, mix, smoothstep, vec2, vec3, vec4 } from 'three/tsl';
+import { Break, Fn, If, Loop, cameraViewMatrix, float, hash, int, mix, smoothstep, texture, vec2, vec3, vec4 } from 'three/tsl';
 
 function seed(cell) {
   const grid = cell.toIVec2();
@@ -59,3 +59,30 @@ export const iceGlints = Fn(([point, normal, sun, eye]) => {
   });
   return gain.mul(3.8, lit, resolved, radius2).div(det.sqrt());
 }, 'float');
+
+// Trace the displaced surface through the same two triangles used in
+// SnowSurface.tile. Bilinear filtering would fill in the narrowest ruts.
+export function snowVisibility(snow, point, sun) {
+  const map = texture(snow.shadowHeights);
+  const grid = point.xz.sub(snow.shadowOrigin).div(snow.shadowStep).toVar();
+  const visibility = float(1).toVar();
+  const limit = snow.shadowHeights.image.width - 1;
+  Loop(40, ({ i }) => {
+    const distance = float(i).add(1).mul(0.05);
+    const q = grid.add(sun.xz.mul(distance.div(snow.shadowStep))).toVar();
+    If(q.x.min(q.y).lessThan(0).or(q.x.max(q.y).greaterThanEqual(limit)), () => { Break(); });
+    const cell = q.floor().toIVec2();
+    const t = q.fract();
+    const right = map.load(cell.add(vec2(1,0).toIVec2())).r;
+    const top = map.load(cell.add(vec2(0,1).toIVec2())).r;
+    const upper = t.x.add(t.y).greaterThan(1);
+    const corner = map.load(cell.add(upper.select(1,0).toInt())).r;
+    const weight = upper.select(t.yx.oneMinus(), t);
+    const height = corner.add(right.sub(corner).mul(weight.x), top.sub(corner).mul(weight.y));
+    const clearance = point.y.add(distance.mul(sun.y), 0.003).sub(height);
+    const penumbra = distance.mul(0.00465).add(0.002);
+    visibility.assign(visibility.min(smoothstep(penumbra.negate(), penumbra, clearance)));
+    If(visibility.lessThanEqual(0), () => { Break(); });
+  });
+  return visibility;
+}
