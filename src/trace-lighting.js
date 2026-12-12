@@ -87,7 +87,7 @@ export function makeTraceLighting(renderer, scene, camera, landscape, requestFra
   const view = getViewPosition(screenUV, depth.r, projection);
   const sun = landscape.sunDirection;
   const sunRGB = uniform(new Color()), skyRGB = uniform(new Color()), groundRGB = uniform(new Color());
-  const rayCount = uniform(4, 'int'), diskCount = uniform(1, 'int'), phase = uniform(0);
+  const rayCount = uniform(4, 'int'), diskCount = uniform(1, 'int'), glossCount = uniform(2, 'int'), phase = uniform(0);
   const method = uniform(0, 'int'); // 0 software, 1 voxel, 2 combined
   const query = traceFunction(([p, normal, direction, aperture, distance, useCones]) => {
     const hit = vec4(0).toVar();
@@ -174,14 +174,35 @@ export function makeTraceLighting(renderer, scene, camera, landscape, requestFra
         const direct = albedo.mul(sunRGB, ndl, pigment.a, 0.96);
         delta.subAssign(direct.min(base.rgb.mul(0.92)).mul(blocked).div(float(diskCount)));
       });
-      If(surface.z.lessThan(0.74), () => {
-        const dir = reflect(eye, facing);
-        const hit = query(pos, facing, dir, surface.z.pow2().mul(0.65).add(0.009), 80, method.equal(1)).toVar();
-        const sky = landscape.skyProbe.sample(dir);
+      If(surface.z.lessThan(0.82), () => {
+        const v = eye.negate(), nv = facing.dot(v).clamp(0.0001, 1).toVar();
+        const alpha = surface.z.pow2().max(0.001).toVar();
         const f0 = mix(vec3(0.04), pigment.rgb.clamp(0, 1), surface.w);
-        const fresnel = mix(f0, vec3(1), facing.dot(eye).abs().clamp(0, 1).oneMinus().pow(5));
-        const response = fresnel.mul(smoothstep(0.14, 0.74, surface.z).oneMinus());
-        delta.addAssign(hit.rgb.sub(sky.mul(hit.a, 0.48)).mul(response));
+        // Dupuy & Benyoub, Sampling Visible GGX Normals with Spherical Caps (HPG 2023).
+        // Stretch the view into the unit-roughness frame, then unstretch each halfway vector.
+        const stretched = v.mul(alpha).add(facing.mul(nv, alpha.oneMinus())).normalize().toVar();
+        const height = stretched.dot(facing).add(1).toVar();
+        const masking = cosine => alpha.pow2().mul(cosine.pow2().oneMinus()).add(cosine.pow2()).sqrt();
+        const gloss = vec3(0).toVar();
+        Loop({ start: int(0), end: glossCount, type: 'int' }, ({ i }) => {
+          const z = float(i).add(0.5).div(float(glossCount)).mul(height).oneMinus().toVar();
+          const angle = float(i).mul(2.39996323).add(phase, 1.618034);
+          const cap = tangent.mul(angle.cos()).add(bitangent.mul(angle.sin()))
+            .mul(z.pow2().oneMinus().max(0).sqrt()).add(facing.mul(z));
+          const h = stretched.add(cap).toVar();
+          const micro = h.mul(alpha).add(facing.mul(h.dot(facing), alpha.oneMinus())).normalize().toVar();
+          const dir = reflect(eye, micro).toVar();
+          const nl = facing.dot(dir).toVar();
+          If(nl.greaterThan(0.0001), () => {
+            // Correlated Smith visibility divided by the visible-normal sampling density.
+            const weight = nl.mul(nv.add(masking(nv))).div(nl.mul(masking(nv)).add(nv.mul(masking(nl))));
+            const fresnel = mix(f0, vec3(1), v.dot(micro).clamp(0, 1).oneMinus().pow(5));
+            const hit = query(pos, facing, dir, alpha.mul(0.25).add(0.009), 80, method.equal(1)).toVar();
+            const sky = landscape.skyProbe.sample(dir);
+            gloss.addAssign(hit.rgb.sub(sky.mul(hit.a, 0.48)).mul(fresnel, weight));
+          });
+        });
+        delta.addAssign(gloss.div(float(glossCount)).mul(smoothstep(0.55, 0.82, surface.z).oneMinus()));
       });
       delta.mulAssign(edge, motion.z);
     });
@@ -212,6 +233,7 @@ export function makeTraceLighting(renderer, scene, camera, landscape, requestFra
     if (reset) sampleIndex = 0;
     rayCount.value = useCinematic ? 12 : 4;
     diskCount.value = useCinematic ? 5 : 1;
+    glossCount.value = useCinematic ? 6 : 2;
     phase.value = useCinematic ? (sampleIndex++ * 2.39996323) % (2 * Math.PI) : 0;
     if (useCinematic && temporal) {
       if (!cinematic) {
