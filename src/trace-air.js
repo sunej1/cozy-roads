@@ -1,6 +1,6 @@
 import { rainPhase } from './rain-phase.js';
 import { traceFunction } from './trace-function.js';
-import { Break, Fn, If, Loop, color, float, getDistanceAttenuation, interleavedGradientNoise, mix, screenCoordinate, smoothstep, uniform, vec3, vec4 } from 'three/tsl';
+import { Break, Fn, If, Loop, color, float, int, getDistanceAttenuation, interleavedGradientNoise, mix, screenCoordinate, smoothstep, uniform, vec3, vec4 } from 'three/tsl';
 
 // The directional light is already divided by pi. This is 4pi times
 // Henyey-Greenstein so a unit sphere has mean response one.
@@ -94,6 +94,31 @@ function beamInterval(weather, delta, ray, reach) {
   return { near: near.mul(reach), far: far.mul(reach) };
 }
 
+function dropletScatter(eye, ray, delta, t, r, cosine, sourceDensity, extinction, densityAt, fog) {
+  const scatter = rainPhase(cosine);
+  // Both legs travel through the same local shower. The view
+  // leg integrates exactly. Simpson's rule follows the density
+  // along the oblique segment from the finite lamp to the drop.
+  const density = t.mul(-1/86).exp().toVar();
+  const midpoint = delta.add(ray.mul(t)).length().mul(-0.5/86).exp();
+  const opticalPath = density.oneMinus().mul(86)
+    .add(sourceDensity.add(midpoint.mul(4), density).mul(r, 1/6));
+  const transmission = opticalPath.mul(extinction).negate().exp().toVar();
+  const incident = scatter.mul(extinction, density, 0.91).toVar();
+  if (densityAt) {
+    If(fog.greaterThan(0), () => {
+      // Visibility includes fog between each lens and the
+      // parcel. Attenuate its return leg through the same field.
+      const segment = ray.mul(t).toVar();
+      transmission.mulAssign(fogTransmission(eye, segment, densityAt));
+      const mist = densityAt(eye.add(segment));
+      const response = phase(cosine, 0.77).mul(0.83).add(0.17);
+      incident.addAssign(vec3(mist.mul(response, 0.97)));
+    });
+  }
+  return incident.mul(transmission);
+}
+
 // Equiangular sampling, Kulla and Fajardo (2012). At the foot of the
 // perpendicular to the viewing ray the inverse-square source is brightest.
 // Integrating in angle cancels that singularity. A finite aperture makes
@@ -127,39 +152,66 @@ export function scatteredBeam(weather, eye, ray, reach, jitter, extinction, visi
         const beam = weather.lowBeam(offset).mul(smoothstep(cone, core, dir.dot(axis))).toVar();
         If(beam.greaterThan(0.0001).and(r.lessThan(light.distance)), () => {
           const cosine = dir.dot(ray).negate().clamp(-1, 1);
-          const scatter = rainPhase(cosine);
-          // Both legs travel through the same local shower. The view
-          // leg integrates exactly. Simpson's rule follows the density
-          // along the oblique segment from the finite lamp to the drop.
           const t = middle.add(along).max(0).toVar();
-          const density = t.mul(-1/86).exp().toVar();
-          const midpoint = delta.add(ray.mul(t)).length().mul(-0.5/86).exp();
-          const opticalPath = density.oneMinus().mul(86)
-            .add(sourceDensity.add(midpoint.mul(4), density).mul(r, 1/6));
-          const transmission = opticalPath.mul(extinction).negate().exp().toVar();
-          const incident = scatter.mul(extinction, density, 0.91).toVar();
-          if (densityAt) {
-            If(fog.greaterThan(0), () => {
-              // Visibility includes fog between each lens and the
-              // parcel. Attenuate its return leg through the same field.
-              const segment = ray.mul(t).toVar();
-              transmission.mulAssign(fogTransmission(eye, segment, densityAt));
-              const mist = densityAt(eye.add(segment));
-              const response = phase(cosine, 0.77).mul(0.83).add(0.17);
-              incident.addAssign(vec3(mist.mul(response, 0.97)));
-            });
-          }
+          const scatter = dropletScatter(eye, ray, delta, t, r, cosine, sourceDensity, extinction, densityAt, fog);
           const falloff = getDistanceAttenuation({
             lightDistance: r, cutoffDistance: float(light.distance), decayExponent: float(light.decay),
           });
           const jacobian = along.pow2().add(distance.pow2()).div(distance);
-          sum.addAssign(visibility(beam, origin, offset).mul(transmission, incident, falloff, jacobian));
+          sum.addAssign(visibility(beam, origin, offset).mul(scatter, falloff, jacobian));
         });
       });
     });
     glow.addAssign(source.mul(sum, step));
   }
   return glow;
+}
+
+// Stratify over the actual projected rear lenses. A continuous light
+// bar and two separated lamps cast different halos. In each group of
+// four adjacent area samples, choose one per frame and compensate for it.
+export function scatteredRear(eye, ray, reach, jitter, extinction, visibility, densityAt, fog, rear, axis) {
+  const sum = vec3(0).toVar();
+  const steps = 12;
+  Loop(4, ({ i }) => {
+    const shift = jitter.add(float(i).mul(0.618034)).fract();
+    const lens = rear(i.mul(4).add(int(shift.mul(4)))).toVar();
+    const delta = lens.xyz.sub(eye).toVar();
+    const middle = delta.dot(ray).toVar();
+    const perp = delta.sub(ray.mul(middle)).toVar();
+    const r2 = perp.dot(perp).toVar();
+    // Clip to the back half-space of the lens, the receiver and an
+    // 18 m light radius. The small source radius regularizes on-axis rays.
+    const half = float(18**2).sub(r2).max(0).sqrt();
+    const dz = ray.dot(axis).toVar();
+    const z = delta.dot(axis);
+    const cross = z.div(dz.lessThan(0).select(-1,1).mul(dz.abs().max(1e-7)));
+    const near = middle.sub(half).max(0,dz.greaterThanEqual(0).select(cross,0)).toVar();
+    const far = middle.add(half).min(reach,dz.lessThan(0).select(cross,reach)).toVar();
+    If(far.greaterThan(near).and(lens.w.greaterThan(0)), () => {
+      const radius = r2.add(0.045**2).sqrt().toVar();
+      const start = near.sub(middle).div(radius).atan().toVar();
+      const step = far.sub(middle).div(radius).atan().sub(start).div(steps).toVar();
+      const sourceDensity = delta.length().mul(-1/86).exp().toVar();
+      const energy = vec3(0).toVar();
+      Loop({name:'j', type:'int', start:int(0), end:int(steps)}, ({ j }) => {
+        const u = j.mod(2).equal(0).select(jitter,jitter.oneMinus());
+        const along = start.add(step.mul(float(j).add(u))).tan().mul(radius).toVar();
+        const offset = ray.mul(along).sub(perp).toVar();
+        const r = offset.length().max(0.001).toVar();
+        const projected = axis.dot(offset).div(r).clamp(0,1);
+        const cosine = along.negate().div(r).clamp(-1,1);
+        const t = middle.add(along).max(0).toVar();
+        const scatter = dropletScatter(eye,ray,delta,t,r,cosine,sourceDensity,extinction,densityAt,fog);
+        const visible = visibility(projected, lens.xyz, offset);
+        energy.addAssign(scatter.mul(visible, smoothstep(12,18,r).oneMinus()));
+      });
+      // The equiangular Jacobian cancels the softened inverse-square
+      // falloff. lens.w already includes the stratum's projected area.
+      sum.addAssign(energy.mul(lens.w,step).div(radius));
+    });
+  });
+  return sum.mul(vec3(1,0.012,0.004),4/(4*Math.PI));
 }
 
 // Transfer along one reflected segment. Use world-space positions here
@@ -223,7 +275,7 @@ export function reflectionAir(landscape, eye, skyRGB, sunRGB, sunDepth, sunOcclu
   }, { start: 'vec3', dir: 'vec3', distance: 'float', radiance: 'vec3', share: 'float', return: 'vec3' });
 }
 
-export function traceAir(landscape, view, viewToWorld, sunRGB, sunOcclusion, rotation, visibility, skyRGB, probe, sunDepth) {
+export function traceAir(landscape, view, viewToWorld, sunRGB, sunOcclusion, rotation, visibility, skyRGB, probe, sunDepth, rear, fromCar) {
   const { weather, mountainLight, clouds, sunDirection: sun, traceCenter } = landscape;
   return Fn(() => {
     const scatter = float(0).toVar(), passed = float(1).toVar();
@@ -303,6 +355,14 @@ export function traceAir(landscape, view, viewToWorld, sunRGB, sunOcclusion, rot
       const densityAt = point => weather.mistAt(point, clouds.volume).density;
       extra.addAssign(scatteredBeam(weather, origin, ray, reach, jitter, extinction, visibility, densityAt, litFog));
     });
+    if (rear) {
+      If(rear.power.greaterThan(0).and(weather.rain.add(litFog).greaterThan(0)), () => {
+        const densityAt = point => weather.mistAt(point, clouds.volume).density;
+        const lens = i => rear.lens(i, fromCar, traceCenter);
+        const axis = fromCar.mul(vec4(0,0,1,0)).xyz;
+        extra.addAssign(scatteredRear(origin,ray,reach,jitter,extinction,visibility,densityAt,litFog,lens,axis));
+      });
+    }
     return vec4(sunRGB.mul(scatter, 0.23).add(extra), rainThrough);
   })();
 }

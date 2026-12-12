@@ -76,6 +76,13 @@ export function makeRearLighting(toCar, mesh) {
   }, { pos: 'vec3', n: 'vec3', view: 'vec3', albedo: 'vec3', f0: 'vec3', rough: 'float', return: 'vec3' });
   return {
     shade,
+    power: lenses.element(0).w,
+    // Transform the same projected lens samples used on wet pavement
+    // to world coordinates for the camera's participating medium.
+    lens(index, fromCar, center) {
+      const point = lenses.element(index).toVar();
+      return vec4(fromCar.mul(vec4(point.xyz,1)).xyz.add(center),point.w);
+    },
     update(faces) {
       const values = sampleLenses(faces);
       for (let i = 0; i < COUNT; i++) samples[i].copy(values[i]);
