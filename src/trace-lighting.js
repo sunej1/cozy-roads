@@ -1,7 +1,7 @@
 import { iceGlints, snowVisibility } from './snow-optics.js';
 import { detailQuery } from './trace-detail.js';
 import { terrainReflections } from './trace-horizon.js';
-import { glossyLobe } from './trace-gloss.js';
+import { glossyLobe, paneGloss, paneOptics } from './trace-gloss.js';
 import { makeTracePass } from './trace-pass.js';
 import { waterLighting } from './trace-water.js';
 import { makeRearLighting } from './trace-rear.js';
@@ -108,6 +108,14 @@ export function makeTraceLighting(renderer, scene, camera, landscape, requestFra
     const dotVH = clearcoatNormalView.dot(positionViewDirection).clamp(0, 1);
     return F_Schlick({ f0: vec3(0.04), f90: float(1), dotVH }).mul(clearcoat).oneMinus();
   };
+  const paneWeights = Fn(() => {
+    const eye = viewToWorld.mul(vec4(positionViewDirection, 0)).xyz;
+    const cosine = normalWorld.dot(eye).toVar();
+    const pane = paneOptics(cosine, diffuseColor.a).toVar();
+    const p = positionWorld.sub(center).abs();
+    const edge = smoothstep(44, 62, p.x.max(p.y, p.z)).oneMinus().mul(landscape.traceEnabled);
+    return mix(vec3(diffuseColor.a), vec3(pane.z, paneGloss(cosine, pane.x), pane.y.oneMinus()), edge);
+  }, 'vec3')();
   const lensHeight = uniform(0);
   const glossWeight = r => smoothstep(0.55, 0.82, r).oneMinus();
   // Remove only the actual environment reflection, leaving analytic lights
@@ -134,6 +142,13 @@ export function makeTraceLighting(renderer, scene, camera, landscape, requestFra
       const returned = lampReturn(positionWorld.sub(center), normalWorld, pigment, eye.negate(), retro);
       radiance = radiance.add(returned.mul(fog));
     }
+    if (material.userData.cabinGlass) {
+      // Blend the background by transmission. Only absorbed light can
+      // pick up the tint. Keep the direct glint independent of opacity.
+      const weights = paneWeights.toVar();
+      const glint = sunSpecular.mul(fog, weights.y.sub(weights.x));
+      return vec4(radiance.mul(weights.x).add(glint).div(weights.z.max(1e-5)), weights.z);
+    }
     return vec4(radiance, output.a);
   }, 'vec4')();
   const materialResponse = Fn((_, { material }) => {
@@ -145,7 +160,11 @@ export function makeTraceLighting(renderer, scene, camera, landscape, requestFra
         code = coatCode(clearcoat, clearcoatRoughness);
       }
       if (transparent(material)) code = diffuseColor.a.clamp(0, 1).mul(127).round();
-      const share = sunlight.mul(fog, material.userData.snow ? 1 : diffuseColor.a).div(withoutProbe.rgb.max(0.00001));
+      if (material.userData.cabinGlass) {
+        // The car never receives its own spotlights in the traced pass.
+        sunlight = sunlight.mul(paneWeights.x).add(sunSpecular.mul(paneWeights.y.sub(paneWeights.x)));
+      } else if (!material.userData.snow) sunlight = sunlight.mul(diffuseColor.a);
+      const share = sunlight.mul(fog).div(withoutProbe.rgb.max(0.00001));
       const packed = packResponse(roughness, metalness, share, material.leafCoverage?.greaterThan(0.5), code);
       return material.userData.traceDetail ? vec3(packed.xy, packed.z.negate()) : packed;
     }
@@ -159,6 +178,9 @@ export function makeTraceLighting(renderer, scene, camera, landscape, requestFra
     if (transparent(material)) return positionView.z;
     return float(0);
   }, 'float');
+  // The sign of the fog transmission distinguishes cabin glazing from
+  // other transparent surfaces without reducing depth or tint precision.
+  const transmissionFlag = Fn((_, { material }) => material.userData.cabinGlass ? fog.negate() : fog, 'float');
   const temporal = renderer.backend.isWebGPUBackend;
   // Preserve the actual cloud, mountain and canopy attenuation seen by this fragment.
   // The fourth buffer also carries weather on WebGL, which has no motion history.
@@ -168,7 +190,7 @@ export function makeTraceLighting(renderer, scene, camera, landscape, requestFra
     output: withoutProbe, surface: vec4(encodeNormal(traceNormal()), materialResponse.xy),
     pigment: vec4(materialLight(), materialResponse.z),
   };
-  targets[temporal ? 'velocity' : 'weather'] = vec4(temporal ? velocity : vec2(0), fog, layer());
+  targets[temporal ? 'velocity' : 'weather'] = vec4(temporal ? velocity : vec2(0), transmissionFlag(), layer());
   beauty.setMRT(mrt(targets));
   const motion = beauty.getTextureNode(temporal ? 'velocity' : 'weather');
   const base = beauty.getTextureNode(), surface = beauty.getTextureNode('surface');
@@ -292,7 +314,7 @@ export function makeTraceLighting(renderer, scene, camera, landscape, requestFra
     const delta = vec3(0).toVar();
     const pos = viewToWorld.mul(vec4(view, 1)).xyz.sub(center).toVar();
     const edge = smoothstep(44, 62, pos.x.abs().max(pos.y.abs(), pos.z.abs())).oneMinus().mul(landscape.traceEnabled);
-    If(edge.greaterThan(0).and(motion.z.greaterThan(0.01)).and(motion.w.lessThan(0.5)).and(surface.w.greaterThanEqual(0)), () => {
+    If(edge.greaterThan(0).and(motion.z.abs().greaterThan(0.01)).and(motion.w.lessThan(0.5)).and(surface.w.greaterThanEqual(0)), () => {
       const n = decodeNormal(surface.xy).toVar();
       const eye = viewToWorld.mul(vec4(view, 0)).xyz.normalize().toVar();
       const facing = n.dot(eye).greaterThan(0).select(n.negate(), n).toVar();
@@ -383,9 +405,17 @@ export function makeTraceLighting(renderer, scene, camera, landscape, requestFra
       // Reuse the cosine integral for light redistributed between facets.
       // The hemisphere fill does not belong to the specular environment.
       const irradiance = bounce.add(reflectedSky).div(float(rayCount)).toVar();
-      const fresnel = mix(vec3(0.04), paint, response.metalness);
       const layered = motion.w.lessThan(0);
-      const visibility = layered.select(response.opacity, 1);
+      const glass = motion.z.lessThan(0).and(layered);
+      const fresnel = mix(vec3(0.04), paint, glass.select(0, response.metalness));
+      const visibility = layered.select(response.opacity, 1).toVar();
+      const glossLayer = visibility.toVar();
+      If(glass, () => {
+        const c = facing.dot(eye.negate()).clamp(0, 1);
+        const pane = paneOptics(c, response.opacity).toVar();
+        visibility.assign(pane.z);
+        glossLayer.assign(paneGloss(c, pane.x));
+      });
       const coating = layered.select(0, response.coat).toVar();
       const v = eye.negate();
       const top = vec3(0).toVar();
@@ -397,12 +427,13 @@ export function makeTraceLighting(renderer, scene, camera, landscape, requestFra
         const glossy = integrateGloss(pos, facing, v, tangent, bitangent, response.coatRoughness, vec3(0.04), phase, irradiance);
         top.assign(glossy.mul(coating));
       });
+      const specular = vec3(0).toVar();
       If(response.roughness.lessThan(0.82), () => {
         const glossy = integrateGloss(pos, facing, v, tangent, bitangent, response.roughness, fresnel, phase.add(1.618034), irradiance);
-        delta.addAssign(glossy.mul(glossWeight(response.roughness)));
+        specular.assign(glossy.mul(glossWeight(response.roughness), glossLayer));
       });
       delta.addAssign(rear.shade(pos, facing, eye.negate(), albedo, fresnel, response.roughness));
-      delta.assign(delta.mul(transmission).add(top).mul(motion.z, visibility).sub(shadowed).mul(edge));
+      delta.assign(delta.mul(visibility).add(specular).mul(transmission).add(top).mul(motion.z.abs()).sub(shadowed).mul(edge));
     });
     if (fullResolution) {
       const air = traceAir(landscape, view, viewToWorld, sunRGB, sunOcclusion, phase, beamQuery, skyRGB).toVar();

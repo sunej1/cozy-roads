@@ -47,3 +47,23 @@ export function glossyLobe(query, distant, method, count, radial) {
   }, { pos: 'vec3', n: 'vec3', v: 'vec3', tangent: 'vec3', bitangent: 'vec3',
     rough: 'float', f0: 'vec3', rotation: 'float', irradiance: 'vec3', return: 'vec3' });
 }
+
+// Air / tinted glass / air with locally parallel faces. Treat the asset opacity
+// as absorption on one normal crossing. Sum the internal paths as
+// a geometric series, with the longer refracted path at grazing angles.
+export const paneOptics = traceFunction(([cosine, opacity]) => {
+  const c = cosine.abs().clamp(0, 1).toVar();
+  const t = c.pow2().oneMinus().mul(4/9).oneMinus().sqrt().toVar();
+  const power = (a, b) => a.sub(b).div(a.add(b)).pow2();
+  const r = power(c, t.mul(1.5)).add(power(c.mul(1.5), t)).mul(0.5).toVar();
+  const through = opacity.clamp(0, 1).oneMinus().pow(t.reciprocal()).toVar();
+  const transmitted = r.oneMinus().pow2().mul(through).div(r.mul(through).pow2().oneMinus().max(1e-6)).toVar();
+  const reflected = r.mul(through.mul(transmitted).add(1)).toVar();
+  return vec3(reflected, transmitted, reflected.add(transmitted).oneMinus().max(0));
+}, { cosine: 'float', opacity: 'float', return: 'vec3' });
+
+// Both glossy integrals already include one Schlick reflection. Replace
+// its smooth-surface weight with the response of the two interfaces.
+export function paneGloss(cosine, reflection) {
+  return reflection.div(cosine.abs().clamp(0, 1).oneMinus().pow(5).mul(0.96).add(0.04));
+}

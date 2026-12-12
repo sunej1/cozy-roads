@@ -33,6 +33,13 @@ export async function loadVehicles() {
   return new Map(Object.keys(urls).map((id, i) => [id, makeVehicle(cars[i].scene, brakeReference[id], optics[id])]));
 }
 
+// Three excludes userData and material names from its program cache key.
+// These flags select distinct shader code, including the lens calibration.
+function vehicleProgramKey() {
+  const { cabinGlass, lensReference } = this.userData;
+  return [this.type, 'vehicle', cabinGlass ? 'window' : 'body', lensReference].join('/');
+}
+
 function makeVehicle(root, reference, [lensName, ...center]) {
   const lensCenter = new THREE.Vector3(...center);
   const tires = [];
@@ -54,6 +61,11 @@ function makeVehicle(root, reference, [lensName, ...center]) {
     if (!object.isMesh) return;
     object.castShadow = object.receiveShadow = true;
     object.material.userData.vehicle = true;
+    object.material.customProgramCacheKey = vehicleProgramKey;
+    // Exclude decals, headlight covers and opaque tinted body panels.
+    if (object.material.transparent && ['Glass', 'glass', 'Material_Glass_Cabin_Static'].includes(object.material.name)) {
+      object.material.userData.cabinGlass = true;
+    }
     if (object.material.name === lensName) {
       // The GT3 uses a uniform grey emitter. The 930 lens is tinted
       // glass. Normalize their neutral signal before applying the beam.

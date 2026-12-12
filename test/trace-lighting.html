@@ -12,7 +12,7 @@ import { rainSlope } from '../src/rain-surface.js';
 import { rainBeam } from '../src/trace-air.js';
 import { makeSky, skyEnvironment } from '../src/landscape.js';
 import { terrainReflections } from '../src/trace-horizon.js';
-import { glossyLobe } from '../src/trace-gloss.js';
+import { glossyLobe, paneOptics } from '../src/trace-gloss.js';
 import { coatCode, packDiffuse, unpackDiffuse, packResponse, unpackResponse } from '../src/trace-material.js';
 import { makeTracePass } from '../src/trace-pass.js';
 import { connectSun, filteredWave, mirrorProjection, waveNormal } from '../src/trace-water.js';
@@ -589,6 +589,36 @@ async function checkHeadlights(renderer) {
   }
 }
 
+async function checkGlass(renderer) {
+  const material = new NodeMaterial();
+  const angle = uniform(1), tint = uniform(0);
+  material.fragmentNode = Fn(() => vec4(paneOptics(angle, tint), 1))();
+  const quad = new QuadMesh(material);
+  const target = new RenderTarget(4, 4, { depthBuffer: false });
+  renderer.setRenderTarget(target);
+  try {
+    // Clear glass at normal incidence reflects 2 * .04 / 1.04.
+    // The tinted references sum the individual paths through both faces.
+    for (const [c, a, expected] of [
+      [1, 0, [20,235,0]], [1, 0.72, [11,66,178]], [0.5, 0.26, [32,147,76]],
+      [0.08, 0.29, [173,25,57]], [0, 0, [255,0,0]], [1, 1, [10,0,245]],
+    ]) {
+      angle.value = c;
+      tint.value = a;
+      quad.render(renderer);
+      const [r,g,b] = await renderer.readRenderTargetPixelsAsync(target, 0, 0, 4, 4);
+      if (Math.abs(r+g+b-255) > 1 || [r,g,b].some((v,i) => Math.abs(v-expected[i]) > 1)) {
+        throw new Error('Cabin glass failed ' + [c,a,r,g,b]);
+      }
+    }
+    log('Cabin glass reflection, transmission and absorption passed');
+  } finally {
+    renderer.setRenderTarget(null);
+    target.dispose();
+    material.dispose();
+  }
+}
+
 async function checkGloss(renderer) {
   const cover = uniform(0);
   const query = () => vec4(cover, 0, 0, cover);
@@ -770,6 +800,7 @@ try {
       await checkHeadlights(renderer);
       await checkExposure(renderer);
       await checkDiffuse(renderer);
+      await checkGlass(renderer);
       await checkGloss(renderer);
     } finally {
       renderer.dispose();
