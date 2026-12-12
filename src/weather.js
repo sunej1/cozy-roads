@@ -99,6 +99,16 @@ export class Weather {
       smoothstep(-0.38, -0.13, elevation), smoothstep(-0.038, 0.025, elevation).oneMinus());
   }
 
+  fogSnapshot(volume) {
+    if (!this.fog.value || !this.groundReady) return null;
+    const { data, width, height, depth } = volume.image;
+    return {
+      x: this.origin.value.x, z: this.origin.value.y, cell: CELL, size: SIZE,
+      ground: Float32Array.from(this.ground.image.data, THREE.DataUtils.fromHalfFloat),
+      volume: { data, width, height, depth }, time: this.clock.value,
+    };
+  }
+
   mistAt(p, volume) {
     const terrain = texture(this.ground, p.xz.sub(this.origin).div(SPAN)).level(0).rg.toVar();
     const ground = terrain.r;

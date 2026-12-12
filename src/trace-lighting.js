@@ -620,7 +620,7 @@ export function makeTraceLighting(renderer, scene, camera, landscape, requestFra
 
   function update(model) {
     if (landscape.winter.value) landscape.snow.updateShadowHeights();
-    const climate = [landscape.season, landscape.timeOfDay, landscape.cozy.value, landscape.weather.rain.value].join('/');
+    const climate = [landscape.season, landscape.timeOfDay, landscape.cozy.value, landscape.weather.rain.value, landscape.weather.fog.value].join('/');
     const now = performance.now(), dt = (now - lastTime) / 1000;
     if (completed) {
       const usable = bakedClimate !== climate || acceptTraceCenter(camera.position, center.value, pending.origin);

@@ -85,3 +85,25 @@ test('a leaf divides white sunlight between reflection and transmission in eithe
     assert.equal(pair[10]+pair[11], 0);
   }
 });
+
+test('bank extinction applies on the solar leg and separately to each diffuse link', () => {
+  const bank = {
+    x: -32, z: -32, time: 0, size: 2, cell: 32, ground: new Float32Array(8),
+    volume: { width: 1, height: 1, depth: 1, data: new Uint8Array([0,255]) },
+  };
+  // The two planes are inside uniform fog. The sun grazes the underside
+  // of the upper one. Every diffuse ray reaches the opposing plane.
+  const direction = new Vector3(1, 0.05, 0).normalize().toArray();
+  const upper = [-10, 1, -10, 10, 1, -10, 0, 1, 20, ...white];
+  const triangles = new Float32Array([...floor(0, [0.5,0,0]), ...upper]);
+  bakeTraceScene({ triangles, treeStart: 2, light: { ...light, bank, direction } });
+  const first = 0.5*direction[1]*Math.exp(-0.028*360);
+  let passed = 0;
+  for (let i = 0; i < 8; i++) {
+    const distance = (1-0.012) / Math.sqrt(1-(i+0.5)/8);
+    passed += Math.exp(-0.028*distance)/8;
+  }
+  assert.ok(Math.abs(triangles[21]/first - passed) < 1e-5);
+  assert.ok(Math.abs(triangles[9]/first - (1+0.5*passed**2)) < 1e-5);
+  assert.equal(triangles[22]+triangles[23], 0);
+});

@@ -4,7 +4,7 @@
 <title>Cozy Roads lighting checks</title>
 <pre></pre>
 <script type="module">
-import { PlaneGeometry, DataUtils, LinearFilter, DataTexture, RedFormat, FloatType, Vector2, PerspectiveCamera, Vector3, WebGLCoordinateSystem, Matrix4, Scene, HalfFloatType, NearestFilter, NodeMaterial, QuadMesh, RenderTarget, WebGPURenderer } from 'three/webgpu';
+import { Data3DTexture, RGFormat, RepeatWrapping, PlaneGeometry, DataUtils, LinearFilter, DataTexture, RedFormat, FloatType, Vector2, PerspectiveCamera, Vector3, WebGLCoordinateSystem, Matrix4, Scene, HalfFloatType, NearestFilter, NodeMaterial, QuadMesh, RenderTarget, WebGPURenderer } from 'three/webgpu';
 import { bool, float, Fn, ivec2, Loop, screenUV, texture, uniform, vec2, vec3, vec4 } from 'three/tsl';
 import { clampFrameLoads } from '../src/cinematic.js';
 import { diffraction } from '../src/aperture.js';
@@ -29,6 +29,7 @@ import { sceneQuery } from '../src/trace-lighting.js';
 import { CAR_TRACE_SCALE } from '../src/trace-scene.js';
 import { Weather } from '../src/weather.js';
 import { frontEmission, headlightBounce } from '../src/trace-lamps.js';
+import { bankDensity, bankSun } from '../src/trace-mist.js';
 import { bakeTraceScene } from '../src/trace-radiance.js';
 import { makeVoxelTrace } from '../src/voxel-trace.js';
 
@@ -582,6 +583,62 @@ async function checkClosest(renderer) {
     target.dispose();
     vehicle.dispose();
     scenery.dispose();
+  }
+}
+
+async function checkBank(renderer) {
+  // Compare the worker against the actual filtered 3D hardware lookup,
+  // including the repeated seam, the thinning layer and a sloping floor.
+  const weather = new Weather(new Scene());
+  weather.fog.value = 1;
+  weather.clock.value = 14.8;
+  weather.origin.value.set(-544, -896);
+  const ground = weather.ground.image.data;
+  for (let i = 0; i < ground.length/2; i++) {
+    ground[2*i] = DataUtils.toHalfFloat(31 + (i%32)*2 + 6*Math.sin(i>>5));
+    ground[2*i+1] = DataUtils.toHalfFloat(0.5);
+  }
+  weather.groundReady = true;
+  const data = Uint8Array.from({length: 2*32*16*32}, (_,i) => i*127 + (i>>3)*29);
+  const volume = new Data3DTexture(data,32,16,32);
+  volume.format = RGFormat;
+  volume.wrapS = volume.wrapR = RepeatWrapping;
+  volume.minFilter = volume.magFilter = LinearFilter;
+  volume.needsUpdate = true;
+  const bank = weather.fogSnapshot(volume);
+  const point = uniform(new Vector3());
+  const sun = new Vector3(-0.24,0.205,-0.95).normalize();
+  const material = new NodeMaterial();
+  material.fragmentNode = Fn(() => {
+    const field = p => weather.mistAt(p, volume).density;
+    const path = solarDepth(point, uniform(sun), field);
+    return vec4(field(point).mul(10), path.div(34), 0, 1);
+  })();
+  const quad = new QuadMesh(material), target = new RenderTarget(4,4,{ depthBuffer: false });
+  renderer.setRenderTarget(target);
+  try {
+    for (const x of [-80,0,50,89]) {
+      for (const y of [30,95,110,120,130,180]) {
+        const p = [x,y,-400+x];
+        point.value.fromArray(p);
+        quad.render(renderer);
+        const [density,path] = await renderer.readRenderTargetPixelsAsync(target,0,0,4,4);
+        const cpu = bankDensity(bank,...p);
+        const depth = -Math.log(bankSun(bank,...p,sun.toArray()));
+        if (Math.abs(cpu*2550-density) > 4 || Math.abs(depth*255/34-path) > 2) {
+          throw new Error('Worker fog mismatch ' + [p,density,cpu,path,depth]);
+        }
+      }
+    }
+    log('Worker and filtered fog volume agreed at 24 positions');
+  } finally {
+    renderer.setRenderTarget(null);
+    target.dispose();
+    material.dispose();
+    volume.dispose();
+    weather.ground.dispose();
+    weather.shower.material.dispose();
+    weather.shower.geometry.dispose();
   }
 }
 
@@ -1258,6 +1315,7 @@ try {
       await checkBranchShadow(renderer);
       await checkHorizon(renderer);
       await checkClosest(renderer);
+      await checkBank(renderer);
       await checkFogBounce(renderer);
       await checkHeadlights(renderer);
       await checkExposure(renderer);

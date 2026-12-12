@@ -224,6 +224,7 @@ export function buildTraceScene(landscape, origin, chunks) {
     sky: skyLight.color.clone().multiplyScalar(skyLight.intensity * 0.42).toArray(),
     ground: (skyLight.groundColor ?? skyLight.color).clone().multiplyScalar(skyLight.intensity * 0.32).toArray(),
     mountain: landscape.mountainLight?.snapshot(), clouds: landscape.clouds?.snapshot(),
+    bank: landscape.weather.fogSnapshot?.(landscape.clouds.volume),
   };
   return { triangles: new Float32Array(data), roadStart, riverStart, porousStart, grassStart, treeStart, leafStart, light };
 }

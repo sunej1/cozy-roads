@@ -1,5 +1,6 @@
 import { DataUtils, Vector3 } from 'three/webgpu';
 import { CLOUD_BOTTOM, CLOUD_SCALE_X, CLOUD_SCALE_Z, CLOUD_WIDTH } from './cloud-field.js';
+import { bankDensity, bankSun } from './trace-mist.js';
 import { mix, smooth } from './route.js';
 import { packTraceBVH } from './software-trace.js';
 import { bakeVoxels, solidOpacityBytes } from './voxel-trace.js';
@@ -37,7 +38,7 @@ export function skyVisibility({ mountain, clouds, direction, origin }, p) {
 
 // Traverse the GPU's threaded BVH once per path segment. Return the packed
 // float offset, or a directional radiance index when building bounce links.
-export function intersect(mesh, origin, direction, reach, anyHit = false, sides = null) {
+export function intersect(mesh, origin, direction, reach, anyHit = false, sides = null, segment = null) {
   const { x, y, z } = origin;
   const dx = direction.x, dy = direction.y, dz = direction.z;
   const ix = 1 / (dx || 1e-15), iy = 1 / (dy || 1e-15), iz = 1 / (dz || 1e-15);
@@ -73,6 +74,7 @@ export function intersect(mesh, origin, direction, reach, anyHit = false, sides 
       reach = distance;
     }
   }
+  if (segment) segment.length = reach;
   return hit;
 }
 
@@ -114,27 +116,42 @@ export function bakeTraceScene({ triangles, treeStart = triangles.length / 12, l
   const axisX = new Vector3(), axisY = new Vector3();
   const source = new Float32Array(size * 3);
   const links = new Int32Array(size * RAYS);
+  const segment = light.bank ? { length: 0 } : null;
+  const transmission = light.bank ? new Float32Array(links.length) : null;
   function gather(p, side) {
     point.fromArray(mesh, p).addScaledVector(tangent, 1/3).addScaledVector(bitangent, 1/3)
       .addScaledVector(normal, 0.012);
     axisX.copy(tangent).normalize();
     axisY.crossVectors(normal, axisX);
+    const x = point.x + light.origin[0], y = point.y + light.origin[1], z = point.z + light.origin[2];
     let direct = Math.max(0, normal.dot(sun));
     if (direct > 0) {
       direct *= skyVisibility(light, point);
       if (direct && intersect(mesh, point, sun, 100, true) >= 0) direct = 0;
+      if (direct && light.bank) direct *= bankSun(light.bank, x, y, z, light.direction);
     }
     if (side >= roadStart && side < riverStart) directRoad[side-roadStart] = direct;
     let sky = 0, ground = 0;
     for (let j = 0; j < RAYS; j++) {
       const [u, v, w] = samples[j];
       ray.copy(axisX).multiplyScalar(u).addScaledVector(axisY, v).addScaledVector(normal, w);
-      const hit = intersect(mesh, point, ray, 48, false, sides);
+      const hit = intersect(mesh, point, ray, 48, false, sides, segment);
       links[side*RAYS+j] = hit;
       if (hit < 0) {
         const above = smooth(-0.14, 0.14, ray.y);
         sky += above / RAYS;
         ground += (1 - above) / RAYS;
+      } else if (segment) {
+        // Reuse the same transmittance for every bounce. Long links can
+        // leave or re-enter the bank between the two surface hits.
+        const count = Math.ceil(segment.length/6);
+        const step = segment.length/count;
+        let optical = 0;
+        for (let s = 0; s < count; s++) {
+          const t = (s+0.5)*step;
+          optical += bankDensity(light.bank, x+t*ray.x, y+t*ray.y, z+t*ray.z);
+        }
+        transmission[side*RAYS+j] = Math.exp(-optical*step);
       }
     }
     for (let c = 0; c < 3; c++) {
@@ -167,7 +184,8 @@ export function bakeTraceScene({ triangles, treeStart = triangles.length / 12, l
         for (let j = i*RAYS; j < (i+1)*RAYS; j++) {
           const k = 3 * links[j];
           if (k < 0) continue;
-          r += radiance[k]; g += radiance[k+1]; b += radiance[k+2];
+          const weight = transmission ? transmission[j] : 1;
+          r += radiance[k]*weight; g += radiance[k+1]*weight; b += radiance[k+2]*weight;
         }
         incident[3*i] += r/RAYS;
         incident[3*i+1] += g/RAYS;
