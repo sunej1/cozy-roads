@@ -351,7 +351,8 @@ function applyClimate(persist) {
     history.replaceState(history.state, '', url);
     landscape.update(freecam ?? car, low, true);
     poseScene(1);
-    landscape.animate(performance.now() / 1000, camera, freecam ?? car, model, ui.lighting.value !== 'current');
+    const traced = ui.lighting.value !== 'current';
+    landscape.animate(traced ? landscape.clouds.clock.value : performance.now() / 1000, camera, freecam ?? car, model, traced);
   }
   needsRender = true;
 }
@@ -656,9 +657,10 @@ async function frame(now) {
     }
     landscape.tracks.update(model.root, model.tires, grounded && !landscape.winter.value, focus);
     landscape.tracks.pressBody(model.root, model.grassFootprint, car.clearance < 0.025 && !landscape.winter.value, dt);
-    // A worker upload can request another draw long after pausing. Do not
-    // advance the sky then and trigger a second weather bake on a slow GPU.
-    const time = !isMoving() && ui.lighting.value !== 'current' ? landscape.clouds.clock.value : now / 1000;
+    // Advance traced weather by the same step as the car. Loading and
+    // refinement can take seconds. Jumping to wall time on resume moves
+    // every shadow and invalidates the stationary bake just as driving starts.
+    const time = ui.lighting.value === 'current' ? now / 1000 : landscape.clouds.clock.value + dt;
     landscape.animate(time, camera, focus, model, ui.lighting.value !== 'current');
     if (useCinematic) {
       if (isMoving() && resolutionBudget.observe(delta)) applyRenderScale();
