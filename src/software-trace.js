@@ -165,7 +165,11 @@ export function makeSoftwareTrace() {
     const closest = float(maxDistance).toVar();
     const face = int(-1).toVar();
     const inverse = direction.lessThan(0).select(vec3(-1), vec3(1)).div(direction.abs().max(1e-8)).toVar();
-    Loop(address.lessThan(end), () => {
+    // Bound work per lane even for nearly parallel rays through dense
+    // foliage. One runaway lane can lose the entire lighting submission.
+    // Keep the closest intersection reached within the traversal budget.
+    Loop(1024, () => {
+      If(address.greaterThanEqual(end), () => { Break(); });
       const low = load(address).toVar(), high = load(address.add(1)).toVar();
       const t0 = low.xyz.sub(origin).mul(inverse).toVar(), t1 = high.xyz.sub(origin).mul(inverse).toVar();
       const near = t0.min(t1), far = t0.max(t1);
@@ -173,9 +177,12 @@ export function makeSoftwareTrace() {
       const exit = far.x.min(far.y, far.z, closest);
       // Misses jump over the whole subtree; an accepted internal node falls through to its first child.
       const first = address.add(2).toVar();
-      // Each valid escape skips at least the two header texels. Enforce
-      // forward progress even if a lost texture returns all zeroes.
-      address.assign(int(low.w).max(first));
+      // A valid subtree includes its header plus at least one child or
+      // triangle. Never interpret a missing header as another internal node.
+      If(int(low.w).lessThanEqual(first).or(int(low.w).greaterThan(end)).or(high.w.greaterThan(LEAF_SIZE)), () => {
+        Break();
+      });
+      address.assign(int(low.w));
       If(entry.lessThanEqual(exit), () => {
         If(high.w.equal(0), () => {
           address.assign(first);

@@ -32,7 +32,8 @@ export function makeTracePass(node, scale = 1) {
   // High-cost views (e.g. through a mirror in fog) can exceed the time
   // available for an ordinary strip. Adapt submissions, leaving samples,
   // pixel count and the temporal sequence unchanged.
-  let pixelBudget = 8192, cleanFrames = 0;
+  const maxPixels = 4096;
+  let pixelBudget = maxPixels, cleanFrames = 0;
   return {
     output: texture(target.texture),
     dispose() { material.dispose(); target.dispose(); },
@@ -75,7 +76,7 @@ export function makeTracePass(node, scale = 1) {
         const missing = incompleteRows(pixels, width, scale === 1);
         if (!missing.length) {
           if (!retry && ++cleanFrames >= 16) {
-            pixelBudget = Math.min(8192, pixelBudget * 2);
+            pixelBudget = Math.min(maxPixels, pixelBudget * 2);
             cleanFrames = 0;
           }
           return true;

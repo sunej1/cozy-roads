@@ -29,7 +29,7 @@ import { coatCode, packDiffuse, unpackDiffuse, packResponse, unpackResponse } fr
 import { makeTracePass } from '../src/trace-pass.js';
 import { connectSun, filteredWave, mirrorProjection, waveNormal } from '../src/trace-water.js';
 import { cameraResponse, makeExposure } from '../src/exposure.js';
-import { makeSoftwareTrace } from '../src/software-trace.js';
+import { makeSoftwareTrace, packTraceBVH } from '../src/software-trace.js';
 import { pavementNormal, sceneQuery } from '../src/trace-lighting.js';
 import { CAR_TRACE_SCALE } from '../src/trace-scene.js';
 import { Weather } from '../src/weather.js';
@@ -637,6 +637,19 @@ async function checkClosest(renderer) {
       if (r !== red || g !== green) throw new Error('Wrong nearest surface at ' + [height, limit, r, g]);
     }
     log('Overlapping vehicle bounds and scenery passed');
+    // Corrupt the otherwise nearer green panel. Invalid escapes and leaf
+    // sizes must stop the query before reading the panel as real geometry.
+    reach.value = 3;
+    for (const [escape, count] of [[0,1], [6,1], [5,5]]) {
+      const packed = packTraceBVH(panel(0.5, 0, 1));
+      packed[3] = escape;
+      packed[7] = count;
+      scenery.upload(packed);
+      quad.render(renderer);
+      const [r, g] = await renderer.readRenderTargetPixelsAsync(target, 0, 0, 4, 4);
+      if (r !== 255 || g !== 0) throw new Error('Invalid BVH header ' + [escape,count,r,g]);
+    }
+    log('Invalid BVH escapes and oversized leaves rejected');
     // Clear parallel panes each transmit 12/13 at normal incidence.
     // Test foreground, between-pane, background and empty scenery cases.
     const panes = [0,1].map(face => ({face, opacity: 0, environment: [0,0,0]}));
