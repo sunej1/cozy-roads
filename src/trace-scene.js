@@ -1,9 +1,9 @@
 // A camera-local lighting scene. Both tracers receive the same world-aligned triangles and surface colors.
-import { BoxGeometry, Color, ConeGeometry, CylinderGeometry, IcosahedronGeometry, Matrix4, Vector3 } from 'three/webgpu';
+import { Color, ConeGeometry, CylinderGeometry, IcosahedronGeometry, Matrix4, SRGBColorSpace, Vector2, Vector3 } from 'three/webgpu';
 import { TERRAIN_STEP } from './terrain.js';
 import { CHUNK_LENGTH, ROAD_EDGE } from './route.js';
 
-const box = new BoxGeometry(), stone = new IcosahedronGeometry(1);
+const stone = new IcosahedronGeometry(1);
 const fir = new ConeGeometry(2.1, 7.7, 6).translate(0, 4.4, 0);
 const crown = new IcosahedronGeometry(1).scale(2.5, 2.9, 2.5).translate(0, 5.0, 0);
 const trunk = new CylinderGeometry(0.10, 0.21, 4.9, 5).translate(0, 2.45, 0);
@@ -89,22 +89,68 @@ export function buildTraceScene(landscape, origin, chunks) {
   return { triangles: new Float32Array(data), treeStart, light };
 }
 
-// A separate, vehicle-local scene keeps the moving chassis out of static-world rebuilds.
-// Fit two boxes inside the painted body. Scale up here so car voxels resolve on a centimetre scale.
-export const CAR_TRACE_SCALE = 20;
-export function vehicleTraceTriangles(bounds, paint) {
-  const positions = box.getAttribute('position'), idx = box.index;
-  const p = new Vector3(), size = bounds.getSize(new Vector3()), center = bounds.getCenter(new Vector3());
-  const data = [];
-  for (const [w, h, l, up, fore] of [[0.94, 0.40, 0.94, -0.10, 0], [0.77, 0.33, 0.53, 0.23, 0.02]]) {
-    for (let i = 0; i < idx.count; i += 3) {
-      for (let j = 0; j < 3; j++) {
-        p.fromBufferAttribute(positions, idx.getX(i+j));
-        data.push((p.x*w*size.x+center.x)*CAR_TRACE_SCALE,
-          ((p.y*h+up)*size.y+center.y)*CAR_TRACE_SCALE, ((p.z*l+fore)*size.z+center.z)*CAR_TRACE_SCALE);
-      }
-      data.push(paint.r, paint.g, paint.b);
-    }
+// Sample imported paint and lamp maps in linear light. Keep pixels only as long as
+// the decoded asset is alive. A material without a map uses its uniform tint.
+const pixels = new WeakMap();
+function readMap(map, uv, target) {
+  const image = map?.image;
+  if (!image?.width || !image.height) return target.setRGB(1, 1, 1);
+  let data = pixels.get(image);
+  if (!data) {
+    const canvas = document.createElement('canvas');
+    canvas.width = image.width;
+    canvas.height = image.height;
+    const context = canvas.getContext('2d');
+    context.drawImage(image, 0, 0);
+    data = context.getImageData(0, 0, image.width, image.height).data;
+    pixels.set(image, data);
   }
+  const x = Math.min(image.width - 1, Math.floor(uv.x * image.width));
+  const y = Math.min(image.height - 1, Math.floor(uv.y * image.height));
+  const i = (Math.max(0, y) * image.width + Math.max(0, x)) * 4;
+  return target.setRGB(data[i]/255, data[i+1]/255, data[i+2]/255, SRGBColorSpace);
+}
+
+// Transform the imported vehicle into the chassis frame. The GPU can move the
+// entire acceleration structure with a single inverse transform between builds.
+export const CAR_TRACE_SCALE = 20;
+export function vehicleTraceTriangles(root, { direction, sun, sky, ground }) {
+  root.updateWorldMatrix(true, true);
+  const inverse = root.matrixWorld.clone().invert(), local = new Matrix4();
+  const toSun = direction.clone().transformDirection(inverse);
+  const up = new Vector3(0, 1, 0).transformDirection(inverse);
+  const a = new Vector3(), b = new Vector3(), c = new Vector3(), normal = new Vector3();
+  const uv = new Vector2(), texel = new Color(), light = new Color();
+  const data = [];
+  root.traverseVisible(part => {
+    if (!part.isMesh) return;
+    const { geometry, material } = part;
+    const { position, uv: coords } = geometry.attributes;
+    const index = geometry.index;
+    const count = index?.count ?? position.count;
+    local.multiplyMatrices(inverse, part.matrixWorld);
+    for (let i = 0; i < count; i += 3) {
+      const j = index ? index.getX(i) : i;
+      const k = index ? index.getX(i+1) : i+1;
+      const l = index ? index.getX(i+2) : i+2;
+      a.fromBufferAttribute(position, j).applyMatrix4(local).multiplyScalar(CAR_TRACE_SCALE);
+      b.fromBufferAttribute(position, k).applyMatrix4(local).multiplyScalar(CAR_TRACE_SCALE);
+      c.fromBufferAttribute(position, l).applyMatrix4(local).multiplyScalar(CAR_TRACE_SCALE);
+      data.push(a.x, a.y, a.z, b.x, b.y, b.z, c.x, c.y, c.z);
+      normal.crossVectors(b.sub(a), c.sub(a)).normalize();
+      if (coords) uv.set((coords.getX(j)+coords.getX(k)+coords.getX(l))/3,
+        (coords.getY(j)+coords.getY(k)+coords.getY(l))/3);
+      light.copy(ground).lerp(sky, normal.dot(up)*0.5+0.5);
+      const cosine = Math.max(0, normal.dot(toSun));
+      light.r += sun.r * cosine;
+      light.g += sun.g * cosine;
+      light.b += sun.b * cosine;
+      light.multiply(material.color).multiply(readMap(material.map, uv, texel));
+      if (material.emissive && material.emissiveIntensity) {
+        light.add(readMap(material.emissiveMap, uv, texel).multiply(material.emissive).multiplyScalar(material.emissiveIntensity));
+      }
+      data.push(light.r, light.g, light.b);
+    }
+  });
   return new Float32Array(data);
 }

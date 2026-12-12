@@ -62,7 +62,7 @@ export function makeCinematic(renderer, scene, camera, landscape) {
   return cinematicFinish(renderer, camera, landscape, beauty, mix(base.rgb, lit, motion.z), motion);
 }
 
-export function cinematicFinish(renderer, camera, landscape, beauty, fogged, motion) {
+export function cinematicFinish(renderer, camera, landscape, beauty, fogged, motion, rainMask = motion.w) {
   const base = beauty.getTextureNode(), depth = beauty.getTextureNode('depth');
   const sunbeams = godrays(depth, camera, landscape.sun);
   sunbeams.resolutionScale = 0.38;
@@ -78,7 +78,7 @@ export function cinematicFinish(renderer, camera, landscape, beauty, fogged, mot
   const resolve = taau(shaded, depth, motion, camera);
   resolve.currentFrameWeight = 0.105;
   // Moving drops need current-frame color; the scene depth behind them belongs to the background.
-  const result = vec4(mix(resolve.rgb, base.rgb.add(highlight), motion.w), 1);
+  const result = vec4(mix(resolve.rgb, base.rgb.add(highlight), rainMask), 1);
   const pipeline = new RenderPipeline(renderer, result);
   let powder;
   return {

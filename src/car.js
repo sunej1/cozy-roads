@@ -58,6 +58,7 @@ function makeVehicle(root) {
     },
     contactShadow: shadow,
     shadowStrength,
+    get brakeIntensity() { return brakeLamp.emissiveIntensity; },
     brake: (active) => {
       brakeLamp.emissiveIntensity = active ? 4 : 0.42;
     },

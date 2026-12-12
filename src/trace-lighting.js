@@ -1,7 +1,7 @@
 import { traceFunction } from './trace-function.js';
 import { fxaa } from 'three/addons/tsl/display/FXAANode.js';
-import { Color, Matrix4, RenderPipeline, Vector3 } from 'three/webgpu';
-import { Fn, If, Loop, context, diffuseColor, float, getViewPosition, int, metalness, mix, mrt, normalWorld, output, pass,
+import { Color, Matrix4, NearestFilter, RenderPipeline, Vector3 } from 'three/webgpu';
+import { Fn, If, Loop, context, diffuseColor, float, getViewPosition, int, metalness, mix, mrt, normalWorld, output, pass, positionView,
   reflect, roughness, rtt, screenUV, smoothstep, uniform, vec2, vec3, vec4, velocity } from 'three/tsl';
 import { bakeTraceScene } from './trace-radiance.js';
 import { makeSoftwareTrace } from './software-trace.js';
@@ -70,7 +70,13 @@ export function makeTraceLighting(renderer, scene, camera, landscape, requestFra
     return vec2(1, -1);
   }, 'vec2');
   const fog = landscape.weather.transmission;
-  const skip = uniform(0).onObjectUpdate(({ material }) => Number(material.userData.rainStreak === true));
+  // A windscreen writes its normal but leaves the opaque depth behind it. Store the
+  // glass fragment's own negative view Z in the same lane that tags rain with +1.
+  const layer = Fn((_, { material }) => {
+    if (material.userData.rainStreak) return float(1);
+    if (material.transparent && !material.depthWrite && material.isMeshStandardMaterial) return positionView.z;
+    return float(0);
+  }, 'float');
   const temporal = renderer.backend.isWebGPUBackend;
   const solar = float(0).toVar('traceSunVisibility');
   // Preserve the actual cloud, mountain and canopy attenuation seen by this fragment.
@@ -79,12 +85,17 @@ export function makeTraceLighting(renderer, scene, camera, landscape, requestFra
     output, surface: vec4(encodeNormal(traceNormal()), materialResponse()),
     pigment: vec4(diffuseColor.rgb, solar),
   };
-  targets[temporal ? 'velocity' : 'weather'] = vec4(temporal ? velocity : vec2(0), fog, skip);
+  targets[temporal ? 'velocity' : 'weather'] = vec4(temporal ? velocity : vec2(0), fog, layer());
   beauty.setMRT(mrt(targets));
   const motion = beauty.getTextureNode(temporal ? 'velocity' : 'weather');
   const base = beauty.getTextureNode(), surface = beauty.getTextureNode('surface');
   const pigment = beauty.getTextureNode('pigment'), depth = beauty.getTextureNode('depth');
-  const view = getViewPosition(screenUV, depth.r, projection);
+  // Read a single surface at depth discontinuities, never an average of two octahedral normals.
+  for (const attachment of [surface, pigment, motion]) {
+    attachment.value.minFilter = attachment.value.magFilter = NearestFilter;
+  }
+  const opaque = getViewPosition(screenUV, depth.r, projection);
+  const view = opaque.mul(motion.w.lessThan(0).select(motion.w.div(opaque.z), float(1)));
   const sun = landscape.sunDirection;
   const sunRGB = uniform(new Color()), skyRGB = uniform(new Color()), groundRGB = uniform(new Color());
   const rayCount = uniform(4, 'int'), diskCount = uniform(1, 'int'), glossCount = uniform(2, 'int'), phase = uniform(0);
@@ -238,7 +249,7 @@ export function makeTraceLighting(renderer, scene, camera, landscape, requestFra
     if (useCinematic && temporal) {
       if (!cinematic) {
         const full = rtt(compute(true), null, null, { depthBuffer: false });
-        cinematic = cinematicFinish(renderer, camera, landscape, beauty, full.rgb, motion);
+        cinematic = cinematicFinish(renderer, camera, landscape, beauty, full.rgb, motion, motion.w.max(0));
       }
       if (reset) cinematic.resetHistory();
       cinematic.render();
@@ -252,7 +263,7 @@ export function makeTraceLighting(renderer, scene, camera, landscape, requestFra
 
   const snapped = new Vector3(), inverse = new Matrix4(), translate = new Matrix4();
   let bakedClimate, key = '', pending = null, bakedCar, carLight, entries = [], version = -1;
-  let worker;
+  let worker, vehicleState;
   try {
     worker = new Worker(new URL('./trace-worker.js', import.meta.url), { type: 'module' });
     worker.onmessage = ({ data }) => {
@@ -294,15 +305,25 @@ export function makeTraceLighting(renderer, scene, camera, landscape, requestFra
     skyRGB.value.copy(landscape.skyLight.color).multiplyScalar(landscape.skyLight.intensity / Math.PI);
     groundRGB.value.copy(landscape.skyLight.groundColor).multiplyScalar(landscape.skyLight.intensity / Math.PI);
     sunRGB.value.copy(landscape.sun.color).multiplyScalar(power);
-    if (model !== bakedCar || carLight !== climate) {
-      min.value.copy(model.bounds.min); max.value.copy(model.bounds.max);
-      let paint = new Color('#485660');
-      model.root.traverse(obj => {
-        if (obj.material?.color && /paint|body/i.test(obj.material.name)) paint = obj.material.color;
+    const { rotation } = model.root;
+    // Rigid motion is continuous. Refresh the lighting and wheel pose on substantial
+    // turns, changes in suspension travel, or a change in brake emission.
+    const pose = [model.brakeIntensity, Math.round(rotation.y * 8),
+      ...model.tires.flatMap(({ pivot }) => [Math.round(pivot.rotation.y * 8), Math.round(pivot.position.y * 12)])].join('/');
+    if (model !== bakedCar || carLight !== climate || pose !== vehicleState) {
+      const triangles = vehicleTraceTriangles(model.root, {
+        direction: sun.value, sun: sunRGB.value, sky: skyRGB.value, ground: groundRGB.value,
       });
-      const triangles = vehicleTraceTriangles(model.bounds, paint.clone().multiplyScalar(landscape.skyLight.intensity * 0.5 + power * 0.45));
+      min.value.set(Infinity, Infinity, Infinity); max.value.set(-Infinity, -Infinity, -Infinity);
+      const vertex = new Vector3();
+      for (let i = 0; i < triangles.length; i += 12) {
+        for (let j = i; j < i+9; j += 3) {
+          vertex.fromArray(triangles, j).divideScalar(CAR_TRACE_SCALE);
+          min.value.min(vertex); max.value.max(vertex);
+        }
+      }
       carMesh.update(triangles); carVoxels.update(triangles);
-      bakedCar = model; carLight = climate;
+      bakedCar = model; carLight = climate; vehicleState = pose;
     }
     model.root.updateMatrixWorld();
     inverse.copy(model.root.matrixWorld).invert();
