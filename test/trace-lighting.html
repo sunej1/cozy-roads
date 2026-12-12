@@ -17,7 +17,7 @@ import { driftNormal, iceGlints, snowVisibility } from '../src/snow-optics.js';
 import { detailQuery } from '../src/trace-detail.js';
 import { rainSlope, throughBead, windowBeads } from '../src/rain-surface.js';
 import { makeFrontLighting } from '../src/trace-front.js';
-import { fogSunResponse, fogTransmission, scatteredBeam, solarDepth, traceAir } from '../src/trace-air.js';
+import { fogSunResponse, fogTransmission, reflectionAir, scatteredBeam, solarDepth, traceAir } from '../src/trace-air.js';
 import { makeSky, skyEnvironment } from '../src/landscape.js';
 import { terrainReflections } from '../src/trace-horizon.js';
 import { glossyLobe, paneOptics, vehicleReflection } from '../src/trace-gloss.js';
@@ -86,12 +86,15 @@ async function checkBands(renderer) {
     // Simulate an interrupted GPU band. The first pass clears the target.
     // A repair must fill the skipped rows without erasing neighbouring ones.
     const render = renderer.render;
-    let gap = false;
+    let gap, attempts = 0;
     if (renderer.backend.isWebGPUBackend) {
       renderer.render = function(...args) {
         const strip = renderer.getRenderTarget()?.scissor;
-        if (!gap && strip?.y > height/2) {
-          gap = true;
+        if (gap === undefined && strip?.y > height/2) gap = strip.y;
+        // The first two retries fail at the same row as well. The pass
+        // must reduce the strip size and try again without moving the view.
+        if (strip?.y === gap && attempts < 3) {
+          attempts++;
           return;
         }
         return render.apply(this, args);
@@ -99,7 +102,7 @@ async function checkBands(renderer) {
     }
     try {
       if (!await pass.render(renderer, () => false)) throw new Error('Dropped complete pass');
-      if (renderer.backend.isWebGPUBackend && !gap) throw new Error('Missed lighting repair exercise');
+      if (renderer.backend.isWebGPUBackend && attempts !== 3) throw new Error('Missed lighting repair exercise');
     } finally {
       renderer.render = render;
     }
@@ -433,6 +436,16 @@ async function checkSun(renderer) {
       }
       log(name + ' passed with opacity ' + [r, g]);
     }
+    const reflect = volume.reflection((p,d,t,rgb,share) => vec3(t.mul(share).div(48),share,0));
+    material.fragmentNode = reflect(vec3(0), vec3(0,1,0), 0.0093, 48, false);
+    material.needsUpdate = true;
+    for (const y of [8,20,36]) {
+      volume.update(new Float32Array(slab(y)),1);
+      quad.render(renderer);
+      const [r,g,,a] = await renderer.readRenderTargetPixelsAsync(target,0,0,4,4);
+      if (g < 128 || g !== a || Math.abs(r/g*48-y)>2) throw new Error('Reflected cone range ' + [y,r,g,a]);
+    }
+    log('Cone opacity and weighted reflection distance passed');
   } finally {
     renderer.setRenderTarget(null);
     material.dispose();
@@ -487,6 +500,44 @@ async function checkHorizon(renderer) {
   }
 }
 
+async function checkReflectionAir(renderer) {
+  const fog = uniform(1), rain = uniform(0);
+  const landscape = {
+    weather: { fog, rain, mistAt: () => ({ density: float(0.04), spill: float(0) }) },
+    clouds: { shadowAt: () => float(0) },
+    airTint: vec3(1), night: float(0), traceCenter: vec3(0),
+    sunDirection: vec3(0,1,0), mountainLight: { visibilityAt: () => float(1) },
+  };
+  const air = reflectionAir(landscape,vec3(0),vec3(0),vec3(0),() => float(0),() => float(0));
+  const length = uniform(10);
+  const mat = new NodeMaterial();
+  const sample = (brightness,share) => air(vec3(0),vec3(1,0,0),length,vec3(brightness),share).x;
+  const dark = sample(0,1);
+  mat.fragmentNode = vec4(sample(1,1).sub(dark),dark,sample(0,0.25),1);
+  const target = new RenderTarget(4,4,{ type: HalfFloatType, depthBuffer: false });
+  const quad = new QuadMesh(mat);
+  try {
+    renderer.setRenderTarget(target);
+    for (const [f,r,d] of [[1,0,1],[1,0,28],[1,0,150],[0,1,90],[1,1,50],[0,0,200]]) {
+      fog.value = f;
+      rain.value = r;
+      length.value = d;
+      quad.render(renderer);
+      const pixels = await renderer.readRenderTargetPixelsAsync(target,0,0,4,4);
+      const [pass,light,partial] = Array.from(pixels.slice(0,3),DataUtils.fromHalfFloat);
+      const expected = Math.exp(-f*d*0.04-r*6.9*Math.LN10/10000*86*(1-Math.exp(-d/86)));
+      if (!(Math.abs(pass-expected)<0.001 && Math.abs(partial-light*0.25)<0.0001 && (f ? light>0 : light===0))) {
+        throw new Error('Reflected air ' + [f,r,d,pass,expected,light,partial]);
+      }
+    }
+    log('Reflected fog, rain, clear air and partial glass coverage passed');
+  } finally {
+    renderer.setRenderTarget(null);
+    target.dispose();
+    mat.dispose();
+  }
+}
+
 async function checkClosest(renderer) {
   const scenery = makeSoftwareTrace(), vehicle = makeSoftwareTrace();
   const panel = (y, r, g) => new Float32Array([-1, y, -1, 0, y, 1, 1, y, -1, r, g, 0]);
@@ -529,6 +580,25 @@ async function checkClosest(renderer) {
     const [red,,, opacity] = await renderer.readRenderTargetPixelsAsync(target, 0, 0, 4, 4);
     if (Math.abs(red-255*12/13) > 1 || opacity !== 255) throw new Error('Opaque cabin insert');
     log('Vehicle glass, interior occlusion and finite world traces passed');
+    // Each terminating contribution sees its own path length. Blue
+    // encodes distance for the pane, the cabin and the outside surface.
+    const path = (p, d, t, rgb, share) => vec3(rgb.xy,t.mul(share).div(4));
+    const cabinPath = (p,d,t,rgb,share) => path(p,d,t.div(CAR_TRACE_SCALE),rgb,share);
+    const glassVehicle = { cabin: vehicle.relitCabin(null,null,cabinPath) };
+    const optical = sceneQuery(scenery.closestHit, glassVehicle, uniform(new Matrix4()), vec3(-1,1,-1), vec3(1,3,1),0,0,path);
+    material.fragmentNode = optical(vec3(0),vec3(0),vec3(0,1,0),0,3,false);
+    material.needsUpdate = true;
+    for (const [height,inside,expected] of [
+      [1,false,1], [2,true,(1.25+12*1.75)/13], [2,false,(1.25+12*2)/13],
+      [2.75,false,1.25/13+12*2.5/169+144*2.75/169],
+    ]) {
+      scenery.update(panel(height,0,1));
+      vehicle.updateVehicle(new Float32Array(inside ? [...glass,...panel(1.75*CAR_TRACE_SCALE,1,0)] : glass),panes);
+      quad.render(renderer);
+      const [,,distance] = await renderer.readRenderTargetPixelsAsync(target,0,0,4,4);
+      if (Math.abs(distance-255*expected/4)>1) throw new Error('Glass path ' + [height,inside,distance,expected]);
+    }
+    log('Reflected path lengths through partial glass passed');
     // Put the foreground panel behind a pane and in a different BVH
     // leaf from the rest. Its green channel is independent of the sun.
     const ys = [4, 3, 6, 2, 5, 7, 1.25];
@@ -1414,6 +1484,7 @@ try {
       await checkBranchShadow(renderer);
       await checkHorizon(renderer);
       await checkClosest(renderer);
+      await checkReflectionAir(renderer);
       await checkBank(renderer);
       await checkFogBounce(renderer);
       await checkHeadlights(renderer);

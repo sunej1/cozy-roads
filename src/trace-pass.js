@@ -29,6 +29,10 @@ export function makeTracePass(node, scale = 1) {
   material.fragmentNode = node;
   material.name = 'Local lighting';
   const quad = new QuadMesh(material);
+  // High-cost views (e.g. through a mirror in fog) can exceed the time
+  // available for an ordinary strip. Adapt submissions, leaving samples,
+  // pixel count and the temporal sequence unchanged.
+  let pixelBudget = 8192, cleanFrames = 0;
   return {
     output: texture(target.texture),
     dispose() { material.dispose(); target.dispose(); },
@@ -38,7 +42,7 @@ export function makeTracePass(node, scale = 1) {
       const height = Math.max(1, Math.floor(size.y * scale));
       target.setSize(width, height);
       const queue = renderer.backend.device?.queue;
-      const rows = queue ? Math.max(1, Math.floor(8192 / width)) : height;
+      const rows = queue ? Math.max(1, Math.floor(pixelBudget / width)) : height;
       const draw = (y, count, clear) => {
         RendererUtils.resetRendererState(renderer, state);
         try {
@@ -65,12 +69,20 @@ export function makeTracePass(node, scale = 1) {
       // A completed WebGPU submission can still have missing tiles on
       // Metal. Reissue only affected strips, with the same jitter and
       // scene state, before advancing any temporal counters.
-      for (let retry = 0; retry <= 2; retry++) {
+      for (let retry = 0; retry <= 4; retry++) {
         const pixels = await renderer.readRenderTargetPixelsAsync(target, 0, 0, width, height);
         if (invalidated()) return false;
         const missing = incompleteRows(pixels, width, scale === 1);
-        if (!missing.length) return true;
-        if (retry === 2 || missing.length === height) return false;
+        if (!missing.length) {
+          if (!retry && ++cleanFrames >= 16) {
+            pixelBudget = Math.min(8192, pixelBudget * 2);
+            cleanFrames = 0;
+          }
+          return true;
+        }
+        if (retry === 4) return false;
+        cleanFrames = 0;
+        pixelBudget = Math.max(1024, pixelBudget >> 1);
         let end = 0;
         for (const y of missing) {
           if (y < end) continue;

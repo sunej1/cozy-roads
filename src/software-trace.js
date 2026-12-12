@@ -256,7 +256,7 @@ export function makeSoftwareTrace() {
   // Follow window crossings in depth order, ending at the first piece of
   // bodywork or at a nearer scenery hit. Return premultiplied radiance and
   // the fraction removed from the background (also the solar shadow).
-  function makeCabin(shadowLoss, reflectFinish) {
+  function makeCabin(shadowLoss, reflectFinish, air) {
     const follow = traceFunction(([origin, direction, reach, stratum]) => {
       const rgb = vec3(0).toVar(), through = float(1).toVar();
       const travelled = float(0).toVar();
@@ -291,9 +291,12 @@ export function makeSoftwareTrace() {
           finish.assign(reflectFinish(point, normal, direction, paint.rgb,
             vec4(a.w,b.w,c.w,paint.w), e1.w.lessThan(0), stratum));
         }
+        // Each surface sees a different air path, even through a stack
+        // of panes. Weight in-scattering by the terminated path fraction.
+        const seen = (rgb, share) => air ? air(origin, direction, travelled.add(result.y), rgb, share) : rgb;
         If(e1.w.greaterThanEqual(0), () => {
           const base = vec3(load(p).w, e1.w, e2.w).sub(direct).max(0);
-          rgb.addAssign(base.mul(finish.w).add(finish.rgb).mul(through));
+          rgb.addAssign(seen(base.mul(finish.w).add(finish.rgb), 1).mul(through));
           through.assign(0);
           Break();
         });
@@ -301,7 +304,8 @@ export function makeSoftwareTrace() {
         const pane = load(index).toVar();
         const environment = reflectFinish ? finish.rgb : load(index.add(1)).rgb;
         const weights = paneOptics(normal.dot(direction), pane.w).toVar();
-        rgb.addAssign(pane.rgb.sub(direct).max(0).mul(weights.z).add(environment.mul(weights.x)).mul(through));
+        const reflected = pane.rgb.sub(direct).max(0).mul(weights.z).add(environment.mul(weights.x));
+        rgb.addAssign(seen(reflected, weights.y.oneMinus()).mul(through));
         through.mulAssign(weights.y);
         // The car BVH is scaled up by 20. Step 0.1 mm beyond coplanar seams.
         travelled.addAssign(result.y.add(0.002));

@@ -8,7 +8,7 @@ import { makeTracePass } from './trace-pass.js';
 import { waterLighting } from './trace-water.js';
 import { makeRearLighting } from './trace-rear.js';
 import { frontEmission, headlightBounce } from './trace-lamps.js';
-import { fogTransmission, solarDepth, traceAir } from './trace-air.js';
+import { fogTransmission, reflectionAir, solarDepth, traceAir } from './trace-air.js';
 import { coatCode, packDiffuse, unpackDiffuse, packResponse, unpackResponse } from './trace-material.js';
 import { cameraResponse, makeExposure } from './exposure.js';
 import { smooth } from './route.js';
@@ -38,7 +38,7 @@ function decodeNormal(v) {
 }
 
 // Secondary rays use local coordinates in both the static scenery and the moving car's frame.
-export function sceneQuery(worldTrace, vehicle, toCar, boundsMin, boundsMax, worldBias, carBias) {
+export function sceneQuery(worldTrace, vehicle, toCar, boundsMin, boundsMax, worldBias, carBias, air) {
   const trace = traceFunction(([surface, normal, dir, spread, reach, skipTrees, stratum]) => {
     const origin = surface.add(normal.mul(worldBias)).toVar();
     const inv = dir.lessThan(0).select(vec3(-1), vec3(1)).div(dir.abs().max(1e-7));
@@ -60,6 +60,11 @@ export function sceneQuery(worldTrace, vehicle, toCar, boundsMin, boundsMax, wor
       If(entry.lessThan(exit.min(limit)), () => {
         body.assign(vehicle.cabin(p.mul(CAR_TRACE_SCALE), d, limit.mul(CAR_TRACE_SCALE), stratum));
       });
+      if (air) {
+        If(found.and(body.a.lessThan(1)), () => {
+          world.rgb.assign(air(origin, dir, world.a, world.rgb, 1));
+        });
+      }
       return body.add(vec4(world.rgb, found.select(1,0)).mul(body.a.oneMinus()));
     }
     const body = vec4(0).toVar();
@@ -319,10 +324,10 @@ export function makeTraceLighting(renderer, scene, camera, landscape, requestFra
   }, { point: 'vec3', direct: 'vec3', return: 'vec3' });
   const vehicle = { cabin: carMesh.relitCabin(shadowLoss) };
   const meshQuery = sceneQuery(illuminated, vehicle, toCar, min, max, 0.025, 0.025);
-  const chooseQuery = triangles => {
+  const chooseQuery = (triangles, volume = coneQuery) => {
     const lookup = traceFunction(([p, n, dir, spread, reach, cones, stratum]) => {
       const hit = vec4(0).toVar();
-      If(cones, () => { hit.assign(coneQuery(p, n, dir, spread, reach, false)); })
+      If(cones, () => { hit.assign(volume(p, n, dir, spread, reach, false)); })
         .Else(() => { hit.assign(triangles(p, n, dir, spread, reach, false, stratum)); });
       return hit;
     }, { p: 'vec3', n: 'vec3', dir: 'vec3', spread: 'float', reach: 'float', cones: 'bool', stratum: 'float', return: 'vec4' });
@@ -335,6 +340,16 @@ export function makeTraceLighting(renderer, scene, camera, landscape, requestFra
       .Else(() => { blocked.assign(meshShadow(p, n, direction, 0.0093, 84, skipTrees).a); });
     return blocked;
   }, { p: 'vec3', n: 'vec3', direction: 'vec3', skipTrees: 'bool', return: 'float' });
+  const transfer = reflectionAir(landscape, viewToWorld.mul(vec4(0,0,0,1)).xyz, skyRGB, sunRGB, sunDepth, sunOcclusion);
+  const localAir = (p, d, t, rgb, share) => transfer(p.add(center), d, t, rgb, share);
+  const cabinAir = (p, d, t, rgb, share) => localAir(
+    fromCar.mul(vec4(p.div(CAR_TRACE_SCALE), 1)).xyz, fromCar.mul(vec4(d, 0)).xyz, t.div(CAR_TRACE_SCALE), rgb, share);
+  const reflectionQuery = finish => sceneQuery(illuminated, { cabin: carMesh.relitCabin(shadowLoss, finish, cabinAir) },
+    toCar, min, max, 0.025, 0.025, localAir);
+  const terminal = reflectionQuery();
+  const glossyCones = sceneQuery(voxels.reflection(localAir), { trace: carVoxels.reflection(cabinAir) },
+    toCar, min, max, 1.25, 0.07);
+  const waterQuery = chooseQuery(terminal, glossyCones);
   const filmMist = uniform(0);
   beauty.contextNode = context({
     filmMist,
@@ -404,7 +419,7 @@ export function makeTraceLighting(renderer, scene, camera, landscape, requestFra
       const edge = smoothstep(44, 62, local.x.abs().max(local.y.abs(), local.z.abs())).oneMinus().mul(landscape.traceEnabled);
       const reflection = fallback.toVar();
       If(edge.greaterThan(0), () => {
-        const hit = query(local, normal, direction, 0.055, 80, method.equal(1)).toVar();
+        const hit = waterQuery(local, normal, direction, 0.055, 80, method.equal(1)).toVar();
         // The water material applies its own Fresnel factor after this query.
         const eye = reflect(direction, normal).negate();
         const lens = rear.shade(local, normal, eye, vec3(0), vec3(1), 0.16);
@@ -413,14 +428,12 @@ export function makeTraceLighting(renderer, scene, camera, landscape, requestFra
       return reflection;
     })(),
   });
-  const distant = terrainReflections(landscape, sunRGB, skyRGB, groundRGB);
+  const distant = terrainReflections(landscape, sunRGB, skyRGB, groundRGB, localAir);
   const finishHit = vehicleReflection({
-    terminal: meshQuery, distant, toWorld: fromCar, scale: CAR_TRACE_SCALE, phase, radial,
+    terminal, distant, toWorld: fromCar, scale: CAR_TRACE_SCALE, phase, radial,
     sun, sunlight: sunRGB, visible: secondarySun, sky: skyRGB, ground: groundRGB,
   });
-  const glossyCar = { cabin: carMesh.relitCabin(shadowLoss, finishHit) };
-  const reflected = sceneQuery(illuminated, glossyCar, toCar, min, max, 0.025, 0.025);
-  const glossQuery = chooseQuery(reflected);
+  const glossQuery = chooseQuery(reflectionQuery(finishHit), glossyCones);
   const integrateGloss = glossyLobe(glossQuery, distant, method, glossCount, radial);
   const detail = detailQuery(base, pigment, depth, clip, projection, viewToWorld);
   const compute = fullResolution => Fn(() => {

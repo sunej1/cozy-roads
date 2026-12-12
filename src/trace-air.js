@@ -1,5 +1,6 @@
 import { rainPhase } from './rain-phase.js';
-import { Break, Fn, If, Loop, float, getDistanceAttenuation, interleavedGradientNoise, mix, screenCoordinate, smoothstep, uniform, vec3, vec4 } from 'three/tsl';
+import { traceFunction } from './trace-function.js';
+import { Break, Fn, If, Loop, color, float, getDistanceAttenuation, interleavedGradientNoise, mix, screenCoordinate, smoothstep, uniform, vec3, vec4 } from 'three/tsl';
 
 // The directional light is already divided by pi. This is 4pi times
 // Henyey-Greenstein so a unit sphere has mean response one.
@@ -159,6 +160,67 @@ export function scatteredBeam(weather, eye, ray, reach, jitter, extinction, visi
     glow.addAssign(source.mul(sum, step));
   }
   return glow;
+}
+
+// Transfer along one reflected segment. Use world-space positions here
+// so a reflected ray can re-enter the local shower or skim a fog bank.
+// The caller supplies premultiplied radiance and the share of the path
+// ending at this surface. Transmission through glass continues separately.
+export function reflectionAir(landscape, eye, skyRGB, sunRGB, sunDepth, sunOcclusion) {
+  const { weather, clouds, airTint, traceCenter, sunDirection: sun, mountainLight } = landscape;
+  return traceFunction(([start, dir, distance, radiance, share]) => {
+    const result = vec3(radiance).toVar();
+    If(weather.fog.add(weather.rain).greaterThan(0).and(share.greaterThan(0)), () => {
+      const range = distance.clamp(0, 360).toVar();
+      const mistLight = color('#c3d1df').mul(airTint).add(color('#303541'));
+      const rainLight = skyRGB.mul(mix(vec3(0.81), vec3(0.116,0.195,0.38), landscape.night));
+      const passed = float(1).toVar(), near = float(0).toVar();
+      const weight = float(0).toVar(), moment = float(0).toVar();
+      const extra = vec3(0).toVar();
+      Loop(16, ({ i }) => {
+        const far = float(i).add(1).div(16).pow2().mul(range).toVar();
+        const t = far.add(near).mul(0.5).toVar();
+        const point = start.add(dir.mul(t)).toVar();
+        const mist = float(0).toVar(), spill = float(0).toVar();
+        If(weather.fog.greaterThan(0), () => {
+          const bank = weather.mistAt(point, clouds.volume);
+          mist.assign(bank.density);
+          spill.assign(bank.spill);
+        });
+        const rain = point.sub(eye).length().mul(-1/86).exp().mul(weather.rain, 6.9*Math.LN10/10000);
+        const density = mist.add(rain).toVar();
+        const segment = far.sub(near).mul(density).negate().exp().toVar();
+        const lost = passed.mul(segment.oneMinus()).toVar();
+        const fogPart = lost.mul(mist.div(density.max(1e-8))).toVar();
+        extra.addAssign(rainLight.mul(lost.sub(fogPart)));
+        extra.addAssign(mistLight.mul(fogPart, spill.mul(0.64).add(0.83), 0.27));
+        weight.addAssign(fogPart);
+        moment.addAssign(t.mul(fogPart));
+        passed.mulAssign(segment);
+        near.assign(far);
+        If(passed.lessThan(0.001), () => { Break(); });
+      });
+      // One lighting evaluation at the mean scattering distance. Resolve
+      // the full density integral even for a path under a thin bank.
+      If(weight.greaterThan(0.0001), () => {
+        const point = start.add(dir.mul(moment.div(weight))).toVar();
+        const local = point.sub(traceCenter).toVar();
+        const extent = local.abs();
+        const coverage = smoothstep(44,62,extent.x.max(extent.y,extent.z)).oneMinus();
+        const visible = mountainLight.visibilityAt(point).mul(clouds.shadowAt(point)).toVar();
+        If(visible.greaterThan(0.001).and(coverage.greaterThan(0)), () => {
+          visible.mulAssign(sunOcclusion(local, vec3(0), sun, false).mul(coverage).oneMinus());
+        });
+        If(visible.greaterThan(0.001), () => {
+          const phase = fogSunResponse(dir.dot(sun).clamp(-1,1), sunDepth(point));
+          extra.addAssign(sunRGB.mul(phase, visible, weight, 0.23));
+        });
+        extra.addAssign(skyRGB.mul(weight, 0.73));
+      });
+      result.assign(radiance.mul(passed).add(extra.mul(share)));
+    });
+    return result;
+  }, { start: 'vec3', dir: 'vec3', distance: 'float', radiance: 'vec3', share: 'float', return: 'vec3' });
 }
 
 export function traceAir(landscape, view, viewToWorld, sunRGB, sunOcclusion, rotation, visibility, skyRGB, probe, sunDepth) {

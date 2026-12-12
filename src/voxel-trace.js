@@ -187,7 +187,7 @@ export function makeVoxelTrace(splitTreeShadows = false) {
     });
     return value;
   };
-  const makeQuery = forSun => traceFunction(([origin, direction, aperture, maxDistance, skipTrees]) => {
+  const makeQuery = (forSun, air) => traceFunction(([origin, direction, aperture, maxDistance, skipTrees]) => {
     const inv = step(0, direction).mul(2).sub(1).div(direction.abs().max(1e-7));
     const a = vec3(-EXTENT).sub(origin).mul(inv);
     const b = vec3(EXTENT).sub(origin).mul(inv);
@@ -195,6 +195,7 @@ export function makeVoxelTrace(splitTreeShadows = false) {
     const end = exit.x.min(exit.y).min(exit.z).min(maxDistance).toVar();
     const t = entry.x.max(entry.y).max(entry.z).max(CELL * 1.25).toVar();
     const result = vec4(0).toVar();
+    const moment = air ? float(0).toVar() : null;
     Loop(150, () => {
       If(t.greaterThanEqual(end).or(result.a.greaterThan(0.985)), () => { Break(); });
       const width = aperture.mul(t).max(CELL).toVar();
@@ -205,9 +206,17 @@ export function makeVoxelTrace(splitTreeShadows = false) {
       const alpha = sample.a.oneMinus().max(0.0001).pow(stride.div(width)).oneMinus();
       const weight = result.a.oneMinus().mul(alpha).toVar();
       result.rgb.addAssign(sample.rgb.mul(weight, HDR_RANGE).div(sample.a.max(0.0001)));
+      if (air) moment.addAssign(weight.mul(t));
       result.a.addAssign(weight);
       t.addAssign(stride);
     });
+    if (air) {
+      // The mip cone has no unique surface. Put its accumulated radiance
+      // at the opacity-weighted range. Sky continues on its own path.
+      If(result.a.greaterThan(0), () => {
+        result.rgb.assign(air(origin, direction, moment.div(result.a.max(1e-8)), result.rgb, result.a));
+      });
+    }
     return result;
   }, { origin: 'vec3', direction: 'vec3', aperture: 'float', maxDistance: 'float', skipTrees: 'bool', return: 'vec4' });
   function upload(packed, solidData) {
@@ -225,6 +234,7 @@ export function makeVoxelTrace(splitTreeShadows = false) {
       upload(bakeVoxels(triangles, volume.image.data, { solids: mask, treeStart, panes }), mask);
     },
     trace: makeQuery(false),
+    reflection: air => makeQuery(false, air),
     sunTrace: splitTreeShadows ? makeQuery(true) : null,
     dispose() { volume.dispose(); solids?.dispose(); },
   };

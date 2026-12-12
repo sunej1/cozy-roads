@@ -5,7 +5,7 @@ import { atmosphere } from './landscape.js';
 
 // Keep near geometry in the ray hierarchy. A distant reflection can see
 // ridges behind the camera and far beyond the last local triangle.
-export function terrainReflections(landscape, sunRGB, skyRGB, groundRGB) {
+export function terrainReflections(landscape, sunRGB, skyRGB, groundRGB, air) {
   const { skyProbe, mountainLight, clouds, terrainMaterial, sunDirection } = landscape;
   const target = new CubeRenderTarget(256, {
     type: HalfFloatType, generateMipmaps: true, minFilter: LinearMipmapLinearFilter,
@@ -53,7 +53,10 @@ export function terrainReflections(landscape, sunRGB, skyRGB, groundRGB) {
       const offset = delta.div(delta.length().div(0.85).max(1)).toVar();
       const b = offset.dot(direction);
       const t = b.pow2().add(offset.dot(offset).oneMinus()).sqrt().sub(b);
-      return cubeTexture(target.texture, direction.mul(t).add(offset)).level(lod).rgb;
+      const rgb = cubeTexture(target.texture, direction.mul(t).add(offset)).level(lod).rgb;
+      // Inverse range is zero on the sky. End that path at the edge
+      // of the local weather field, and nearer ones at the actual ridge.
+      return air ? air(position, direction, t.div(invRange.max(1e-6)), rgb, 1) : rgb;
     },
     update(renderer, position, climate) {
       const { horizon, low, haze, terrainRevision } = landscape;
