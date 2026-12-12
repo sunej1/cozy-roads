@@ -1,5 +1,6 @@
 import * as THREE from 'three/webgpu';
-import { attribute, color, materialColor, mix as blend, positionGeometry, smoothstep, uniform, vec3 } from 'three/tsl';
+import { Fn, attribute, color, materialNormal, materialColor, mix as blend, positionGeometry, smoothstep, uniform, vec3 } from 'three/tsl';
+import { driftNormal } from './snow-optics.js';
 import { clamp, mix, noise, ROAD_EDGE, smooth } from './route.js';
 
 const STEP = 0.2,
@@ -135,6 +136,11 @@ export class SnowSurface {
     // lighting buffers after its colour has faded out.
     this.material.opacityNode = coverage;
     this.material.maskNode = cover.x.greaterThan(0.015).and(coverage.greaterThan(0.001));
+    this.material.userData.snow = true;
+    this.material.normalNode = Fn((_, { context }) => {
+      if (!context.traceReflection) return materialNormal;
+      return driftNormal(positionGeometry.xz, materialNormal, cover.z.max(0).oneMinus());
+    }, 'vec3')();
     const fresh = blend(color('#b7c9d6'), color('#e2e9ed'), cover.y);
     this.material.roughnessNode = blend(0.92, 0.46, cover.z.max(0));
     this.material.colorNode = blend(fresh, color('#5b7286'), cover.z.max(0).mul(0.94)).mul(smoothstep(0.04, 0.28, cover.x).mul(0.16).add(0.84), materialColor.r);

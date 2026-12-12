@@ -1,3 +1,4 @@
+import { iceGlints } from './snow-optics.js';
 import { detailQuery } from './trace-detail.js';
 import { glossyLobe } from './trace-gloss.js';
 import { makeTracePass } from './trace-pass.js';
@@ -239,6 +240,12 @@ export function makeTraceLighting(renderer, scene, camera, landscape, requestFra
         sunDiffuse.assign(reflected.directDiffuse);
         sunSpecular.assign(reflected.directSpecular);
         lamps.assign(sunDiffuse.add(sunSpecular));
+        if (builder.material.userData.snow) {
+          const eye = viewToWorld.mul(vec4(positionViewDirection, 0)).xyz;
+          const loose = attribute('snowCover', 'vec3').z.max(0).oneMinus();
+          const glints = iceGlints(positionWorld.xz, normalWorld, sun, eye);
+          sunSpecular.addAssign(light.shadowColorNode.mul(glints, loose));
+        }
         const leaf = builder.material.leafCoverage;
         if (leaf) {
           // Add transmission after recording the lamps so the same solar

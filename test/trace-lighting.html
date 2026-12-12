@@ -5,7 +5,8 @@
 <pre></pre>
 <script type="module">
 import { PerspectiveCamera, Vector3, WebGLCoordinateSystem, Matrix4, Scene, HalfFloatType, NearestFilter, NodeMaterial, QuadMesh, RenderTarget, WebGPURenderer } from 'three/webgpu';
-import { float, Fn, screenUV, texture, uniform, vec3, vec4 } from 'three/tsl';
+import { float, Fn, screenUV, texture, uniform, vec2, vec3, vec4 } from 'three/tsl';
+import { driftNormal, iceGlints } from '../src/snow-optics.js';
 import { detailQuery } from '../src/trace-detail.js';
 import { rainSlope } from '../src/rain-surface.js';
 import { rainBeam } from '../src/trace-air.js';
@@ -103,6 +104,48 @@ async function checkDetail(renderer) {
     target.dispose();
     trace.dispose();
     pack.dispose();
+  }
+}
+
+async function checkSnow(renderer) {
+  const width = 384, height = 192;
+  const material = new NodeMaterial();
+  const slide = uniform(0), elevation = uniform(0.4), loose = uniform(1);
+  material.fragmentNode = Fn(() => {
+    const p = screenUV.mul(vec2(4, 2)).sub(2).toVar();
+    p.x.addAssign(slide);
+    const n = driftNormal(p, vec3(0,1,0), loose);
+    const sun = vec3(-0.9,elevation,0).normalize();
+    const glints = iceGlints(p, n, sun, vec3(0,0.6,0.8));
+    return vec4(glints, n.xz.add(0.5), 1);
+  })();
+  const quad = new QuadMesh(material);
+  const target = new RenderTarget(width, height, { depthBuffer: false });
+  renderer.setRenderTarget(target);
+  try {
+    let first;
+    for (const [x, y, powder] of [[0,0.4,1], [1,0.4,1], [0,-1,1], [0,-1,0]]) {
+      slide.value = x*4/width;
+      elevation.value = y;
+      loose.value = powder;
+      quad.render(renderer);
+      const pixels = await renderer.readRenderTargetPixelsAsync(target, 0, 0, width, height);
+      let bright = 0, moved = 0, slopes = 0;
+      for (let j = 0; j < height; j++) for (let i = 0; i < width-1; i++) {
+        const k = (i+j*width)*4;
+        if (pixels[k] > 3) bright++;
+        if (Math.abs(pixels[k+1]-128) > 2 || Math.abs(pixels[k+2]-128) > 2) slopes++;
+        if (x && Math.abs(first[k+4]-pixels[k]) > 1) moved++;
+      }
+      if ((y > 0 ? bright < 15 || bright > 1200 : bright) || moved > 3 ||
+          (powder ? slopes < 1000 : slopes)) throw new Error('Snow optics ' + [x,y,powder,bright,moved,slopes]);
+      first ??= pixels;
+    }
+    log('Snow glint registration, shadow and compaction passed');
+  } finally {
+    renderer.setRenderTarget(null);
+    material.dispose();
+    target.dispose();
   }
 }
 
@@ -539,6 +582,7 @@ try {
       log(forceWebGL ? 'WebGL 2' : 'WebGPU');
       await checkBands(renderer);
       await checkDetail(renderer);
+      await checkSnow(renderer);
       await checkRainSurface(renderer);
       await checkWater(renderer);
       await checkSun(renderer);
