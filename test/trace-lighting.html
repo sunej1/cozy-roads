@@ -460,7 +460,8 @@ async function checkDiffuse(renderer) {
 
 async function checkExposure(renderer) {
   const light = uniform(0.18);
-  const meter = makeExposure(renderer, vec3(light));
+  const darkScene = uniform(0);
+  const meter = makeExposure(renderer, vec3(light), darkScene);
   const material = new NodeMaterial();
   material.fragmentNode = vec4(vec3(meter.gain.div(4)), 1);
   const quad = new QuadMesh(material);
@@ -481,8 +482,11 @@ async function checkExposure(renderer) {
     await new Promise(resolve => setTimeout(resolve, 75));
     const transition = await sample(2, false);
     const bright = await sample(2, true);
+    darkScene.value = 1;
     const night = await sample(0.001, true, 0.29);
-    const values = [neutral, dark, transition, bright, night];
+    const lamps = await sample(12, true, 0.29);
+    if (!(lamps > 0 && lamps < 0.12 && bright > 0.58)) throw new Error('Night glare exposure ' + [bright, lamps]);
+    const values = [neutral, dark, transition, bright, night, lamps];
     if (Math.abs(neutral - 1) > 0.025 || !(dark > night && night > 1 && dark > transition && transition > bright && bright < 1)) {
       throw new Error('Exposure values ' + values);
     }

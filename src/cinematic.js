@@ -98,7 +98,10 @@ export function cinematicFinish(renderer, camera, landscape, beauty, fogged, mot
   const resolve = taau(shaded, depth, motion, camera);
   resolve.currentFrameWeight = 0.105;
   // Moving drops need current-frame color; the scene depth behind them belongs to the background.
-  const scene = mix(resolve.rgb, base.rgb.add(highlight), rainMask);
+  // A drop over a lit shaft still sees the volume in front of the road.
+  // Using bare surface colour here cuts black lines through the shaft.
+  const current = traced ? fogged : base.rgb;
+  const scene = mix(resolve.rgb, current.add(highlight), rainMask);
   const result = vec4(traced ? cameraResponse(scene, exposure, landscape.night) : scene, 1);
   const pipeline = new RenderPipeline(renderer, result);
   let powder;

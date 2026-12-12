@@ -408,10 +408,14 @@ export function makeTraceLighting(renderer, scene, camera, landscape, requestFra
     return sum.div(weight.max(0.001));
   });
   const shaded = base.rgb.add(correction().mul(base.rgb.add(0.035))).max(0);
-  const exposure = makeExposure(renderer, base);
+  const exposure = makeExposure(renderer, base, landscape.night);
+  // Night views can be dominated by foreground scatter absent from the
+  // opaque pass. Meter that same lit image after all trace bands finish.
+  const full = temporal ? makeTracePass(compute(true)) : null;
+  const filmExposure = full ? makeExposure(renderer, mix(base.rgb, full.output.rgb, landscape.night), landscape.night) : null;
   const finalColor = fxaa(vec4(cameraResponse(shaded, exposure.gain, landscape.night), 1));
   const main = new RenderPipeline(renderer, finalColor);
-  let powder, cinematic, full;
+  let powder, cinematic;
   let sampleIndex = 0;
   const draw = async (useCinematic, reset) => {
     if (reset) sampleIndex = 0;
@@ -424,8 +428,7 @@ export function makeTraceLighting(renderer, scene, camera, landscape, requestFra
     phase.value = useCinematic ? (sampleIndex++ * 2.39996323) % (2 * Math.PI) : 0;
     if (useCinematic && temporal) {
       if (!cinematic) {
-        full = makeTracePass(compute(true));
-        cinematic = cinematicFinish(renderer, camera, landscape, beauty, full.output.rgb, motion, { source: full.output, exposure: exposure.gain });
+        cinematic = cinematicFinish(renderer, camera, landscape, beauty, full.output.rgb, motion, { source: full.output, exposure: filmExposure.gain });
       }
       if (reset) cinematic.resetHistory();
       cinematic.jitter();
@@ -568,13 +571,14 @@ export function makeTraceLighting(renderer, scene, camera, landscape, requestFra
       const mapping = renderer.toneMapping;
       renderer.toneMapping = AgXToneMapping;
       rain.blending = AdditiveBlending;
-      exposure.prepare(daylight[landscape.timeOfDay].ambient, next !== previousMode);
+      const meter = useCinematic && temporal ? filmExposure : exposure;
+      meter.prepare(daylight[landscape.timeOfDay].ambient, next !== previousMode);
       try {
         if (!await draw(useCinematic, next !== previousMode)) {
           previousMode = null;
           return;
         }
-        exposure.remember();
+        meter.remember();
       } finally {
         renderer.toneMapping = mapping;
         rain.blending = blending;

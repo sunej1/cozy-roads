@@ -3,7 +3,7 @@ import { Fn, Loop, float, ivec2, luminance, mix, rtt, screenUV, smoothstep, text
 
 // Meter the scene in stops. A centre-weighted geometric mean gives the road more
 // influence than the skyline, without letting a black tyre or bright lamp set exposure.
-export function makeExposure(renderer, beauty) {
+export function makeExposure(renderer, beauty, night = float(0)) {
   const options = { depthBuffer: false, type: HalfFloatType };
   const history = new RenderTarget(1, 1, options);
   const previous = texture(history.texture, vec2(0.5)).r;
@@ -12,7 +12,7 @@ export function makeExposure(renderer, beauty) {
   const grid = rtt(Fn(() => {
     const p = screenUV.sub(vec2(0.5, 0.58)).mul(vec2(2.2, 2.7));
     const weight = p.dot(p).negate().exp2();
-    const stops = luminance(beauty.rgb).clamp(0.003, 2).log2();
+    const stops = luminance(beauty.rgb).clamp(0.003, mix(2, 32, night)).log2();
     return vec4(stops.mul(weight), weight, 0, 1);
   })(), 32, 18, options);
   const meter = rtt(Fn(() => {
@@ -22,7 +22,9 @@ export function makeExposure(renderer, beauty) {
     });
     const mean = sum.x.div(sum.y.max(0.001));
     // Partial adaptation preserves the difference between daylight and night.
-    const target = middle.log2().sub(mean).mul(0.58).clamp(-0.72, maximum);
+    // Looking into a pair of lamps can fill the lower half of the frame
+    // with forward scatter. Let the iris close farther in that case.
+    const target = middle.log2().sub(mean).mul(0.58).clamp(mix(-0.72, -4.5, night), maximum);
     const rate = target.lessThan(previous).select(float(3.8), float(1.55));
     const change = elapsed.mul(rate).negate().exp().oneMinus().max(reset);
     return vec4(mix(previous, target, change), mean, target, 1);
