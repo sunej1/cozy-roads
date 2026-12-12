@@ -100,9 +100,9 @@ export function makeTraceLighting(renderer, scene, camera, landscape, requestFra
   const coat = vec3(0).toVar('traceCoatDirect'), priorCoat = vec3(0).toVar('tracePriorCoat');
   const specularSky = vec3(0).toVar('traceSpecularSky'), coatSky = vec3(0).toVar('traceCoatSky');
   const physical = material => material.isMeshStandardMaterial || material.isMeshStandardNodeMaterial;
-  // Both the fading snow surface and the car glass cover only part of the
-  // underlying colour. Scale their lighting correction by that same fraction.
-  const transparent = material => material.transparent && physical(material);
+  // Glass transmits a distinct surface behind it. The snow skirt instead
+  // blends two representations of the same ground and writes its depth.
+  const transparent = material => material.transparent && !material.depthWrite && physical(material);
   const coatTransmission = () => {
     const dotVH = clearcoatNormalView.dot(positionViewDirection).clamp(0, 1);
     return F_Schlick({ f0: vec3(0.04), f90: float(1), dotVH }).mul(clearcoat).oneMinus();
@@ -144,7 +144,7 @@ export function makeTraceLighting(renderer, scene, camera, landscape, requestFra
         code = coatCode(clearcoat, clearcoatRoughness);
       }
       if (transparent(material)) code = diffuseColor.a.clamp(0, 1).mul(127).round();
-      const share = sunlight.mul(fog, diffuseColor.a).div(withoutProbe.rgb.max(0.00001));
+      const share = sunlight.mul(fog, material.userData.snow ? 1 : diffuseColor.a).div(withoutProbe.rgb.max(0.00001));
       const packed = packResponse(roughness, metalness, share, material.leafCoverage?.greaterThan(0.5), code);
       return material.userData.traceDetail ? vec3(packed.xy, packed.z.negate()) : packed;
     }

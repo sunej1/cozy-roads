@@ -494,6 +494,11 @@ export class WorldView {
     this.night = uniform(0);
     this.seasonalGround = new SeasonalGround(scene, world, (s,x) => this.surfaceHeight(s,x), assets.leaf);
     this.snow = new SnowSurface(scene, world, (s,x) => this.surfaceHeight(s,x));
+    // The snow skirt and the terrain meet at the same height. Match their
+    // sky occlusion there, then transition to the raised surface's lighting.
+    const snowCoverage = this.snow.material.opacityNode;
+    this.snow.material.aoNode = Fn((_, { context }) => context.traceReflection
+      ? mixColor(this.canopy.ambient, 1, snowCoverage) : float(1), 'float')();
     aspenMaterial.maskNode = this.winter.lessThan(0.5).or(uv().x.greaterThan(0.73));
     // The fall palette is applied by instancing. Cancel it on pale bark and green-season leaves.
     const fallTint = this.autumn.mul(uv().x.lessThan(0.73));
