@@ -11,7 +11,7 @@ import { daylight } from './climate.js';
 import { traceFunction } from './trace-function.js';
 import { fxaa } from 'three/addons/tsl/display/FXAANode.js';
 import { AdditiveBlending, AgXToneMapping, Color, Matrix4, NearestFilter, NodeUpdateType, RenderPipeline, Vector3 } from 'three/webgpu';
-import { F_Schlick, Fn, If, Loop, clearcoat, clearcoatNormalView, clearcoatRoughness, context, diffuseColor, float, getViewPosition, int, metalness, mix, mrt, normalWorld, output, pass, positionView, positionViewDirection, positionWorld,
+import { F_Schlick, Fn, If, Loop, attribute, clearcoat, clearcoatNormalView, clearcoatRoughness, context, diffuseColor, float, getViewPosition, int, metalness, mix, mrt, normalWorld, output, pass, positionView, positionViewDirection, positionWorld,
   reflect, roughness, screenUV, smoothstep, uniform, vec2, vec3, vec4, velocity } from 'three/tsl';
 import { bakeTraceScene } from './trace-radiance.js';
 import { makeSoftwareTrace } from './software-trace.js';
@@ -113,7 +113,16 @@ export function makeTraceLighting(renderer, scene, camera, landscape, requestFra
     if (material.clearcoat > 0) probe = probe.mul(coatTransmission()).add(coatSky.mul(clearcoat));
     const p = positionWorld.sub(center).abs();
     const edge = smoothstep(44, 62, p.x.max(p.y, p.z)).oneMinus().mul(landscape.traceEnabled);
-    return vec4(output.rgb.sub(probe.mul(fog, edge)).max(0), output.a);
+    let radiance = output.rgb.sub(probe.mul(fog, edge)).max(0);
+    const retro = material.userData.retro;
+    if (retro) {
+      const mask = retro === 'sheet' ? attribute('retro', 'float') : float(1);
+      const eye = viewToWorld.mul(vec4(positionViewDirection, 0)).xyz;
+      const pigment = vec4(diffuseColor.rgb.mul(mask), 0);
+      const returned = lampReturn(positionWorld.sub(center), normalWorld, pigment, eye.negate(), retro);
+      radiance = radiance.add(returned.mul(fog));
+    }
+    return vec4(radiance, output.a);
   }, 'vec4')();
   const materialResponse = Fn((_, { material }) => {
     if (physical(material)) {
@@ -179,7 +188,8 @@ export function makeTraceLighting(renderer, scene, camera, landscape, requestFra
     });
     return result;
   }, { beam: 'float', source: 'vec3', offset: 'vec3', return: 'float' });
-  const illuminated = mesh.relitTrace(headlightBounce(landscape.weather, center, beamQuery));
+  const lampReturn = headlightBounce(landscape.weather, center, beamQuery);
+  const illuminated = mesh.relitTrace(lampReturn);
   const meshQuery = sceneQuery(illuminated, carMesh, toCar, min, max, 0.025, 0.025);
   const query = traceFunction(([p, normal, direction, aperture, distance, useCones]) => {
     const hit = vec4(0).toVar();

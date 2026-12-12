@@ -11,7 +11,7 @@ import { SeasonalGround } from './seasonal-ground.js';
 import { daylight, seasons } from './climate.js';
 import { updateOutcrops, outcropHeight } from './outcrops.js';
 import { Horizon, horizonRange } from './horizon.js';
-import { wayside } from './wayside.js';
+import { retroFaces, wayside } from './wayside.js';
 import { makeTreeImpostor, selectTreeLOD } from './tree-impostor.js';
 import { Treeline, timberline } from './treeline.js';
 import { meadowImpostor } from './meadow-impostor.js';
@@ -24,7 +24,8 @@ import { windTime, applyMeadowWind, deciduousTree, aspenMaterial, coniferMateria
 import { bandBounds, buildTerrain, buildWater, terrainBand, TERRAIN_STEP as STEP, tileSurface } from './terrain.js';
 
 const TREE_SHADOW_LAYER = 2;
-const paintMaterial = new THREE.MeshStandardMaterial({ vertexColors: true, roughness: 0.91 });
+const postMaterial = new THREE.MeshStandardMaterial({ vertexColors: true, roughness: 0.91 });
+postMaterial.userData.retro = 'sheet';
 const railMaterial = new THREE.MeshStandardMaterial({ color: 0x939e9c, metalness: 0.67, roughness: 0.58 });
 const mineral = new THREE.Color();
 const stone = new THREE.Color('#a7a6a1');
@@ -157,14 +158,14 @@ const railPost = new THREE.BoxGeometry(0.12, 1.06, 0.16);
 const roadPost = mergeGeometries([
   postPart(0.12, 0.92, 0.10, 0.40, '#cdd1c4'),
   postPart(0.128, 0.16, 0.107, 0.715, '#282e2e'),
-  postPart(0.076, 0.065, 0.116, 0.72, '#de8f48'),
+  postPart(0.076, 0.065, 0.116, 0.72, '#de8f48', true),
 ]);
 
-function postPart(width, height, depth, y, tint) {
+function postPart(width, height, depth, y, tint, lens = false) {
   const shape = new THREE.BoxGeometry(width, height, depth).translate(0, y, 0);
   const shade = new THREE.Color(tint);
   shape.setAttribute('color', new THREE.Float32BufferAttribute(Array.from({ length: shape.getAttribute('position').count }, () => shade.toArray()).flat(), 3));
-  return shape;
+  return retroFaces(shape, lens);
 }
 
 function makeBeam() {
@@ -373,7 +374,7 @@ function scatter(world, tile, chunkId, band, start, scans, conifer, rockMaterial
 
 function delineators(world, start, end) {
   const stride = 32;
-  const mesh = new THREE.InstancedMesh(roadPost, paintMaterial, Math.ceil((end - start) / stride) * 2);
+  const mesh = new THREE.InstancedMesh(roadPost, postMaterial, Math.ceil((end - start) / stride) * 2);
   let count = 0;
   for (let s = start + 12; s < end; s += stride) {
     for (const side of [-1, 1]) {
@@ -581,6 +582,7 @@ export class WorldView {
       ? mixColor(roadRough, 0.096, pool) : roadRough, 'float')();
     const paintGrain = texture(assets.pavement, positionWorld.xz.div(5.8)).r;
     this.markingMaterial = new THREE.MeshStandardNodeMaterial({ vertexColors: true, roughness: 0.91 });
+    this.markingMaterial.userData.retro = 'stripe';
     this.markingMaterial.colorNode = vec3(smoothstep(0.017, 0.085, paintGrain).mul(0.45).add(0.51));
     this.markingMaterial.roughnessNode = this.weather.rain.mul(-0.62).add(0.91);
     this.rockMaterial = makeBoulderMaterial(assets.bedrock);

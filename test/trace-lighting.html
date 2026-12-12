@@ -299,6 +299,38 @@ async function checkHeadlights(renderer) {
       }
       log('Rain beam passed with RGB ' + [r,g,b]);
     }
+    // Observe the same lit surface from just above a headlamp and from
+    // the side. A wall or a disabled headlamp must suppress the return.
+    const slope = uniform(0), mask = uniform(1);
+    const returned = headlightBounce(weather, vec3(0), visible);
+    material.fragmentNode = Fn(() => {
+      const ray = vec3(slope, 0, -1).normalize();
+      const sample = kind => returned(vec3(0,1,-8), vec3(0,0,1), vec4(vec3(mask),0), ray, kind).r;
+      return vec4(sample('sheet').div(1600), sample('stripe').div(160), 0, 1);
+    })();
+    material.needsUpdate = true;
+    let dry;
+    for (const [dx, wet, lit, shield, face] of [
+      [0,0,true,false,1], [0,1,true,false,1], [0.5,0,true,false,1],
+      [0,0,false,false,1], [0,0,true,true,1], [0,0,true,false,0],
+    ]) {
+      weather.setHeadlights(lit);
+      weather.rain.value = wet;
+      slope.value = dx;
+      mask.value = face;
+      mesh.update(new Float32Array(shield ? wall : road), 1);
+      quad.render(renderer);
+      const [sheet, stripe] = await renderer.readRenderTargetPixelsAsync(target, 0, 0, 4, 4);
+      if (dx || !lit || shield || !face) {
+        if (sheet+stripe !== 0) throw new Error('Stray return ' + [sheet,stripe]);
+      } else if (!wet) {
+        if (stripe < 40 || stripe >= 255 || sheet !== stripe) throw new Error('Dry return ' + [sheet,stripe]);
+        dry = stripe;
+      } else if (sheet !== dry || Math.abs(stripe / dry - 0.24) > 0.02) {
+        throw new Error('Wet return ' + [sheet,stripe]);
+      }
+    }
+    log('Headlamp return angle, wet paint, mask and occlusion passed');
   } finally {
     renderer.setRenderTarget(null);
     weather.ground.dispose();

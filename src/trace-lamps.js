@@ -1,5 +1,15 @@
 import { If, float, getDistanceAttenuation, smoothstep, uniform, vec3 } from 'three/tsl';
 
+// Extra return above the diffuse component. The squared chord between
+// surface-to-eye and surface-to-lamp stays accurate at small observation
+// angles. These are visual fits, not measured sheeting or paint grades.
+export function retroGain(incident, outgoing, stripe, rain) {
+  const chord = incident.add(outgoing).toVar();
+  const width = stripe ? 0.037 : 0.027;
+  const peak = stripe ? rain.mul(-0.76).add(1).mul(42) : float(420);
+  return peak.div(chord.dot(chord).div(width * width).add(1).pow2());
+}
+
 // Evaluate moving lights at a secondary surface. This contribution follows
 // the lamp pose every frame without waiting for a new static radiance bake.
 export function headlightBounce(weather, center, visibility) {
@@ -10,7 +20,7 @@ export function headlightBounce(weather, center, visibility) {
     intensity: uniform(light.color.clone().multiplyScalar(light.intensity / Math.PI)),
     range: float(light.distance), decay: float(light.decay),
   }));
-  return (point, normal, material, direction) => {
+  return (point, normal, material, direction, retro = null) => {
     const outgoing = vec3(0).toVar();
     If(weather.beam.greaterThan(0), () => {
       const surface = point.add(center).toVar();
@@ -27,7 +37,8 @@ export function headlightBounce(weather, center, visibility) {
         const beam = weather.lowBeam(ray).mul(spot, projected).toVar();
         If(beam.greaterThan(0.0001).and(distance.lessThan(range)), () => {
           const falloff = getDistanceAttenuation({ lightDistance: distance, cutoffDistance: range, decayExponent: decay });
-          outgoing.addAssign(intensity.mul(visibility(beam, origin, ray), falloff));
+          const gain = retro ? retroGain(incident, direction.negate(), retro === 'stripe', weather.rain) : 1;
+          outgoing.addAssign(intensity.mul(visibility(beam, origin, ray), falloff, gain));
         });
       }
     });

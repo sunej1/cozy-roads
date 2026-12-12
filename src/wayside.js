@@ -5,6 +5,8 @@ import { CHUNK_LENGTH, noise, randomFor, roadBend, ROAD_EDGE } from './route.js'
 import { gravelWidth, tileSurface } from './terrain.js';
 
 const timber = new THREE.MeshStandardMaterial({ vertexColors: true, roughness: 0.96 });
+const markerMaterial = timber.clone();
+markerMaterial.userData.retro = 'sheet';
 const rushMaterial = new THREE.MeshStandardMaterial({ vertexColors: true, roughness: 0.93, side: THREE.DoubleSide });
 const pose = new THREE.Object3D();
 const up = new THREE.Vector3(0, 1, 0);
@@ -81,10 +83,22 @@ function bendMarker() {
   arrow.closePath();
   const faces = new THREE.ExtrudeGeometry(arrow, { depth: 0.062, bevelEnabled: false }).translate(0, 1.54, -0.031);
   return mergeGeometries([
-    board(0, 0.72, 0, 0.075, 1.65, 0.07, '#767a70').toNonIndexed(),
-    board(0, 1.54, 0, 0.68, 0.83, 0.056, '#d7a53b').toNonIndexed(),
-    stain(faces, '#272b28'),
+    retroFaces(board(0, 0.72, 0, 0.075, 1.65, 0.07, '#767a70').toNonIndexed(), false),
+    retroFaces(board(0, 1.54, 0, 0.68, 0.83, 0.056, '#d7a53b').toNonIndexed(), true),
+    retroFaces(stain(faces, '#272b28'), false),
   ]);
+}
+
+// The sheeting covers the broad faces only. Keep the mask with the vertices
+// so the support, black arrow and edges can share a draw with the reflector.
+export function retroFaces(shape, enabled) {
+  const normal = shape.getAttribute('normal');
+  const retro = new Float32Array(normal.count);
+  if (enabled) {
+    for (let i = 0; i < normal.count; i++) retro[i] = Math.abs(normal.getZ(i));
+  }
+  shape.setAttribute('retro', new THREE.BufferAttribute(retro, 1));
+  return shape;
 }
 const marker = bendMarker();
 
@@ -235,7 +249,7 @@ export function wayside(world, tile, id, rock, rockMaterial) {
       place(cobbles, x, Math.min(y - h * 0.20, foot + h * 0.18), s, yaw, size * 1.22, h, size * 0.84);
     }
   }
-  batch('Bend markers', marker, timber, signs);
+  batch('Bend markers', marker, markerMaterial, signs);
   batch('Overlook bench', bench, benchMaterial, seats);
   batch('Parking stops', sleeper, timber, stops);
   batch('Bank rushes', rushes, rushMaterial, blades);
