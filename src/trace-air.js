@@ -6,40 +6,69 @@ function phase(cosine, g) {
   return float(1 - g*g).div(float(1 + g*g).sub(cosine.mul(2*g)).pow(1.5));
 }
 
+// Clip a camera ray against the five outer planes of the dipped beam.
+// The side and elevation limits include the near-field offsets in lowBeam.
+// Clipping before the angle transform matters when only a tiny part of the
+// line of sight crosses the cutoff. Otherwise a single stratum can carry
+// almost the entire integral, especially when looking into the headlights.
+function beamInterval(weather, delta, ray, reach) {
+  const near = float(0).toVar(), far = float(1).toVar();
+  const clip = (plane, margin) => {
+    const a = float(margin).sub(delta.dot(plane)).toVar();
+    const b = a.add(ray.dot(plane).mul(reach)).toVar();
+    const crossing = a.abs().div(a.abs().add(b.abs()).max(1e-8)).toVar();
+    near.assign(a.lessThan(0).select(near.max(crossing), near));
+    far.assign(b.lessThan(0).select(a.lessThan(0).select(0, far.min(crossing)), far));
+  };
+  clip(weather.aim, 0);
+  const span = weather.aim.mul(0.49);
+  clip(span.add(weather.right), 0.11);
+  clip(span.sub(weather.right), 0.11);
+  clip(weather.aim.mul(0.025).sub(weather.up), 0.025 * 0.3);
+  clip(weather.aim.mul(0.38).add(weather.up), 0.38 * 0.3);
+  return { near: near.mul(reach), far: far.mul(reach) };
+}
+
 // Equiangular sampling, Kulla and Fajardo (2012). At the foot of the
 // perpendicular to the viewing ray the inverse-square source is brightest.
 // Integrating in angle cancels that singularity. A finite aperture makes
 // the on-axis case continuous when the eye looks straight into a lamp.
 export function rainBeam(weather, eye, ray, reach, jitter, extinction, visibility) {
   const glow = vec3(0).toVar();
-  const count = 24;
+  const count = 48;
   for (const { light, origin } of weather.headlights) {
     const source = uniform(light.color.clone().multiplyScalar(light.intensity/(4*Math.PI)));
     const delta = origin.sub(eye).toVar();
     const middle = delta.dot(ray).toVar();
     const perpendicular = delta.sub(ray.mul(middle)).toVar();
     const distance = perpendicular.dot(perpendicular).add(0.10 ** 2).sqrt().toVar();
-    const start = middle.negate().div(distance).atan().toVar();
-    const step = reach.sub(middle).div(distance).atan().sub(start).div(count).toVar();
+    const { near, far } = beamInterval(weather, delta, ray, reach);
+    const start = near.sub(middle).div(distance).atan().toVar();
+    const step = far.sub(middle).div(distance).atan().sub(start).max(0).div(count).toVar();
     const sum = float(0).toVar();
     const axis = weather.aim.sub(weather.up.mul(0.035)).normalize();
     const cone = Math.cos(light.angle), core = Math.cos(light.angle * (1 - light.penumbra));
-    Loop(count, ({ i }) => {
-      const angle = start.add(step.mul(float(i).add(jitter)));
-      const along = angle.tan().mul(distance).toVar();
-      const offset = ray.mul(along).sub(perpendicular).toVar();
-      const r = offset.length().max(0.001).toVar();
-      const dir = offset.div(r).toVar();
-      const beam = weather.lowBeam(offset).mul(smoothstep(cone, core, dir.dot(axis))).toVar();
-      If(beam.greaterThan(0.0001).and(r.lessThan(light.distance)), () => {
-        const cosine = dir.dot(ray).negate().clamp(-1, 1);
-        const scatter = phase(cosine, 0.81).mul(0.82).add(phase(cosine, -0.32).mul(0.18));
-        const transmission = r.add(middle, along).mul(extinction).negate().exp();
-        const falloff = getDistanceAttenuation({
-          lightDistance: r, cutoffDistance: float(light.distance), decayExponent: float(light.decay),
+    If(step.greaterThan(0), () => {
+      Loop(count, ({ i }) => {
+        // Mirror the two offsets in each pair. Their first moment is
+        // exact even before temporal accumulation.
+        const shift = i.mod(2).equal(0).select(jitter, jitter.oneMinus());
+        const angle = start.add(step.mul(float(i).add(shift)));
+        const along = angle.tan().mul(distance).toVar();
+        const offset = ray.mul(along).sub(perpendicular).toVar();
+        const r = offset.length().max(0.001).toVar();
+        const dir = offset.div(r).toVar();
+        const beam = weather.lowBeam(offset).mul(smoothstep(cone, core, dir.dot(axis))).toVar();
+        If(beam.greaterThan(0.0001).and(r.lessThan(light.distance)), () => {
+          const cosine = dir.dot(ray).negate().clamp(-1, 1);
+          const scatter = phase(cosine, 0.81).mul(0.82).add(phase(cosine, -0.32).mul(0.18));
+          const transmission = r.add(middle, along).mul(extinction).negate().exp();
+          const falloff = getDistanceAttenuation({
+            lightDistance: r, cutoffDistance: float(light.distance), decayExponent: float(light.decay),
+          });
+          const jacobian = along.pow2().add(distance.pow2()).div(distance);
+          sum.addAssign(visibility(beam, origin, offset).mul(transmission, scatter, falloff, jacobian));
         });
-        const jacobian = along.pow2().add(distance.pow2()).div(distance);
-        sum.addAssign(visibility(beam, origin, offset).mul(transmission, scatter, falloff, jacobian));
       });
     });
     glow.addAssign(source.mul(sum, step, extinction, 0.91));
