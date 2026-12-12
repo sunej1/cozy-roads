@@ -1,3 +1,4 @@
+import { rainPhase } from './rain-phase.js';
 import * as THREE from 'three/webgpu';
 import { Break, cameraPosition, color, dot, float, Fn, If, Loop, positionWorld, smoothstep, texture, texture3D, uniform, varying, vec3, vec4, vertexIndex } from 'three/tsl';
 import { randomFor } from './route.js';
@@ -72,7 +73,7 @@ export class Weather {
           const offset = p.sub(origin).toVar();
           const lit = visibleBeam(this.lowBeam(offset), origin, offset);
           const forward = dot(offset.normalize(), toEye).clamp(-1, 1);
-          const phase = float(0.64).div(float(1.36).sub(forward.mul(1.2)).pow(1.5));
+          const phase = rainPhase(forward);
           const glint = lit.mul(phase, 26).div(offset.dot(offset).add(1));
           radiance.addAssign(color('#ffe6bd').mul(glint));
         }

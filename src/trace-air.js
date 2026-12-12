@@ -1,3 +1,4 @@
+import { rainPhase } from './rain-phase.js';
 import { Break, Fn, If, Loop, float, getDistanceAttenuation, interleavedGradientNoise, mix, screenCoordinate, smoothstep, uniform, vec3, vec4 } from 'three/tsl';
 
 // The directional light is already divided by pi. This is 4pi times
@@ -39,13 +40,14 @@ export function rainBeam(weather, eye, ray, reach, jitter, extinction, visibilit
   for (const { light, origin } of weather.headlights) {
     const source = uniform(light.color.clone().multiplyScalar(light.intensity/(4*Math.PI)));
     const delta = origin.sub(eye).toVar();
+    const sourceDensity = delta.length().mul(-1/86).exp().toVar();
     const middle = delta.dot(ray).toVar();
     const perpendicular = delta.sub(ray.mul(middle)).toVar();
     const distance = perpendicular.dot(perpendicular).add(0.10 ** 2).sqrt().toVar();
     const { near, far } = beamInterval(weather, delta, ray, reach);
     const start = near.sub(middle).div(distance).atan().toVar();
     const step = far.sub(middle).div(distance).atan().sub(start).max(0).div(count).toVar();
-    const sum = float(0).toVar();
+    const sum = vec3(0).toVar();
     const axis = weather.aim.sub(weather.up.mul(0.035)).normalize();
     const cone = Math.cos(light.angle), core = Math.cos(light.angle * (1 - light.penumbra));
     If(step.greaterThan(0), () => {
@@ -61,8 +63,16 @@ export function rainBeam(weather, eye, ray, reach, jitter, extinction, visibilit
         const beam = weather.lowBeam(offset).mul(smoothstep(cone, core, dir.dot(axis))).toVar();
         If(beam.greaterThan(0.0001).and(r.lessThan(light.distance)), () => {
           const cosine = dir.dot(ray).negate().clamp(-1, 1);
-          const scatter = phase(cosine, 0.81).mul(0.82).add(phase(cosine, -0.32).mul(0.18));
-          const transmission = r.add(middle, along).mul(extinction).negate().exp();
+          const scatter = rainPhase(cosine);
+          // Both legs travel through the same local shower. The view
+          // leg integrates exactly. Simpson's rule follows the density
+          // along the oblique segment from the finite lamp to the drop.
+          const t = middle.add(along).max(0).toVar();
+          const density = t.mul(-1/86).exp().toVar();
+          const midpoint = delta.add(ray.mul(t)).length().mul(-0.5/86).exp();
+          const opticalPath = density.oneMinus().mul(86)
+            .add(sourceDensity.add(midpoint.mul(4), density).mul(r, 1/6));
+          const transmission = opticalPath.mul(extinction).negate().exp().mul(density);
           const falloff = getDistanceAttenuation({
             lightDistance: r, cutoffDistance: float(light.distance), decayExponent: float(light.decay),
           });
@@ -91,7 +101,9 @@ export function traceAir(landscape, view, viewToWorld, sunRGB, sunOcclusion, rot
       // Local shower with an exponential density envelope. Integrate it to
       // the actual receiver. A distant peak should see only the thickness
       // of this shower. The rolling fog has its own extinction and lamps.
-      const extinction = weather.rain.mul(0.0048);
+      // ITU-R P.1817-1 strong rain (25 mm/h). Convert 6.9 dB/km of
+      // power attenuation to the natural exponential per metre.
+      const extinction = weather.rain.mul(6.9 * Math.LN10 / 10000);
       const length = view.length().mul(-1/86).exp().oneMinus().mul(86);
       rainThrough.assign(length.mul(extinction).negate().exp());
       const ambient = skyRGB.mul(mix(vec3(0.81), vec3(0.116, 0.195, 0.38), landscape.night));
