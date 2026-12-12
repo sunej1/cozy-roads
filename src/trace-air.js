@@ -19,6 +19,57 @@ export function fogTransmission(start, offset, densityAt) {
   return total.mul(offset.length(), -1/8).exp();
 }
 
+// A point on the 88 m camera march has at least 360 m left in the
+// snapped fog field. Follow the slope of the actual bank toward the sun.
+// Midpoints of quadratic intervals resolve the layer closest to the eye.
+export function solarDepth(point, sun, densityAt) {
+  const depth = float(0).toVar(), near = float(0).toVar();
+  Loop(24, ({ i }) => {
+    const far = float(i).add(1).div(24).pow2().mul(360).toVar();
+    const pos = point.add(sun.mul(near.add(far).mul(0.5)));
+    depth.addAssign(densityAt(pos).mul(far.sub(near)));
+    near.assign(far);
+  });
+  return depth;
+}
+
+// HG + Draine fit for 8 micrometre droplets (Jendersie & d’Eon, 2023).
+// The diameter is a choice for the rolling ground fog, separate from rain.
+const d = 8;
+const narrow = Math.exp(-0.0990567 / (d - 1.67154));
+const broad = Math.exp(-2.20679 / (d + 3.91029)) - 0.428934;
+const alpha = Math.exp(3.62489 - 8.29288 / (d + 5.52825));
+const fraction = Math.exp(-0.599085 / (d - 0.641583)) - 0.665888;
+const meanD = broad * (1 + alpha * (3 + 2*broad*broad)/5) / (1 + alpha * (1 + 2*broad*broad)/3);
+const mean = narrow * (1 - fraction) + meanD * fraction;
+
+function lobe(cosine, g) {
+  // Keep the very small denominator well-conditioned looking into the sun.
+  const r = g.oneMinus();
+  return r.mul(g.add(1)).div(r.pow2().add(cosine.oneMinus().mul(2, g)).pow(1.5));
+}
+
+export function fogSunResponse(cosine, depth) {
+  // Approximate collisions on the light leg as two independent Poisson
+  // processes. E[g^N] = exp(rate * (g-1)). Keeping paths with no wide
+  // deflection separate preserves the halo even in an optically thick bank.
+  const collisions = depth.mul(0.97).toVar();
+  const rate = collisions.mul(fraction).toVar();
+  const zero = rate.negate().exp().toVar();
+  const axial = collisions.mul((1 - fraction)*(narrow - 1)).exp().toVar();
+  const peak = lobe(cosine, axial.mul(narrow));
+  const g = axial.mul(broad).toVar();
+  const a = axial.pow2().mul(alpha);
+  const draine = lobe(cosine, g).mul(cosine.pow2().mul(a).add(1))
+    .div(g.pow2().mul(2).add(1).mul(a, 1/3).add(1));
+  // Replace higher orders with a normalized lobe matching the conditional
+  // first moment given at least one wide deflection before this parcel.
+  const wideMoment = rate.mul(meanD - 1).exp().sub(zero).div(zero.oneMinus().max(1e-6));
+  const tail = lobe(cosine, wideMoment.mul(axial, mean));
+  const survival = depth.mul(-0.03).exp();
+  return mix(tail, mix(peak, draine, fraction), zero).mul(survival);
+}
+
 // Clip a camera ray against the five outer planes of the dipped beam.
 // The side and elevation limits include the near-field offsets in lowBeam.
 // Clipping before the angle transform matters when only a tiny part of the
@@ -110,7 +161,7 @@ export function scatteredBeam(weather, eye, ray, reach, jitter, extinction, visi
   return glow;
 }
 
-export function traceAir(landscape, view, viewToWorld, sunRGB, sunOcclusion, rotation, visibility, skyRGB, probe) {
+export function traceAir(landscape, view, viewToWorld, sunRGB, sunOcclusion, rotation, visibility, skyRGB, probe, sunDepth) {
   const { weather, mountainLight, clouds, sunDirection: sun, traceCenter } = landscape;
   return Fn(() => {
     const scatter = float(0).toVar(), passed = float(1).toVar();
@@ -118,7 +169,7 @@ export function traceAir(landscape, view, viewToWorld, sunRGB, sunOcclusion, rot
     const ray = viewToWorld.mul(vec4(view, 0)).xyz.normalize().toVar();
     const reach = view.length().min(88).toVar();
     const cos = ray.dot(sun).clamp(-1, 1).toVar();
-    const response = phase(cos, 0.73).mul(0.76).add(phase(cos, -0.18).mul(0.24));
+    const response = phase(cos, 0.73).mul(0.76).add(phase(cos, -0.18).mul(0.24)).toVar();
     const jitter = interleavedGradientNoise(screenCoordinate.xy).add(rotation.div(2*Math.PI)).fract().toVar();
     const extra = vec3(0).toVar(), rainThrough = float(1).toVar();
     // ITU-R P.1817-1 strong rain (25 mm/h), 6.9 dB/km in natural units.
@@ -173,7 +224,13 @@ export function traceAir(landscape, view, viewToWorld, sunRGB, sunOcclusion, rot
           visible.mulAssign(blocked.mul(coverage).oneMinus());
         });
         // Analytic integral for constant density within a segment.
-        scatter.addAssign(weight.mul(visible));
+        const angular = float(response).toVar();
+        If(weather.fog.greaterThan(0).and(visible.greaterThan(0.001)), () => {
+          const depth = sunDepth(point).toVar();
+          const droplets = fogSunResponse(cos, depth);
+          angular.assign(mix(response.mul(depth.negate().exp()), droplets, mist.div(density.max(0.0001))));
+        });
+        scatter.addAssign(weight.mul(visible, angular));
         passed.mulAssign(transmission);
         near.assign(far);
         If(far.greaterThanEqual(reach).or(passed.lessThan(0.004)), () => { Break(); });
@@ -184,6 +241,6 @@ export function traceAir(landscape, view, viewToWorld, sunRGB, sunOcclusion, rot
       const densityAt = point => weather.mistAt(point, clouds.volume).density;
       extra.addAssign(scatteredBeam(weather, origin, ray, reach, jitter, extinction, visibility, densityAt, litFog));
     });
-    return vec4(sunRGB.mul(scatter, response, 0.23).add(extra), rainThrough);
+    return vec4(sunRGB.mul(scatter, 0.23).add(extra), rainThrough);
   })();
 }

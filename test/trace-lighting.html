@@ -5,7 +5,7 @@
 <pre></pre>
 <script type="module">
 import { PlaneGeometry, DataUtils, LinearFilter, DataTexture, RedFormat, FloatType, Vector2, PerspectiveCamera, Vector3, WebGLCoordinateSystem, Matrix4, Scene, HalfFloatType, NearestFilter, NodeMaterial, QuadMesh, RenderTarget, WebGPURenderer } from 'three/webgpu';
-import { bool, float, Fn, ivec2, screenUV, texture, uniform, vec2, vec3, vec4 } from 'three/tsl';
+import { bool, float, Fn, ivec2, Loop, screenUV, texture, uniform, vec2, vec3, vec4 } from 'three/tsl';
 import { clampFrameLoads } from '../src/cinematic.js';
 import { diffraction } from '../src/aperture.js';
 import { cloudLayer } from '../src/clouds.js';
@@ -16,7 +16,7 @@ import { driftNormal, iceGlints, snowVisibility } from '../src/snow-optics.js';
 import { detailQuery } from '../src/trace-detail.js';
 import { rainSlope, throughBead, windowBeads } from '../src/rain-surface.js';
 import { makeFrontLighting } from '../src/trace-front.js';
-import { fogTransmission, scatteredBeam, traceAir } from '../src/trace-air.js';
+import { fogSunResponse, fogTransmission, scatteredBeam, solarDepth, traceAir } from '../src/trace-air.js';
 import { makeSky, skyEnvironment } from '../src/landscape.js';
 import { terrainReflections } from '../src/trace-horizon.js';
 import { glossyLobe, paneOptics } from '../src/trace-gloss.js';
@@ -602,7 +602,7 @@ async function checkFogBounce(renderer) {
   const probe = () => vec4(opacity, 0, 0, opacity);
   const material = new NodeMaterial();
   material.fragmentNode = traceAir(landscape, vec3(0,0,-25), uniform(new Matrix4()), vec3(0),
-    () => float(0), float(0), v => v, vec3(0), probe);
+    () => float(0), float(0), v => v, vec3(0), probe, () => float(0));
   const quad = new QuadMesh(material), target = new RenderTarget(4,4,{ depthBuffer: false });
   renderer.setRenderTarget(target);
   try {
@@ -616,6 +616,46 @@ async function checkFogBounce(renderer) {
       }
     }
     log('Open, partially covered and enclosed fog banks passed');
+    // A sloping density field has an exact midpoint integral. Looking
+    // up through a thinning bank must transmit more than a level ray.
+    material.fragmentNode = Fn(() => {
+      const field = p => float(0.01).sub(p.y.mul(0.01/360)).max(0);
+      const up = solarDepth(vec3(0), vec3(0,1,0), field);
+      const level = solarDepth(vec3(0), vec3(1,0,0), field);
+      return vec4(up.div(5), level.div(5), 0, 1);
+    })();
+    material.needsUpdate = true;
+    quad.render(renderer);
+    const [up,level] = await renderer.readRenderTargetPixelsAsync(target, 0, 0, 4, 4);
+    if (Math.abs(up-255*1.8/5) > 1 || Math.abs(level-255*3.6/5) > 1) {
+      throw new Error('Solar fog path ' + [up,level]);
+    }
+    // Integrate the full sphere with extra resolution in the forward
+    // peak. Only absorption may remove energy as the column gets thicker.
+    const depth = uniform(0);
+    material.fragmentNode = Fn(() => {
+      const total = float(0).toVar();
+      Loop(512, ({ i }) => {
+        const t = float(i).add(0.5).div(512);
+        const cosine = t.pow(4).mul(-2).add(1);
+        total.addAssign(fogSunResponse(cosine, depth).mul(4/512, t.pow(3)));
+      });
+      const peak = fogSunResponse(float(1), depth);
+      const side = fogSunResponse(float(0), depth);
+      return vec4(total.mul(0.8), peak.log2().div(14), side, 1);
+    })();
+    material.needsUpdate = true;
+    let last = 256;
+    for (const tau of [0,1,4,8,16,30]) {
+      depth.value = tau;
+      quad.render(renderer);
+      const [energy,peak,side] = await renderer.readRenderTargetPixelsAsync(target, 0, 0, 4, 4);
+      if (Math.abs(energy-204*Math.exp(-0.03*tau)) > 2 || peak >= last || !side) {
+        throw new Error('Fog angular energy ' + [tau,energy,peak,side]);
+      }
+      last = peak;
+    }
+    log('Vertical and horizontal solar paths and droplet energy over six fog depths passed');
   } finally {
     renderer.setRenderTarget(null);
     material.dispose();

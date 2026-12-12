@@ -8,7 +8,7 @@ import { makeTracePass } from './trace-pass.js';
 import { waterLighting } from './trace-water.js';
 import { makeRearLighting } from './trace-rear.js';
 import { frontEmission, headlightBounce } from './trace-lamps.js';
-import { fogTransmission, traceAir } from './trace-air.js';
+import { fogTransmission, solarDepth, traceAir } from './trace-air.js';
 import { coatCode, packDiffuse, unpackDiffuse, packResponse, unpackResponse } from './trace-material.js';
 import { cameraResponse, makeExposure } from './exposure.js';
 import { daylight } from './climate.js';
@@ -266,6 +266,10 @@ export function makeTraceLighting(renderer, scene, camera, landscape, requestFra
   }, { beam: 'float', source: 'vec3', offset: 'vec3', return: 'float' });
   const front = makeFrontLighting(landscape.weather, beamQuery);
   const lampReturn = headlightBounce(landscape.weather, center, beamQuery);
+  const sunDepth = traceFunction(([point]) => {
+    const densityAt = p => landscape.weather.mistAt(p, landscape.clouds.volume).density;
+    return solarDepth(point, sun, densityAt);
+  }, { point: 'vec3', return: 'float' });
   // Sharp solar visibility for reflected pavement and the moving car.
   // Use the original visibility query to avoid recursive relighting.
   const secondarySun = traceFunction(([local]) => {
@@ -274,6 +278,9 @@ export function makeTraceLighting(renderer, scene, camera, landscape, requestFra
     If(visible.greaterThan(0.001), () => {
       const blocked = meshShadow(local, sun, sun, 0, 84, false).a;
       visible.mulAssign(blocked.oneMinus());
+      If(landscape.weather.fog.greaterThan(0), () => {
+        visible.mulAssign(sunDepth(world).negate().exp());
+      });
     });
     return visible.clamp(0, 1);
   }, { local: 'vec3', return: 'float' });
@@ -331,6 +338,12 @@ export function makeTraceLighting(renderer, scene, camera, landscape, requestFra
         sunDiffuse.assign(reflected.directDiffuse);
         sunSpecular.assign(reflected.directSpecular);
         lamps.assign(sunDiffuse.add(sunSpecular));
+        // Weather.mist covers only the path from the surface to the eye.
+        const direct = float(1).toVar();
+        If(landscape.weather.fog.greaterThan(0), () => {
+          direct.assign(sunDepth(positionWorld).negate().exp());
+        });
+        incident = incident.mul(direct);
         if (builder.material.userData.snow) {
           const eye = viewToWorld.mul(vec4(positionViewDirection, 0)).xyz;
           const loose = attribute('snowCover', 'vec3').z.max(0).oneMinus();
@@ -346,7 +359,7 @@ export function makeTraceLighting(renderer, scene, camera, landscape, requestFra
           const forward = viewToWorld.mul(vec4(positionViewDirection, 0)).xyz.dot(sun).negate().max(0);
           const scatter = forward.pow(5).mul(0.67).add(0.48);
           const filter = diffuseColor.rgb.clamp(0, 1).pow(1.16);
-          sunDiffuse.addAssign(light.shadowColorNode.mul(filter, leaf, opposite, scatter, 1/Math.PI));
+          sunDiffuse.addAssign(incident.mul(filter, leaf, opposite, scatter, 1/Math.PI));
         }
         reflected.directDiffuse = sunDiffuse;
         reflected.directSpecular = sunSpecular;
@@ -513,7 +526,7 @@ export function makeTraceLighting(renderer, scene, camera, landscape, requestFra
         specular.mul(transmission).add(top).mul(motion.z.abs())).sub(shadowed).mul(edge));
     });
     if (fullResolution) {
-      const air = traceAir(landscape, view, viewToWorld, sunRGB, sunOcclusion, phase, beamQuery, skyRGB, voxels.trace).toVar();
+      const air = traceAir(landscape, view, viewToWorld, sunRGB, sunOcclusion, phase, beamQuery, skyRGB, voxels.trace, sunDepth).toVar();
       return vec4(base.rgb.add(delta).mul(air.a).add(air.rgb).max(0), 1);
     }
     // Upsample the relative change in lighting. A bright leaf must not dye an adjacent dark pixel.

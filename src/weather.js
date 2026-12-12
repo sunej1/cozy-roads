@@ -153,7 +153,7 @@ export class Weather {
           inscatter.addAssign(lighting.mul(transmission, passed.oneMinus()));
           transmission.mulAssign(passed);
           near.assign(far);
-          If(far.greaterThanEqual(length).or(transmission.lessThan(0.012)), () => { Break(); });
+          If(far.greaterThanEqual(length).or(transmission.lessThan(context.filmMist ? 0.000001 : 0.012)), () => { Break(); });
         });
         result.rgb.assign(result.rgb.mul(transmission).add(inscatter));
       });
