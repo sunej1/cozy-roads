@@ -8,6 +8,11 @@ const SPAN = SIZE * CELL;
 // Keep the entire march inside the linearly filtered, snapped terrain grid.
 const FOG_RANGE = SPAN / 2 - CELL * 2;
 
+// Both the road and illuminated fog parcels use the same finite segment to the lamp.
+// Only a tracing pass provides a scene query. The ordinary renderer keeps its beam profile.
+const visibleBeam = Fn(([beam, origin, offset], { context }) =>
+  context.traceBeam?.(beam, origin, offset) ?? beam, 'float');
+
 export class Weather {
   constructor(scene) {
     this.fog = uniform(0);
@@ -23,7 +28,10 @@ export class Weather {
       light.visible = false;
       scene.add(light, light.target);
       const origin = uniform(light.position);
-      light.colorNode = Fn(() => this.lowBeam(positionWorld.sub(origin)));
+      light.colorNode = Fn(() => {
+        const offset = positionWorld.sub(origin).toVar();
+        return visibleBeam(this.lowBeam(offset), origin, offset);
+      });
       return { light, origin, side };
     });
     this.origin = uniform(new THREE.Vector2());
@@ -93,7 +101,7 @@ export class Weather {
               const offset = p.sub(origin).toVar();
               const range2 = dot(offset, offset);
               const beam = this.lowBeam(offset).div(range2.mul(0.014).add(1));
-              lighting.addAssign(color('#ffe6bd').mul(beam, 0.97));
+              lighting.addAssign(color('#ffe6bd').mul(visibleBeam(beam, origin, offset), 0.97));
             }
           });
           inscatter.addAssign(lighting.mul(transmission, passed.oneMinus()));

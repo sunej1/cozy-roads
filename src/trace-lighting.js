@@ -112,7 +112,23 @@ export function makeTraceLighting(renderer, scene, camera, landscape, requestFra
       .Else(() => blocked.assign(meshQuery(p, n, direction, 0.0093, 84, skipTrees).a));
     return blocked;
   }, { p: 'vec3', n: 'vec3', direction: 'vec3', skipTrees: 'bool', return: 'float' });
+  // Cast toward the receiving surface, omitting the chassis that houses each lamp.
+  // Rays stop just before the receiver to avoid a road face blocking its own light.
+  const beamQuery = traceFunction(([beam, source, offset]) => {
+    const result = float(beam).toVar();
+    const local = source.sub(center).toVar();
+    const distance = offset.length().toVar();
+    If(beam.greaterThan(0.0001).and(distance.greaterThan(0.15)).and(distance.lessThan(70))
+      .and(landscape.traceEnabled.greaterThan(0)), () => {
+      const end = local.add(offset).abs();
+      const coverage = smoothstep(50, 63, end.x.max(end.y, end.z, local.x.abs(), local.y.abs(), local.z.abs())).oneMinus();
+      const blocker = mesh.trace(local, offset.div(distance), 0, distance.sub(0.10), false);
+      result.mulAssign(blocker.a.mul(coverage).oneMinus());
+    });
+    return result;
+  }, { beam: 'float', source: 'vec3', offset: 'vec3', return: 'float' });
   beauty.contextNode = context({
+    traceBeam: (beam, origin, offset) => beamQuery(beam, origin, offset),
     getShadow(light) {
       if (light.light === landscape.sun || light.light === landscape.lowSun) solar.assign(light.shadowNode.x);
       return light.shadowColorNode;

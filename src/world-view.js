@@ -596,7 +596,13 @@ export class WorldView {
     this.mountainLight = mountainLight(world, this.sunDirection.value);
     const sunlight = this.mountainLight.visibility.mul(this.clouds.shadow);
     this.haze = uniform(1);
-    this.far = atmosphere(scene, this.mountainLight.visibilityAt, this.skyProbe.sample, this.haze);
+    // The terrain uses all 16 fragment texture slots. Move the low-frequency aerial
+    // sky sample to its vertices in traced passes to make room for the headlight BVH.
+    const aerialSky = Fn(([direction], builder) => {
+      const sky = this.skyProbe.sample(direction);
+      return builder.context.traceBeam && builder.material === this.terrainMaterial ? varying(sky) : sky;
+    }, 'vec3');
+    this.far = atmosphere(scene, this.mountainLight.visibilityAt, aerialSky, this.haze);
     const backlight = dot(positionWorld.sub(cameraPosition).normalize(), this.sunDirection).max(0).pow(3);
     for (const material of [grassMaterial, grassImpostor.material, bladeMaterial, flowerMaterial, aspenMaterial, ...broadleafSpecies.map(species => this.treeImpostors[species].material)]) {
       material.emissiveNode = diffuseColor.rgb.mul(backlight.mul(sunlight, 0.53).add(0.19).mul(this.airTint));
