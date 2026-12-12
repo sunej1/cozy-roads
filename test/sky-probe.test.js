@@ -70,7 +70,7 @@ test('rain hides the sun before capturing the sky and preserves the chosen time'
   };
   const view = new WorldView(new Scene(), assets, { seed: 1 }, new PerspectiveCamera());
   const discs = [];
-  view.skyProbe.update = () => discs.push(view.sky.showSunDisc.value);
+  view.skyProbe.update = () => discs.push(view.sky.solarVisibility.value);
 
   for (const time of Object.keys(daylight)) {
     view.weather.set(false, true);

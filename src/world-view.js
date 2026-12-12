@@ -929,7 +929,7 @@ export class WorldView {
     this.timeOfDay = time;
     this.skyLight.color.set(this.cozy.value ? '#e6d7ee' : '#c2d9f6').lerp(this.skyTint.value,0.35);
     this.skyLight.groundColor.set(plants.winter ? '#bfcee0' : '#938970');
-    this.sky.showSunDisc.value = 1 - this.weather.rain.value;
+    this.sky.solarVisibility.value = 1 - this.weather.rain.value;
     this.skyProbe.update(this.renderer, this.sky.position, this.skyLight.groundColor, light.ambient * 0.32, this.clouds.clock.value);
     this.skyLight.intensity = (this.cozy.value ? 1.14 : 0.82) * light.ambient;
     this.sun.color.set(light.sun);

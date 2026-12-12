@@ -1,4 +1,5 @@
 import * as THREE from 'three/webgpu';
+import { solarProfile } from './solar-disc.js';
 import { mirrorProjection } from './trace-water.js';
 import { RIVER_REACH } from './terrain.js';
 import { RELIEF_SIZE } from './highlands.js';
@@ -44,6 +45,9 @@ export function makeSky() {
   const sky = new SkyMesh();
   sky.scale.setScalar(2500);
   sky.sunPosition.value.copy(SUN).multiplyScalar(8000);
+  const sight = positionWorld.sub(cameraPosition).normalize();
+  sky.solarVisibility = sky.showSunDisc;
+  sky.showSunDisc = solarProfile(sight, sky.sunPosition.normalize()).mul(sky.solarVisibility);
   sky.turbidity.value = 2.2;
   sky.rayleigh.value = 1.85;
   sky.mieCoefficient.value = 0.004;

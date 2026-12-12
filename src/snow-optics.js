@@ -1,3 +1,4 @@
+import { SOLAR_RADIUS } from './solar-disc.js';
 import { Break, Fn, If, Loop, cameraViewMatrix, float, hash, int, mix, smoothstep, texture, vec2, vec3, vec4 } from 'three/tsl';
 
 function seed(cell) {
@@ -80,7 +81,7 @@ export function snowVisibility(snow, point, sun) {
     const weight = upper.select(t.yx.oneMinus(), t);
     const height = corner.add(right.sub(corner).mul(weight.x), top.sub(corner).mul(weight.y));
     const clearance = point.y.add(distance.mul(sun.y), 0.003).sub(height);
-    const penumbra = distance.mul(0.00465).add(0.002);
+    const penumbra = distance.mul(SOLAR_RADIUS).add(0.002);
     visibility.assign(visibility.min(smoothstep(penumbra.negate(), penumbra, clearance)));
     If(visibility.lessThanEqual(0), () => { Break(); });
   });

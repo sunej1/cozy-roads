@@ -1,3 +1,4 @@
+import { SOLAR_RADIUS } from './solar-disc.js';
 import { If, Loop, float, int, mix, reflect, vec3, vec4 } from 'three/tsl';
 import { traceFunction } from './trace-function.js';
 
@@ -101,7 +102,7 @@ export function vehicleReflection({ terminal, distant, toWorld, scale, phase, ra
       const reflected = sample(pos, n, v, tangent, bitangent, rough, f0, rotation, ambient);
       // The sun uniform already includes 1/pi. Broaden the GGX peak
       // by the angular radius of the source for smooth trim and mirrors.
-      const a2 = rough.pow4().add(0.00465**2).toVar();
+      const a2 = rough.pow4().add(SOLAR_RADIUS**2).toVar();
       const sum = v.add(sun);
       const h = sum.div(sum.length().max(1e-6)).toVar();
       const nh = n.dot(h).clamp(0,1);

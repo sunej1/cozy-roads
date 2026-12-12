@@ -1,3 +1,4 @@
+import { solarOffset } from './solar-disc.js';
 import { GreaterEqualCompare } from 'three/webgpu';
 import { Fn, Loop, float, texture, vec2 } from 'three/tsl';
 
@@ -9,7 +10,7 @@ export function canopyVisibility(visibilityAt) {
   Loop(pairs, ({ i }) => {
     const index = float(i);
     const angle = index.mul(Math.PI * 0.61803398875);
-    const radius = index.add(0.5).div(pairs).sqrt().mul(0.00465);
+    const radius = solarOffset(index.add(0.5).div(pairs));
     const offset = vec2(angle.cos(), angle.sin()).mul(radius).toVar();
     // Stratify interval boundaries so moving a leaf through a nominal
     // boundary does not switch the entire disc to another radius at once.

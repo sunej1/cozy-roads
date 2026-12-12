@@ -1,3 +1,4 @@
+import { SOLAR_RADIUS, solarOffset } from './solar-disc.js';
 import { throughBead, windowBeads } from './rain-surface.js';
 import { makeFrontLighting } from './trace-front.js';
 import { iceGlints, snowVisibility } from './snow-optics.js';
@@ -336,8 +337,8 @@ export function makeTraceLighting(renderer, scene, camera, landscape, requestFra
   const query = chooseQuery(meshQuery);
   const sunOcclusion = traceFunction(([p, n, direction, skipTrees]) => {
     const blocked = float(0).toVar();
-    If(method.equal(1), () => { blocked.assign(coneSun(p, n, direction, 0.0093, 84, skipTrees).a); })
-      .Else(() => { blocked.assign(meshShadow(p, n, direction, 0.0093, 84, skipTrees).a); });
+    If(method.equal(1), () => { blocked.assign(coneSun(p, n, direction, 2*SOLAR_RADIUS, 84, skipTrees).a); })
+      .Else(() => { blocked.assign(meshShadow(p, n, direction, 2*SOLAR_RADIUS, 84, skipTrees).a); });
     return blocked;
   }, { p: 'vec3', n: 'vec3', direction: 'vec3', skipTrees: 'bool', return: 'float' });
   const transfer = reflectionAir(landscape, viewToWorld.mul(vec4(0,0,0,1)).xyz, skyRGB, sunRGB, sunDepth, sunOcclusion);
@@ -517,7 +518,7 @@ export function makeTraceLighting(renderer, scene, camera, landscape, requestFra
         const blocked = float(0).toVar();
         Loop({ start: int(0), end: diskCount, type: 'int' }, ({ i }) => {
           // The sun subtends about 0.53 degrees. Blocker separation sets the penumbra.
-          const radius = float(i).add(radial.mul(diskCount.greaterThan(1))).div(float(diskCount)).sqrt().mul(0.00465);
+          const radius = solarOffset(float(i).add(radial.mul(diskCount.greaterThan(1))).div(float(diskCount)));
           const angle = float(i).mul(2.39996323).add(phase);
           const direction = sun.add(landscape.shadowRight.mul(angle.cos(), radius),
             landscape.shadowUp.mul(angle.sin(), radius)).normalize().toVar();

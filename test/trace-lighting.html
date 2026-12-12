@@ -8,6 +8,7 @@ import { Data3DTexture, RGFormat, RepeatWrapping, PlaneGeometry, DataUtils, Line
 import { bool, float, Fn, ivec2, Loop, screenUV, texture, uniform, vec2, vec3, vec4 } from 'three/tsl';
 import { clampFrameLoads } from '../src/cinematic.js';
 import { diffraction } from '../src/aperture.js';
+import { SOLAR_RADIUS, solarOffset, solarProfile } from '../src/solar-disc.js';
 import { starLight } from '../src/night-sky.js';
 import { cloudLayer } from '../src/clouds.js';
 import { CLOUD_BOTTOM, CLOUD_TOP, CLOUD_WIDTH, CLOUD_LAYERS } from '../src/cloud-field.js';
@@ -1360,6 +1361,40 @@ async function checkAperture(renderer) {
   }
 }
 
+async function checkSolarProfile(renderer) {
+  // Integrate the visible disc as well as its sampled shadow distribution.
+  // r^2 should average 1/(2+alpha/2) for an intensity proportional to mu^alpha.
+  const width = 64, radius = uniform(17), shift = uniform(0);
+  const xy = screenUV.sub(0.5).mul(width).add(shift).mul(SOLAR_RADIUS).div(radius);
+  const dir = vec3(xy,1).normalize();
+  const mat = new NodeMaterial();
+  const angle = solarOffset(screenUV.x).div(SOLAR_RADIUS);
+  mat.fragmentNode = vec4(solarProfile(dir,vec3(0,0,1)), angle.pow2());
+  const target = new RenderTarget(width,width,{type:HalfFloatType,depthBuffer:false});
+  const quad = new QuadMesh(mat);
+  try {
+    renderer.setRenderTarget(target);
+    for (const [r, jitter] of [[17,0],[17,0.42],[2.1,0.26],[2.1,0.5]]) {
+      radius.value = r;
+      shift.value = jitter;
+      quad.render(renderer);
+      const data = await renderer.readRenderTargetPixelsAsync(target,0,0,width,width);
+      const integral = [0,0,0,0];
+      for (let i=0; i<data.length; i++) integral[i%4] += DataUtils.fromHalfFloat(data[i]);
+      const expected = [0.62,0.54,0.46].map(w => Math.PI*r*r/(1+(0.292/w-0.023)/2));
+      expected.push(width*width/(2+(0.292/0.54-0.023)/2));
+      if (integral.some((v,c) => !Number.isFinite(v) || Math.abs(v/expected[c]-1) > (c===3 ? 0.001 : 0.012))) {
+        throw new Error('Solar radius/energy ' + [r,jitter,integral,expected]);
+      }
+    }
+    log('Solar disc power, subpixel coverage and shadow radii passed');
+  } finally {
+    renderer.setRenderTarget(null);
+    target.dispose();
+    mat.dispose();
+  }
+}
+
 async function checkStars(renderer) {
   // Put a single star on a cell corner directly overhead. Integrate across
   // all four cells while moving and zooming the camera under it.
@@ -1483,6 +1518,7 @@ try {
       }
       log(forceWebGL ? 'WebGL 2' : 'WebGPU');
       await checkAperture(renderer);
+      await checkSolarProfile(renderer);
       await checkStars(renderer);
       await checkCloudCover(renderer);
       await checkFrameEdges(renderer);
