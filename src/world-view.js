@@ -1,3 +1,4 @@
+import { ROAD_LIFT, PAINT_LIFT } from './trace-road.js';
 import { rainSlope } from './rain-surface.js';
 import { Fn, attribute, bumpMap, cameraPosition, cameraViewMatrix, color, diffuseColor, dot, float, instanceColor, luminance, materialColor, normalMap, normalWorldGeometry, mix as mixColor, normalViewGeometry, positionWorld, shadow, smoothstep, texture, uniform, uv, varying, vec2, vec3, vec4 } from 'three/tsl';
 import { mountainLight } from './mountain-light.js';
@@ -88,7 +89,7 @@ export function roadGeometry(world, id) {
     const dx = lateral - repairCenter;
     const seam = dx * repairSlope + (noise(lateral * 1.7, repairStation) - 0.5) * 0.85;
     wear.push(wander, polish, s - repairStation - seam, repairWidth * (1 - Math.abs(dx) / repairSpan));
-    return { y: world.roadHeight(s, lateral) + 0.03, color: mineral };
+    return { y: world.roadHeight(s, lateral) + ROAD_LIFT, color: mineral };
   });
   shape.setAttribute('roadWear', new THREE.Float32BufferAttribute(wear, 4));
   return shape;
@@ -113,7 +114,7 @@ function geometry(position, colors, index) {
   return shape;
 }
 
-function markings(world, start, end) {
+export function markings(world, start, end) {
   const position = [];
   const colors = [];
   const index = [];
@@ -124,8 +125,8 @@ function markings(world, start, end) {
       const s = mix(first, last, row / count);
       const x = world.centerX(s);
       const i = position.length / 3;
-      position.push(x + left, world.roadHeight(s, left) + 0.069, -s);
-      position.push(x + right, world.roadHeight(s, right) + 0.069, -s);
+      position.push(x + left, world.roadHeight(s, left) + PAINT_LIFT, -s);
+      position.push(x + right, world.roadHeight(s, right) + PAINT_LIFT, -s);
       const wear = 0.83 + noise(s * 0.47, left * 2) * 0.17;
       colors.push(shade.r * wear, shade.g * wear, shade.b * wear, shade.r * wear, shade.g * wear, shade.b * wear);
       if (row) index.push(i - 2, i - 1, i, i - 1, i + 1, i);
@@ -724,11 +725,11 @@ export class WorldView {
 
     const detail = band === 0 ? wayside(world, tile, id, rock, this.rockMaterial) : [];
     for (const mesh of detail) chunk.add(mesh);
-    let pools, posts, rails = [];
+    let road, lines, pools, posts, rails = [];
     if (band === 0) {
-      const road = new THREE.Mesh(roadGeometry(world, id), this.roadMaterial);
+      road = new THREE.Mesh(roadGeometry(world, id), this.roadMaterial);
       pools = new THREE.Mesh(puddleGeometry(world, tile, id), this.puddles.material);
-      const lines = new THREE.Mesh(markings(world, start, end), this.markingMaterial);
+      lines = new THREE.Mesh(markings(world, start, end), this.markingMaterial);
       road.receiveShadow = lines.receiveShadow = true;
       rails = railing(world, tile, id, start, end);
       rails.forEach(rail => { rail.castShadow = rail.receiveShadow = true; });
@@ -741,7 +742,7 @@ export class WorldView {
     trees.castShadow = rocks.castShadow = true;
     trees.receiveShadow = rocks.receiveShadow = shrubs.receiveShadow = true;
     chunk.add(trees, ...broadleaves, rocks, nearStones, ...scanned, shrubs);
-    this.chunks.set(id + ':' + band, { id, band, tile, chunk, groundMesh, outcrops: new Map(), pools, posts, rails, detail, trees, broadleaves, rocks, nearStones, scanned, shrubs, treeCount: trees.count });
+    this.chunks.set(id + ':' + band, { id, band, tile, chunk, groundMesh, outcrops: new Map(), road, lines, pools, posts, rails, detail, trees, broadleaves, rocks, nearStones, scanned, shrubs, treeCount: trees.count });
     this.scene.add(chunk);
     this.terrainRevision++;
   }

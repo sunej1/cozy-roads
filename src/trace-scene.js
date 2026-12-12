@@ -1,4 +1,5 @@
 // A camera-local lighting scene. Both tracers receive the same world-aligned triangles and surface colors.
+import { ROAD_LIFT, traceRoad } from './trace-road.js';
 import { Color, DoubleSide, ConeGeometry, CylinderGeometry, IcosahedronGeometry, Matrix3, Matrix4, SRGBColorSpace, Vector2, Vector3 } from 'three/webgpu';
 import { treeTraceGeometry } from './trace-tree.js';
 import { TERRAIN_STEP } from './terrain.js';
@@ -127,7 +128,9 @@ export function buildTraceScene(landscape, origin, chunks) {
       }
     }
   }
-  for (const { tile, rocks, nearStones, scanned, outcrops } of chunks) {
+  const layer = ({ image }) => ({ width: image.width, height: image.height, data: imagePixels(image) });
+  const roadEdge = Math.fround(ROAD_EDGE);
+  for (const { tile, road, lines, rocks, nearStones, scanned, outcrops } of chunks) {
     const { index, position, normal, groundOffsets } = tile;
     for (let i = 0; i < index.length; i += 3) {
       const k = index[i];
@@ -135,6 +138,13 @@ export function buildTraceScene(landscape, origin, chunks) {
       b.fromArray(position, index[i+1]*3).sub(origin);
       c.fromArray(position, index[i+2]*3).sub(origin);
       const lateral = Math.abs((groundOffsets[k*4] + groundOffsets[index[i+1]*4] + groundOffsets[index[i+2]*4]) / 3);
+      if (road) {
+        if (lateral < ROAD_EDGE) continue;
+        // Close the three-centimetre seam where gravel meets the raised road.
+        if (Math.abs(groundOffsets[k*4]) === roadEdge) a.y += ROAD_LIFT;
+        if (Math.abs(groundOffsets[index[i+1]*4]) === roadEdge) b.y += ROAD_LIFT;
+        if (Math.abs(groundOffsets[index[i+2]*4]) === roadEdge) c.y += ROAD_LIFT;
+      }
       const ground = season === 'winter' ? colors.snow : normal[k*3+1] < 0.76 ? colors.rock : colors.grass;
       emit(lateral < ROAD_EDGE ? colors.road : lateral < ROAD_EDGE + 1.6 ? colors.gravel : ground);
     }
@@ -148,6 +158,12 @@ export function buildTraceScene(landscape, origin, chunks) {
       }
     }
     for (const patch of outcrops.values()) if (patch) instances(patch.mesh, patch.mesh.geometry, colors.rock);
+    if (road) {
+      const pavement = layer(road.material.map), rough = layer(road.material.roughnessMap);
+      for (const mesh of [road, lines]) {
+        traceRoad(mesh, pavement, rough, season === 'winter', landscape.weather.rain.value, origin, a, b, c, emit);
+      }
+    }
   }
   // River stones belong to the water strip, not to any terrain band.
   // Visit each strip only once even when the cache spans multiple bands.
@@ -176,7 +192,6 @@ export function buildTraceScene(landscape, origin, chunks) {
   for (const mesh of grasses) instances(mesh, mesh.geometry, mesh.material.color);
   const treeStart = data.length / 12;
   const foliage = [];
-  const layer = ({ image }) => ({ width: image.width, height: image.height, data: imagePixels(image) });
   const bark = landscape.barkMaps && { oak: layer(landscape.barkMaps.oak), maple: layer(landscape.barkMaps.maple) };
   for (const { trees, broadleaves } of chunks) {
     for (const mesh of [trees, ...broadleaves]) {

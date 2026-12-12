@@ -1,25 +1,20 @@
-import { BufferGeometry, Color, Float32BufferAttribute, SRGBColorSpace, Vector3 } from 'three/webgpu';
+import { linear, pixel, samples } from './trace-sampling.js';
+import { BufferGeometry, Float32BufferAttribute, Vector3 } from 'three/webgpu';
 
 // The raster trees use cutout leaf cards. A solid triangle for each card would close
 // every gap. Estimate opacity and its first spatial moment on the source atlas, then
 // fit a smaller triangle that preserves both area and the centre of the visible spray.
 export function fitLeafTriangle(a, b, c, alphaAt) {
   let coverage = 0, u = 0, v = 0;
-  const steps = 6;
-  for (let y = 0; y < steps; y++) {
-    for (let x = 0; x < steps; x++) {
-      // Fold a regular grid onto a triangle, separating the two sample sets.
-      let s = (x + 1/3) / steps, t = (y + 1/3) / steps;
-      if (s + t > 1) { s = 1 - s; t = 1 - t; }
-      const alpha = alphaAt(s, t);
-      coverage += alpha;
-      u += s * alpha;
-      v += t * alpha;
-    }
+  for (const [,s,t] of samples) {
+    const alpha = alphaAt(s, t);
+    coverage += alpha;
+    u += s * alpha;
+    v += t * alpha;
   }
   if (!coverage) return false;
-  if (coverage === steps * steps) return true;
-  const scale = Math.sqrt(coverage / (steps * steps));
+  if (coverage === samples.length) return true;
+  const scale = Math.sqrt(coverage / samples.length);
   const centre = a.clone().multiplyScalar(1 - (u+v)/coverage)
     .addScaledVector(b, u/coverage).addScaledVector(c, v/coverage);
   const shift = centre.addScaledVector(a, -scale/3).addScaledVector(b, -scale/3).addScaledVector(c, -scale/3);
@@ -28,14 +23,6 @@ export function fitLeafTriangle(a, b, c, alphaAt) {
 }
 
 const templates = new WeakMap();
-const linear = Float32Array.from({ length: 256 }, (_, i) =>
-  new Color().setRGB(i/255, 0, 0, SRGBColorSpace).r);
-
-function texel({ width, height }, u, v) {
-  const x = Math.floor((u - Math.floor(u)) * width);
-  const y = height - 1 - Math.floor((v - Math.floor(v)) * height);
-  return 4 * (y * width + x);
-}
 
 export function treeTraceGeometry(mesh, deciduous, pixels, barkMaps) {
   const geometry = mesh.geometry;
@@ -63,11 +50,11 @@ export function treeTraceGeometry(mesh, deciduous, pixels, barkMaps) {
         // Match the cylindrical UV bands used by the primary bark shader.
         // Pale stems have fine maple relief under their light outer skin.
         const scan = u > 1 && u < 2 ? barkMaps.oak : barkMaps.maple;
-        const p = texel(scan, (u-0.77)*5, v*0.86);
+        const p = pixel(scan, (u-0.77)*5, v*0.86);
         let r = linear[scan.data[p]], g = linear[scan.data[p+1]], b = linear[scan.data[p+2]];
         if (u < 1) {
           const shade = 0.83 + 0.45*(r*0.2126 + g*0.7152 + b*0.0722);
-          const t = texel(atlas, u, v);
+          const t = pixel(atlas, u, v);
           r = linear[pixels[t]] * shade;
           g = linear[pixels[t+1]] * shade;
           b = linear[pixels[t+2]] * shade;
@@ -76,7 +63,7 @@ export function treeTraceGeometry(mesh, deciduous, pixels, barkMaps) {
         count++;
         return 1;
       }
-      const p = texel(atlas, u, v);
+      const p = pixel(atlas, u, v);
       if (pixels[p+3] < cutoff) return 0;
       // Integrate the visible texels in linear light. The fitted area
       // already carries coverage, so holes never dim the leaf a second time.
