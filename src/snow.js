@@ -125,13 +125,16 @@ export class SnowSurface {
     const distance = positionGeometry.xz.sub(this.center).length();
     const edge = smoothstep(8, 15.6, distance);
     const imprint = cover.z.abs().mul(3.8).clamp(0, 1);
-    this.material.opacityNode = blend(edge.oneMinus(), 1, imprint).mul(
+    const coverage = blend(edge.oneMinus(), 1, imprint).mul(
       smoothstep(46, 64, distance).oneMinus(),
     );
     // Blend the raised snow back into the distant terrain while retaining stamped tread.
     const thickness = cover.x.mul(cover.z.oneMinus());
     this.material.positionNode = positionGeometry.sub(vec3(0, edge.mul(thickness.sub(0.012).max(0)), 0));
-    this.material.maskNode = cover.x.greaterThan(0.015);
+    // An invisible skirt must not overwrite depth, motion or the terrain's
+    // lighting buffers after its colour has faded out.
+    this.material.opacityNode = coverage;
+    this.material.maskNode = cover.x.greaterThan(0.015).and(coverage.greaterThan(0.001));
     const fresh = blend(color('#b7c9d6'), color('#e2e9ed'), cover.y);
     this.material.roughnessNode = blend(0.92, 0.46, cover.z.max(0));
     this.material.colorNode = blend(fresh, color('#5b7286'), cover.z.max(0).mul(0.94)).mul(smoothstep(0.04, 0.28, cover.x).mul(0.16).add(0.84), materialColor.r);
