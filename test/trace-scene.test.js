@@ -152,7 +152,7 @@ test('river rocks cross the waterline once even when several terrain bands share
   assert.equal(bake().triangles.length, 0);
 });
 
-test('lighting forecasts the view at upload time and rejects a stale turn or stop', () => {
+test('lighting forecasts the midpoint of a moving field and rejects a stale turn or stop', () => {
   const eye = new Vector3(31, 13, -455), forward = new Vector3(0, 0, -1);
   const target = new Vector3();
   const predict = (speed, delay) => predictTraceCenter(eye, forward, forward.clone().multiplyScalar(speed), delay, target).clone();
@@ -160,12 +160,23 @@ test('lighting forecasts the view at upload time and rejects a stale turn or sto
   const slow = predict(6, 3);
   const fast = predict(20, 3);
   assert.deepEqual(parked.toArray(), [24,24,-480]);
-  assert.deepEqual(slow.toArray(), [24,24,-480]);
-  assert.deepEqual(fast.toArray(), [24,24,-528]);
-  assert.deepEqual(predict(80, 10), fast);
+  assert.deepEqual(slow.toArray(), [24,24,-504]);
+  assert.deepEqual(fast.toArray(), [24,24,-552]);
+  assert.deepEqual(predict(80, 10).toArray(), [24,24,-576]);
   assert.ok(!acceptTraceCenter(eye, parked, fast));
   assert.ok(!acceptTraceCenter(eye.clone().addScaledVector(forward,-16), parked, fast));
   assert.ok(acceptTraceCenter(eye.clone().addScaledVector(forward,60), parked, fast));
   assert.ok(acceptTraceCenter(eye.clone().addScaledVector(forward,135), parked, fast));
   assert.deepEqual(eye.toArray(), [31,13,-455]);
+});
+
+test('long forecasts track road bends and elevation while off-road cameras keep their heading', () => {
+  const world = { centerX: s => 20 + (s-100)**2/240, roadHeight: s => s*0.18 };
+  const eye = new Vector3(22,20,-100), forward = new Vector3(0,0,-1);
+  const predict = () => predictTraceCenter(eye, forward, new Vector3(0,0,-20), 3, new Vector3(), world);
+  const bent = predict();
+  assert.ok(Math.abs(bent.x-world.centerX(206)-2) <= 12);
+  assert.ok(Math.abs(bent.y-world.roadHeight(206)-2) <= 12);
+  eye.x = -30;
+  assert.deepEqual(predict().toArray(), [-24,24,-216]);
 });

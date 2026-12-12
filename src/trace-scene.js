@@ -14,12 +14,20 @@ const colors = Object.fromEntries(Object.entries({
 
 export const riverStoneAlbedo = colors.rock;
 
-// Centre the light field on what the camera will see when the bake
-// arrives. The 16 m focal offset keeps the eye inside full coverage at
-// rest, even after snapping. Allow up to 46 m of travel beyond the focal offset.
-export function predictTraceCenter(eye, forward, velocity, seconds, target) {
-  return target.copy(velocity).multiplyScalar(seconds).clampLength(0, 46)
-    .addScaledVector(forward, 16).add(eye).divideScalar(24).round().multiplyScalar(24);
+// Aim midway through the next field's lifetime. At steady speed a build
+// takes one interval, then its result stays on screen for another interval.
+// Keep the near road in the full-detail bands even on slow builds.
+export function predictTraceCenter(eye, forward, velocity, seconds, target, world) {
+  target.copy(velocity).multiplyScalar(1.5 * seconds).clampLength(0, 108)
+    .addScaledVector(forward, 16).add(eye);
+  if (world && Math.abs(target.z - eye.z) > 44 && Math.abs(velocity.z) > Math.abs(velocity.x)) {
+    const offset = eye.x - world.centerX(-eye.z);
+    if (Math.abs(offset) <= ROAD_EDGE * 2) {
+      target.x = world.centerX(-target.z) + offset;
+      target.y = eye.y + world.roadHeight(-target.z) - world.roadHeight(-eye.z);
+    }
+  }
+  return target.divideScalar(24).round().multiplyScalar(24);
 }
 
 // A moving forecast can become obsolete after a stop or a reversal.

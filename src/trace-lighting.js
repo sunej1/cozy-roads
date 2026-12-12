@@ -517,7 +517,8 @@ export function makeTraceLighting(renderer, scene, camera, landscape, requestFra
       // A frame can span several submissions. Swap both light caches and
       // the origin together at the start of the next frame.
       completed = data;
-      buildSeconds = Math.min(4.5, (performance.now() - pending.start) / 1000);
+      pending.ready = performance.now();
+      buildSeconds = Math.min(4.5, (pending.ready - pending.start) / 1000);
       requestFrame();
     };
     worker.onerror = () => {
@@ -529,30 +530,35 @@ export function makeTraceLighting(renderer, scene, camera, landscape, requestFra
   function update(model) {
     if (landscape.winter.value) landscape.snow.updateShadowHeights();
     const climate = [landscape.season, landscape.timeOfDay, landscape.cozy.value, landscape.weather.rain.value].join('/');
+    const now = performance.now(), dt = (now - lastTime) / 1000;
     if (completed) {
-      if (pending.climate === climate && (bakedClimate !== climate ||
-          acceptTraceCenter(camera.position, center.value, pending.origin))) {
+      const usable = bakedClimate !== climate || acceptTraceCenter(camera.position, center.value, pending.origin);
+      // A forecast may arrive early. Keep it staged while approaching,
+      // but release the worker immediately on a stop, reversal or new climate.
+      const approaching = camera.position.distanceToSquared(pending.origin) < lastEye.distanceToSquared(pending.origin);
+      const hold = pending.climate === climate && !usable && approaching && now - pending.ready < 2200;
+      if (pending.climate === climate && usable) {
         const data = completed;
         mesh.upload(data.mesh, data.materials);
         voxels.upload(data.voxels, data.solids);
         center.value.copy(pending.origin);
         bakedClimate = pending.climate;
-      } else {
+      } else if (!hold) {
         key = '';
       }
-      completed = pending = null;
+      if (!hold) completed = pending = null;
     }
     camera.updateMatrixWorld();
     // Measure ground covered per second of real time. At low frame
     // rates the drive advances less than the nominal vehicle speed.
-    const now = performance.now(), dt = (now - lastTime) / 1000;
+    // Bound the weight of a single GPU stall in the speed estimate.
     step.subVectors(camera.position, lastEye);
-    if (dt > 0 && dt < 2 && step.lengthSq() > 1e-8 && step.lengthSq() < 24 ** 2) {
-      speed.lerp(step.divideScalar(dt), 1 - Math.exp(-dt * 5));
+    if (dt > 0 && step.lengthSq() > 1e-8 && step.lengthSq() < 24 ** 2) {
+      speed.lerp(step.divideScalar(dt), 1 - Math.exp(-Math.min(dt, 0.12) * 5));
     } else speed.setScalar(0);
     lastTime = now;
     lastEye.copy(camera.position);
-    predictTraceCenter(camera.position, camera.getWorldDirection(aim), speed, buildSeconds, snapped);
+    predictTraceCenter(camera.position, camera.getWorldDirection(aim), speed, buildSeconds, snapped, landscape.world);
     const next = [snapped.x, snapped.y, snapped.z, landscape.low, climate].join('/');
     // The visible stone batches can change at a chunk crossing before the
     // nearest 24 m cache origin changes. Compare against the recorded flags,
