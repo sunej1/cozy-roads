@@ -755,16 +755,22 @@ export function makeTraceLighting(renderer, scene, camera, landscape, requestFra
   let detailedStones = [];
   let worker, completed, vehicleState, buildSeconds = 0, lastTime, cloudTime = -Infinity;
   const aim = new Vector3(), lastEye = new Vector3(), speed = new Vector3(), step = new Vector3();
-  let vehicleJob, vehicleKey;
+  // One queued car solve must never hold up the terrain forecast.
+  let vehicleWorker, vehicleJob, vehicleKey;
+  try {
+    vehicleWorker = new Worker(new URL('./trace-worker.js', import.meta.url), { type: 'module' });
+    vehicleWorker.onmessage = ({ data }) => { vehicleJob.result = data.vehicle; };
+    vehicleWorker.onerror = () => {
+      vehicleWorker.terminate();
+      vehicleWorker = vehicleJob = null;
+      requestFrame();
+    };
+  } catch { vehicleWorker = null; }
+
   function startWorker() {
-    vehicleJob = vehicleKey = null;
     try {
       worker = new Worker(new URL('./trace-worker.js', import.meta.url), { type: 'module' });
       worker.onmessage = ({ data }) => {
-        if (data.vehicle) {
-          vehicleJob.result = data.vehicle;
-          return;
-        }
         // A frame can span several submissions. Swap both light caches and
         // the origin together at the start of the next frame.
         completed = data;
@@ -775,7 +781,7 @@ export function makeTraceLighting(renderer, scene, camera, landscape, requestFra
         requestFrame();
       };
       worker.onerror = () => {
-        worker.terminate(); worker = null; vehicleJob = pending = null; key = '';
+        worker.terminate(); worker = null; pending = null; key = '';
         requestFrame();
       };
     } catch { worker = null; } // Synchronous fallback.
@@ -911,12 +917,12 @@ export function makeTraceLighting(renderer, scene, camera, landscape, requestFra
       plate: landscape.weather.beam.value ? model.plate : null,
       direction: sun.value, sun: sunRGB.value, sky: skyRGB.value, ground: groundRGB.value,
     };
-    if (driving && worker && model === bakedCar && carLight === climate) {
+    if (driving && vehicleWorker && model === bakedCar && carLight === climate) {
       // Keep just one pose in flight. Changes during the bake coalesce
-      // into the next snapshot, keeping the scenery queue bounded.
+      // into the next snapshot, keeping the vehicle queue bounded.
       if (pose !== vehicleState && !vehicleJob) {
         const vehicle = captureVehicle(model.root, light, vehicleKey);
-        worker.postMessage({ vehicle });
+        vehicleWorker.postMessage({ vehicle });
         vehicleKey = vehicle.key;
         vehicleJob = { model, climate, pose };
       }
