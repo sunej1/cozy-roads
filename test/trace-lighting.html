@@ -364,6 +364,27 @@ async function checkClosest(renderer) {
       if (r !== red || g !== green) throw new Error('Wrong nearest surface at ' + [height, limit, r, g]);
     }
     log('Overlapping vehicle bounds and scenery passed');
+    // A ray crosses a reversed face before the gravel. Return the stone's
+    // unlit colour, a normal facing the eye and the actual submerged path.
+    const dark = [0, 0, 0];
+    const light = { origin: dark, direction: [0, 1, 0], sun: dark, sky: dark, ground: dark };
+    const triangles = new Float32Array([...panel(2, 0, 1), ...panel(0.5, 0.4, 0)]);
+    const data = bakeTraceScene({ triangles, riverStart: 1, porousStart: 2, treeStart: 2, light });
+    scenery.upload(data.mesh, data.materials);
+    material.fragmentNode = Fn(() => {
+      const hit = scenery.surfaceHit(vec3(0), vec3(0, 1, 0), reach);
+      return vec4(hit.material.r, hit.material.a.negate(), hit.distance, hit.normal.y.negate());
+    })();
+    material.needsUpdate = true;
+    for (const [limit, expected] of [[3,[102,255,128,255]], [0.2,[0,0,0,0]]]) {
+      reach.value = limit;
+      quad.render(renderer);
+      const pixel = await renderer.readRenderTargetPixelsAsync(target, 0, 0, 4, 4);
+      if (expected.some((value, i) => Math.abs(pixel[i]-value) > 1)) {
+        throw new Error('Wrong river hit ' + pixel.slice(0,4));
+      }
+    }
+    log('Refracted stone material and path passed');
   } finally {
     renderer.setRenderTarget(null);
     material.dispose();

@@ -156,16 +156,17 @@ export function makeSoftwareTrace() {
   }
   // Refraction needs the bed orientation and distance instead of its dry
   // cached radiance. Orient double-sided triangles towards the incoming ray.
-  const surfaceHit = traceFunction(([origin, direction, reach]) => {
+  function surfaceHit(origin, direction, reach) {
     const result = intersect(origin, direction, 0, reach, true).toVar();
-    const hit = vec4(0, 1, 0, 0).toVar();
+    const normal = vec3(0, 1, 0).toVar(), material = vec4(0).toVar();
     If(result.x.greaterThanEqual(0), () => {
       const p = int(result.x).toVar();
       const n = load(p.add(1)).xyz.cross(load(p.add(2)).xyz).normalize().toVar();
-      hit.assign(vec4(direction.dot(n).greaterThan(0).select(n.negate(), n), result.y));
+      normal.assign(direction.dot(n).greaterThan(0).select(n.negate(), n));
+      material.assign(load(end.add(p.div(3))));
     });
-    return hit;
-  }, { origin: 'vec3', direction: 'vec3', reach: 'float', return: 'vec4' });
+    return { normal, material, distance: result.x.greaterThanEqual(0).select(result.y, 0) };
+  }
   const closestHit = makeHit();
   const opaque = query => (...args) => {
     const hit = query(...args).toVar();

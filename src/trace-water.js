@@ -1,4 +1,5 @@
 import { If, Loop, float, mix, smoothstep, texture, vec2, vec3, vec4 } from 'three/tsl';
+import { riverStoneAlbedo } from './trace-scene.js';
 import { traceFunction } from './trace-function.js';
 
 const eta = 1 / 1.333;
@@ -95,7 +96,7 @@ function fresnel(cosine) {
 
 export function waterLighting(landscape, mesh, sunRGB, skyRGB, shadow) {
   const { traceCenter, sunDirection: sun, mountainLight, clouds } = landscape;
-  return ({ fallback, position, view, depth, clock, flow, current, wind, normal, reflection, gravelMap, foam }) => {
+  return ({ fallback, position, view, depth, clock, flow, current, wind, normal, reflection, gravelMap, rockAt, foam }) => {
     const local = position.sub(traceCenter).toVar();
     const edge = smoothstep(42, 61, local.abs().x.max(local.abs().y, local.abs().z)).oneMinus().mul(landscape.traceEnabled);
     const strength = wind.mul(0.57).add(0.78).toVar();
@@ -109,16 +110,20 @@ export function waterLighting(landscape, mesh, sunRGB, skyRGB, shadow) {
     const reflected = reflection(n, variance.sqrt()).toVar();
     const result = fallback.toVar();
     const gravel = texture(gravelMap);
-    const lod = position.xz.fwidth().length().mul(gravelMap.image.width*0.5).max(1).log2().toVar();
+    const footprint = position.xz.fwidth().length().toVar();
+    const lod = footprint.mul(gravelMap.image.width*0.5).max(1).log2().toVar();
     const extinction = vec3(-0.45, -0.18, -0.135);
     If(edge.greaterThan(0), () => {
       const ray = bend(view, n).toVar();
-      const surface = mesh.surfaceHit(local, ray, 17).toVar();
-      const hit = surface.w;
+      const { normal: surface, distance: hit, material } = mesh.surfaceHit(local, ray, 17);
       const path = hit.greaterThan(0).select(hit, depth.div(ray.y.negate().max(0.25))).toVar();
       const drop = path.mul(ray.y.negate()).max(0).toVar();
       const floor = position.add(ray.mul(path)).toVar();
       const bed = gravel.sample(floor.xz.mul(0.5)).level(lod).rgb.mul(0.87).toVar();
+      If(material.a.lessThan(0), () => {
+        const tint = material.rgb.div(vec3(...riverStoneAlbedo.toArray()));
+        bed.assign(rockAt(floor, surface, footprint).mul(tint));
+      });
       const direct = vec3(0).toVar();
       If(drop.lessThan(10).and(sunRGB.r.greaterThan(0.001)), () => {
         const link = connectSun(floor.xz.sub(drift), drop, sun, clock, strength).toVar();
@@ -128,8 +133,8 @@ export function waterLighting(landscape, mesh, sunRGB, skyRGB, shadow) {
         // Project the horizontal footprint onto the sloping bed. Trace the
         // submerged leg separately so a rock can occlude a neighbouring shoal.
         const toward = entry.sub(floor).div(link.w.max(0.0001)).toVar();
-        const slope = toward.dot(surface.xyz).max(0).div(toward.y.max(0.25));
-        const obstruction = mesh.blocked(floor.sub(traceCenter).add(surface.xyz.mul(0.006)),
+        const slope = toward.dot(surface).max(0).div(toward.y.max(0.25));
+        const obstruction = mesh.blocked(floor.sub(traceCenter).add(surface.mul(0.006)),
           toward, link.w.sub(0.01).max(0));
         const visible = mountainLight.visibilityAt(entry).mul(clouds.shadowAt(entry),
           shadow(entry.sub(traceCenter), up, sun, false).oneMinus());

@@ -129,3 +129,25 @@ test('posts and visible wayside details retain local silhouettes and colours out
     }
   }
 });
+
+test('river rocks cross the waterline once even when several terrain bands share the strip', () => {
+  const strip = new Group();
+  const rocks = new InstancedMesh(new BoxGeometry(2, 2, 2), new MeshStandardMaterial(), 2);
+  rocks.setMatrixAt(0, new Matrix4().makeTranslation(500, 10, -420));
+  rocks.setMatrixAt(1, new Matrix4().makeTranslation(500, 10, -515));
+  strip.add(rocks);
+  const empty = { count: 0 };
+  const band = { tile: { index: [] }, rocks: empty, outcrops: new Map(), rails: [], trees: empty, broadleaves: [] };
+  const white = { color: new Color(), intensity: 1 };
+  const view = { sun: white, skyLight: white, sunDirection: { value: new Vector3(0,1,0) },
+    weather: { rain: { value: 0 } }, waterStrips: new Map([[2, null], [3, strip]]) };
+  const bake = () => buildTraceScene(view, new Vector3(500,10,-420), [band, band]);
+  const { triangles, riverStart, porousStart, treeStart } = bake();
+  assert.deepEqual([riverStart, porousStart, treeStart, triangles.length / 12], [0,12,12,12]);
+  const mesh = packTraceBVH(triangles, treeStart);
+  for (const y of [-0.5, 0.5]) {
+    assert.ok(intersect(mesh, new Vector3(0,y,2), new Vector3(0,0,-1), 2) >= 0);
+  }
+  strip.visible = false;
+  assert.equal(bake().triangles.length, 0);
+});

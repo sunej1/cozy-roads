@@ -82,7 +82,7 @@ const samples = Array.from({ length: RAYS }, (_, i) => {
   return [Math.sqrt(r2)*Math.cos(angle), Math.sqrt(r2)*Math.sin(angle), Math.sqrt(1-r2)];
 });
 
-export function bakeTraceScene({ triangles, treeStart, leafStart = Infinity, porousStart = treeStart, grassStart = treeStart, light }) {
+export function bakeTraceScene({ triangles, treeStart, leafStart = Infinity, riverStart = Infinity, porousStart = treeStart, grassStart = treeStart, light }) {
   const count = triangles.length / 12;
   const addresses = new Uint32Array(count);
   const mesh = packTraceBVH(triangles, treeStart, addresses);
@@ -104,7 +104,9 @@ export function bakeTraceScene({ triangles, treeStart, leafStart = Infinity, por
     const leaf = i >= leafStart || (i >= grassStart && i < treeStart);
     const slot = 4 * Math.floor(p / 12);
     for (let c = 0; c < 3; c++) materials[slot+c] = triangles[i*12+9+c];
-    materials[slot+3] = Number(leaf);
+    // Positive flags scatter on both sides. The negative flag selects
+    // the same stone texture above and below the river surface.
+    materials[slot+3] = i >= riverStart && i < porousStart ? -1 : Number(leaf);
     if (leaf && normal.y < 0) normal.negate();
     point.fromArray(mesh, p).addScaledVector(tangent, 1/3).addScaledVector(bitangent, 1/3)
       .addScaledVector(normal, 0.012);

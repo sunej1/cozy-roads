@@ -92,7 +92,7 @@ export function skyEnvironment(sky) {
 const surfaceReflection = Fn(([fallback, normal, direction], builder) =>
   builder.context.traceReflection?.(fallback, positionWorld, normal, direction) ?? fallback, 'vec3');
 
-export function makeWater(sunVisibility, gravelMap, skyRadiance, sunlight, airTint) {
+export function makeWater(sunVisibility, gravelMap, bedrock, skyRadiance, sunlight, airTint) {
   const clock = uniform(0);
   const anchor = new THREE.Object3D();
   anchor.rotation.x = -Math.PI / 2;
@@ -232,6 +232,7 @@ export function makeWater(sunVisibility, gravelMap, skyRadiance, sunlight, airTi
     surface.colorNode = Fn((_, { context }) => context.traceWater?.({
       fallback, position: positionWorld, view, depth, clock, flow, current, wind,
       normal: waterNormal, gravelMap, foam: currentFoam,
+      rockAt: (p, n, footprint) => boulderColor(p, n, bedrock, footprint.mul(0.57 * bedrock.image.width).max(1).log2()),
       reflection: (n, width) => {
         const ray = view.negate().reflect(n).toVar();
         const distant = environment(ray);
@@ -392,18 +393,21 @@ function surveyDetail(map) {
   return mix(residual(uv), residual(rotated), basis.z).mul(basis.w, 0.67).toVar();
 }
 
-function triplanar(p, weights, map) {
-  return texture(map, p.zy).mul(weights.x)
-    .add(texture(map, p.xz).mul(weights.y), texture(map, p.xy).mul(weights.z)).toVar();
+function triplanar(p, weights, map, lod) {
+  const sample = uv => lod === undefined ? texture(map, uv) : texture(map, uv).level(lod);
+  return sample(p.zy).mul(weights.x).add(sample(p.xz).mul(weights.y), sample(p.xy).mul(weights.z)).toVar();
+}
+
+function boulderColor(p, normal, bedrock, lod) {
+  const axes = normal.abs().pow(3);
+  const weights = axes.div(axes.x.add(axes.y, axes.z));
+  const face = triplanar(p.mul(0.57), weights, bedrock, lod);
+  return mix(color('#958e82'), color('#f1efe1'), face.r).mul(face.g.mul(0.73).add(0.61));
 }
 
 export function makeBoulderMaterial(bedrock) {
   const material = new THREE.MeshStandardNodeMaterial({ vertexColors: true, roughness: 0.89 });
-  const axes = normalWorldGeometry.abs().pow(3);
-  const weights = axes.div(axes.x.add(axes.y, axes.z));
-  const face = triplanar(positionWorld.mul(0.57), weights, bedrock);
-  material.colorNode = mix(color('#958e82'), color('#f1efe1'), face.r)
-    .mul(face.g.mul(0.73).add(0.61));
+  material.colorNode = boulderColor(positionWorld, normalWorldGeometry, bedrock);
   return material;
 }
 

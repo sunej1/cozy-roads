@@ -649,7 +649,7 @@ export class WorldView {
     this.traceEnabled = uniform(0);
     const offset = positionWorld.sub(this.traceCenter).abs();
     const traceRegion = smoothstep(44, 62, offset.x.max(offset.y, offset.z)).oneMinus().mul(this.traceEnabled);
-    this.water = makeWater(sunlight, assets.gravel, this.skyProbe.sample, this.sunDirection, this.airTint);
+    this.water = makeWater(sunlight, assets.gravel, assets.bedrock, this.skyProbe.sample, this.sunDirection, this.airTint);
     // The half-resolution lake keeps the meadow clumps. Individual blades only resolve in the main view.
     camera.layers.enable(MEADOW_DETAIL_LAYER);
     camera.layers.enable(TREE_SHADOW_LAYER);

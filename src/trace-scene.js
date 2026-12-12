@@ -12,6 +12,8 @@ const colors = Object.fromEntries(Object.entries({
   fir: '#39593d', leaf: '#769455', bark: '#857461', rail: '#939e9c',
 }).map(([key, hex]) => [key, new Color(hex)]));
 
+export const riverStoneAlbedo = colors.rock;
+
 export function nearbyTraceChunks(landscape, origin) {
   const nearby = [];
   for (const entry of landscape.chunks.values()) {
@@ -103,6 +105,15 @@ export function buildTraceScene(landscape, origin, chunks) {
     }
     for (const patch of outcrops.values()) if (patch) instances(patch.mesh, patch.mesh.geometry, colors.rock);
   }
+  // River stones belong to the water strip, not to any terrain band.
+  // Visit each strip only once even when the cache spans multiple bands.
+  const riverStart = data.length / 12;
+  for (const strip of landscape.waterStrips?.values() ?? []) {
+    if (!strip?.visible) continue;
+    for (const stones of strip.children) {
+      if (stones.isInstancedMesh && stones.visible) instances(stones, stones.geometry, riverStoneAlbedo);
+    }
+  }
   // Small objects retain their exact silhouettes for triangle rays. Cones
   // see the fraction of each cell they cover, even when tree shadows are
   // supplied by the raster map and have to be excluded from the query.
@@ -145,7 +156,7 @@ export function buildTraceScene(landscape, origin, chunks) {
     ground: (skyLight.groundColor ?? skyLight.color).clone().multiplyScalar(skyLight.intensity * 0.32).toArray(),
     mountain: landscape.mountainLight?.snapshot(), clouds: landscape.clouds?.snapshot(),
   };
-  return { triangles: new Float32Array(data), porousStart, grassStart, treeStart, leafStart, light };
+  return { triangles: new Float32Array(data), riverStart, porousStart, grassStart, treeStart, leafStart, light };
 }
 
 // Sample imported paint and lamp maps in linear light. Keep pixels only as long as
