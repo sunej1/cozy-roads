@@ -39,9 +39,24 @@ test('the unlit underside receives red bounce and returns it to the floor withou
     const triangles = new Float32Array(reversed ? [...upper, ...lower] : [...lower, ...upper]);
     bakeTraceScene({ triangles, treeStart: 2, light: { ...light, direction } });
     const bottom = reversed ? 21 : 9, top = reversed ? 9 : 21;
-    assert.ok(Math.abs(triangles[bottom] - 0.75*direction[1]) < 1e-6);
-    assert.ok(Math.abs(triangles[top] - 0.5*direction[1]) < 1e-6);
+    // The white ceiling returns all red energy. The floor reflects
+    // half on each cycle, so 1/2 + 1/4 + ... tends to one.
+    assert.ok(Math.abs(triangles[bottom] - direction[1]) < 1e-6);
+    assert.ok(Math.abs(triangles[top] - direction[1]) < 1e-6);
     assert.equal(triangles[top+1] + triangles[top+2], 0);
+  }
+});
+
+test('opposing bright surfaces converge even when repeated bounces dominate', () => {
+  const direction = new Vector3(1, 0.05, 0).normalize().toArray();
+  const reflectance = [0.8, 0.6, 0.25];
+  const upper = [-10, 1, -10, 10, 1, -10, 0, 1, 20, ...reflectance];
+  const triangles = new Float32Array([...floor(0, reflectance), ...upper]);
+  bakeTraceScene({ triangles, light: { ...light, direction } });
+  for (const [channel, r] of reflectance.entries()) {
+    const expected = r/(1-r*r);
+    assert.ok(Math.abs(triangles[9+channel]/direction[1] - expected) < 2e-5);
+    assert.ok(Math.abs(triangles[21+channel]/direction[1] - expected*r) < 2e-5);
   }
 });
 
@@ -82,7 +97,8 @@ test('a leaf divides white sunlight between reflection and transmission in eithe
     // Every floor ray sees the underside, including when the authored face is reversed.
     const pair = new Float32Array([...floor(0, [0.5,0,0]), ...face]);
     bakeTraceScene({ triangles: pair, treeStart: 1, leafStart: 1, light });
-    assert.ok(Math.abs(pair[9] - 0.5*0.48/1.48) < 1e-6);
+    const first = 0.5*0.48/1.48, roundTrip = 0.5/1.48;
+    assert.ok(Math.abs(pair[9] - first/(1-roundTrip)) < 1e-6);
     assert.equal(pair[10]+pair[11], 0);
   }
 });
@@ -104,8 +120,9 @@ test('bank extinction applies on the solar leg and separately to each diffuse li
     const distance = (1-0.012) / Math.sqrt(1-(i+0.5)/8);
     passed += Math.exp(-0.028*distance)/8;
   }
-  assert.ok(Math.abs(triangles[21]/first - passed) < 1e-5);
-  assert.ok(Math.abs(triangles[9]/first - (1+0.5*passed**2)) < 1e-5);
+  const gain = 1/(1-0.5*passed**2);
+  assert.ok(Math.abs(triangles[21]/first - passed*gain) < 1e-5);
+  assert.ok(Math.abs(triangles[9]/first - gain) < 1e-5);
   assert.equal(triangles[22]+triangles[23], 0);
 });
 

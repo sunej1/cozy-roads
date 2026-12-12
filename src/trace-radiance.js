@@ -195,7 +195,13 @@ export function bakeTraceScene({ triangles, treeStart = triangles.length / 12, l
   const share = 0.48 / (1 + 0.48);
   const radiance = new Float32Array(3 * size);
   const incident = new Float32Array(3 * size);
-  for (let bounce = 0; bounce <= 2; bounce++) {
+  // Iterate the linked surfaces to a stable result. The cap bounds
+  // nearly closed white cavities, where a finite set of escape rays may
+  // miss every opening. Keep both sides on the same iteration so the
+  // solution is independent of BVH order and triangle winding.
+  const limit = 64;
+  for (let bounce = 0; bounce <= limit; bounce++) {
+    let change = 0, peak = 0;
     incident.set(source);
     if (bounce) {
       for (let i = 0; i < size; i++) {
@@ -214,12 +220,21 @@ export function bakeTraceScene({ triangles, treeStart = triangles.length / 12, l
     for (let i = 0; i < count; i++) {
       const other = sides[2*Math.floor(addresses[i]/12)+1];
       for (let c = 0; c < 3; c++) {
-        const a = 3*i+c, b = 3*other+c, albedo = triangles[12*i+9+c];
+        const a = 3*i+c, b = 3*other+c, albedo = Math.min(1, triangles[12*i+9+c]);
         const transfer = (incident[b] - incident[a]) * share;
-        radiance[a] = albedo * (incident[a] + transfer);
-        if (other !== i) radiance[b] = albedo * (incident[b] - transfer);
+        const front = albedo * (incident[a] + transfer);
+        change = Math.max(change, Math.abs(front-radiance[a]));
+        peak = Math.max(peak, front);
+        radiance[a] = front;
+        if (other !== i) {
+          const back = albedo * (incident[b] - transfer);
+          change = Math.max(change, Math.abs(back-radiance[b]));
+          peak = Math.max(peak, back);
+          radiance[b] = back;
+        }
       }
     }
+    if (change <= peak*1e-6) break;
   }
   if (roads) {
     // Reconstruct the slowly varying part at shared vertices. The
