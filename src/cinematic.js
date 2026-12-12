@@ -62,16 +62,22 @@ export function makeCinematic(renderer, scene, camera, landscape) {
   return cinematicFinish(renderer, camera, landscape, beauty, mix(base.rgb, lit, motion.z), motion);
 }
 
-export function cinematicFinish(renderer, camera, landscape, beauty, fogged, motion, rainMask = motion.w, exposure = 1) {
+export function cinematicFinish(renderer, camera, landscape, beauty, fogged, motion, traced = null) {
   const base = beauty.getTextureNode(), depth = beauty.getTextureNode('depth');
-  const sunbeams = godrays(depth, camera, landscape.sun);
-  sunbeams.resolutionScale = 0.38;
-  sunbeams.raymarchSteps.value = 25;
-  sunbeams.density.value = 0.48;
-  sunbeams.maxDensity.value = 0.14;
-  sunbeams.distanceAttenuation.value = 1.1;
-  const air = color('#ffdaa7').mul(sunbeams.r, 0.23, motion.z);
-  const glare = bloom(base, 0.17, 0.40, 1.34).setResolutionScale(0.33);
+  const exposure = traced?.exposure ?? 1, rainMask = traced ? motion.w.max(0) : motion.w;
+  let air = float(0);
+  if (!traced) {
+    const sunbeams = godrays(depth, camera, landscape.sun);
+    sunbeams.resolutionScale = 0.38;
+    sunbeams.raymarchSteps.value = 25;
+    sunbeams.density.value = 0.48;
+    sunbeams.maxDensity.value = 0.14;
+    sunbeams.distanceAttenuation.value = 1.1;
+    air = color('#ffdaa7').mul(sunbeams.r, 0.23, motion.z);
+  }
+  // The traced scene already includes shadowed aerial scattering. Bloom must
+  // see the same occlusion and reflective highlights as the final image.
+  const glare = bloom(traced?.source ?? base, 0.17, 0.40, 1.34).setResolutionScale(0.33);
   const highlight = glare.rgb.div(glare.rgb.mul(15).add(1));
   // Reproject the lit scene so the half-resolution lighting samples share the surface's history.
   const shaded = rtt(vec4(fogged.add(air, highlight), base.a), null, null, { depthBuffer: false });

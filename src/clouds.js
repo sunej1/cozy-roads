@@ -76,9 +76,12 @@ export function cloudLayer(sky, sun, field, rain) {
   mask.minFilter = mask.magFilter = THREE.LinearFilter;
   mask.wrapS = mask.wrapT = THREE.RepeatWrapping;
   mask.needsUpdate = true;
-  const projected = positionWorld.xz.add(sunlight.xz.mul(float(bottom).sub(positionWorld.y).div(sunlight.y.max(0.10))));
-  const shadow = texture(mask, projected.add(vec2(clock.mul(3.8), clock.mul(1.3))).mul(vec2(CLOUD_SCALE_X, CLOUD_SCALE_Z))).r;
+  const shadowAt = point => {
+    const projected = point.xz.add(sunlight.xz.mul(float(bottom).sub(point.y).div(sunlight.y.max(0.10))));
+    const uv = projected.add(vec2(clock.mul(3.8), clock.mul(1.3))).mul(vec2(CLOUD_SCALE_X, CLOUD_SCALE_Z));
+    return texture(mask, uv).level(0).r.mul(rain.oneMinus());
+  };
   // Only the projected 2D mask belongs in the local lighting worker.
   const snapshot = () => ({ mask: mask.image.data.slice(), time: clock.value });
-  return { clock, shadow: shadow.mul(rain.oneMinus()), volume: noise, snapshot };
+  return { clock, shadow: shadowAt(positionWorld), shadowAt, volume: noise, snapshot };
 }

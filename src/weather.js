@@ -89,6 +89,25 @@ export class Weather {
       smoothstep(-0.38, -0.13, elevation), smoothstep(-0.038, 0.025, elevation).oneMinus());
   }
 
+  mistAt(p, volume) {
+    const terrain = texture(this.ground, p.xz.sub(this.origin).div(SPAN)).level(0).rg.toVar();
+    const ground = terrain.r;
+    const h = p.y.sub(ground.max(16)).max(0).toVar();
+    // Advancing the elevation coordinate carries the billows down through successive contours.
+    const parcel = vec3(p.x.mul(0.0024).add(p.z.mul(0.0011), this.clock.mul(0.0018)),
+      h.mul(0.003).add(0.32), ground.add(this.clock.mul(2.1)).mul(0.007).add(p.z.mul(0.0009)));
+    const bank = texture3D(volume, parcel).level(0).rg.toVar();
+    const billow = bank.r.mul(0.6).add(bank.g.oneMinus().mul(0.65)).clamp(0, 1).toVar();
+    const contour = ground.add(this.clock.mul(1.6), h.mul(0.28)).mul(0.28)
+      .add(p.z.mul(0.055).sin().mul(1.4), billow.mul(2.7));
+    const spill = smoothstep(-0.45, 0.9, contour.sin()).mul(smoothstep(0.12, 0.62, terrain.g),
+      billow.mul(0.65).add(0.35)).toVar();
+    const ceiling = billow.mul(36).add(32);
+    const layer = smoothstep(ceiling, ceiling.add(20), h).oneMinus();
+    const density = layer.mul(spill.mul(0.065).add(0.028));
+    return { density, spill };
+  }
+
   mist(base, airTint, volume) {
     return Fn(() => {
       const result = vec4(base).toVar();
@@ -105,21 +124,7 @@ export class Weather {
         Loop(32, ({ i }) => {
           const far = float(i).add(1).div(32).pow(2).mul(FOG_RANGE).min(length).toVar();
           const p = cameraPosition.add(dir.mul(near.add(far).mul(0.5))).toVar();
-          const terrain = texture(this.ground, p.xz.sub(this.origin).div(SPAN)).level(0).rg.toVar();
-          const ground = terrain.r;
-          const h = p.y.sub(ground.max(16)).max(0).toVar();
-          // Advancing the elevation coordinate carries the billows down through successive contours.
-          const parcel = vec3(p.x.mul(0.0024).add(p.z.mul(0.0011), this.clock.mul(0.0018)),
-            h.mul(0.003).add(0.32), ground.add(this.clock.mul(2.1)).mul(0.007).add(p.z.mul(0.0009)));
-          const bank = texture3D(volume, parcel).level(0).rg.toVar();
-          const billow = bank.r.mul(0.6).add(bank.g.oneMinus().mul(0.65)).clamp(0, 1).toVar();
-          const contour = ground.add(this.clock.mul(1.6), h.mul(0.28)).mul(0.28)
-            .add(p.z.mul(0.055).sin().mul(1.4), billow.mul(2.7));
-          const spill = smoothstep(-0.45, 0.9, contour.sin()).mul(smoothstep(0.12, 0.62, terrain.g),
-            billow.mul(0.65).add(0.35)).toVar();
-          const ceiling = billow.mul(36).add(32);
-          const layer = smoothstep(ceiling, ceiling.add(20), h).oneMinus();
-          const density = layer.mul(spill.mul(0.065).add(0.028));
+          const { spill, density } = this.mistAt(p, volume);
           const passed = far.sub(near).mul(density).negate().exp().toVar();
           const lighting = ambient.mul(spill.mul(0.64).add(0.83)).toVar();
           If(this.beam.greaterThan(0), () => {

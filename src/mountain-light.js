@@ -15,7 +15,7 @@ export function mountainLight(world, sun) {
     const uv = vec2(point.x, point.z.negate())
       .sub(origin)
       .div(SIZE * STEP);
-    const blocker = texture(map, uv).r;
+    const blocker = texture(map, uv).level(0).r;
     const border = uv.min(uv.oneMinus());
     const interior = border.x.min(border.y);
     return mix(1, smoothstep(-8, 24, point.y.sub(blocker)), smoothstep(0.025, 0.09, interior));

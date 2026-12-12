@@ -1,3 +1,4 @@
+import { traceAir } from './trace-air.js';
 import { packDiffuse, unpackDiffuse } from './trace-material.js';
 import { makeExposure } from './exposure.js';
 import { daylight } from './climate.js';
@@ -280,7 +281,10 @@ export function makeTraceLighting(renderer, scene, camera, landscape, requestFra
       });
       delta.mulAssign(edge, motion.z);
     });
-    if (fullResolution) return vec4(base.rgb.add(delta).max(0), 1);
+    if (fullResolution) {
+      const air = traceAir(landscape, view, viewToWorld, sunRGB, sunOcclusion, phase);
+      return vec4(base.rgb.add(delta, air).max(0), 1);
+    }
     // Upsample the relative change in lighting. A bright leaf must not dye an adjacent dark pixel.
     return vec4(delta.div(base.rgb.add(0.035)).clamp(-1, 3), view.z);
   })();
@@ -313,7 +317,7 @@ export function makeTraceLighting(renderer, scene, camera, landscape, requestFra
     if (useCinematic && temporal) {
       if (!cinematic) {
         const full = rtt(compute(true), null, null, { depthBuffer: false });
-        cinematic = cinematicFinish(renderer, camera, landscape, beauty, full.rgb, motion, motion.w.max(0), exposure.gain);
+        cinematic = cinematicFinish(renderer, camera, landscape, beauty, full.rgb, motion, { source: full, exposure: exposure.gain });
       }
       if (reset) cinematic.resetHistory();
       cinematic.render();
