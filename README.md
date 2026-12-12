@@ -58,7 +58,7 @@ For the highest sampling quality, select **Cinematic** and **Combined** on WebGP
 
 A worker samples sunlight, cloud and mountain visibility, and open sky at triangle centres. It reuses eight cosine-weighted ray intersections per face for two rounds of diffuse color transfer. Both the triangle hierarchy and voxel grid receive the resulting radiance. The moving car has a separate hierarchy built from the imported meshes and lamp maps. Outside the local volume, the regular sky and distant lighting take over.
 
-These are approximations. Local scenery includes simplified tree crowns and rocks. The radiance cache updates in steps as terrain streams and cloud shadows move. It cannot follow individual moving leaves. Short-lived mismatches can occur when a new region loads. The software traversal runs in shaders and requires no hardware ray tracing API.
+These are approximations. Nearby tree branches use their mesh geometry. Fitted triangles approximate the coverage and centre of each cutout leaf patch. Low uses simpler crowns. Rocks are approximated. The radiance cache updates in steps as terrain streams and cloud shadows move. It cannot follow individual moving leaves. Short-lived mismatches can occur when a new region loads. The software traversal runs in shaders and requires no hardware ray tracing API.
 
 The split between local intersections and distant filtered radiance draws on [Split Radiance Cascades](https://arxiv.org/abs/2607.20384). This implementation uses a voxel grid for the far interval. Glossy rays use the spherical-cap construction from [Dupuy and Benyoub](https://ggx-research.github.io/publication/2023/06/09/publication-ggx.html).
 

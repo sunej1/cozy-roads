@@ -82,7 +82,7 @@ const samples = Array.from({ length: RAYS }, (_, i) => {
   return [Math.sqrt(r2)*Math.cos(angle), Math.sqrt(r2)*Math.sin(angle), Math.sqrt(1-r2)];
 });
 
-export function bakeTraceScene({ triangles, treeStart, light }) {
+export function bakeTraceScene({ triangles, treeStart, leafStart = Infinity, light }) {
   const count = triangles.length / 12;
   const addresses = new Uint32Array(count);
   const mesh = packTraceBVH(triangles, treeStart, addresses);
@@ -96,15 +96,25 @@ export function bakeTraceScene({ triangles, treeStart, light }) {
     tangent.fromArray(mesh, p+4);
     bitangent.fromArray(mesh, p+8);
     normal.crossVectors(tangent, bitangent).normalize();
+    // Leaf cards scatter on both sides. Sample the upper hemisphere so a
+    // downward winding cannot turn a sunlit leaf black in a reflection.
+    const leaf = i >= leafStart;
+    if (leaf && normal.y < 0) normal.negate();
     point.fromArray(mesh, p).addScaledVector(tangent, 1/3).addScaledVector(bitangent, 1/3)
       .addScaledVector(normal, 0.012);
     tangent.normalize();
     bitangent.crossVectors(normal, tangent);
-    let direct = Math.max(0, normal.dot(sun));
+    const incidence = normal.dot(sun);
+    let direct = Math.max(0, incidence);
+    if (leaf && incidence < 0) {
+      point.addScaledVector(normal, -0.024);
+      direct = -incidence * 0.48;
+    }
     if (direct > 0) {
       direct *= skyVisibility(light, point);
       if (direct && intersect(mesh, point, sun, 100, true) >= 0) direct = 0;
     }
+    if (leaf && incidence < 0) point.addScaledVector(normal, 0.024);
     let sky = 0, ground = 0;
     for (let j = 0; j < RAYS; j++) {
       const [x, y, z] = samples[j];

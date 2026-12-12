@@ -1,5 +1,6 @@
 // A camera-local lighting scene. Both tracers receive the same world-aligned triangles and surface colors.
 import { Color, ConeGeometry, CylinderGeometry, IcosahedronGeometry, Matrix4, SRGBColorSpace, Vector2, Vector3 } from 'three/webgpu';
+import { treeTraceGeometry } from './trace-tree.js';
 import { TERRAIN_STEP } from './terrain.js';
 import { CHUNK_LENGTH, ROAD_EDGE } from './route.js';
 
@@ -9,7 +10,7 @@ const crown = new IcosahedronGeometry(1).scale(2.5, 2.9, 2.5).translate(0, 5.0, 
 const trunk = new CylinderGeometry(0.10, 0.21, 4.9, 5).translate(0, 2.45, 0);
 const colors = Object.fromEntries(Object.entries({
   grass: '#82905b', snow: '#c9d2dc', rock: '#90877e', road: '#45464a', gravel: '#938979',
-  fir: '#39593d', leaf: '#769455', autumn: '#db812d', bark: '#857461', rail: '#939e9c',
+  fir: '#39593d', leaf: '#769455', bark: '#857461', rail: '#939e9c',
 }).map(([key, hex]) => [key, new Color(hex)]));
 
 export function nearbyTraceChunks(landscape, origin) {
@@ -40,7 +41,8 @@ export function buildTraceScene(landscape, origin, chunks) {
     }
     data.push(a.x, a.y, a.z, b.x, b.y, b.z, c.x, c.y, c.z, albedo.r, albedo.g, albedo.b);
   }
-  function instances(mesh, geometry, albedo) {
+  const tint = new Color(), reflected = new Color();
+  function instances(mesh, geometry, albedo, useTint = false) {
     const positions = geometry.getAttribute('position'), index = geometry.index;
     const length = index?.count ?? positions.count;
     for (let i = 0; i < mesh.count; i++) {
@@ -48,11 +50,19 @@ export function buildTraceScene(landscape, origin, chunks) {
       const e = matrix.elements;
       e[12] -= origin.x; e[13] -= origin.y; e[14] -= origin.z;
       if (Math.max(Math.abs(e[12]), Math.abs(e[14])) > 80 || Math.abs(e[13]) > 96) continue;
+      reflected.copy(albedo);
+      if (useTint && mesh.instanceColor) {
+        mesh.getColorAt(i, tint);
+        reflected.multiply(tint);
+        reflected.r = Math.min(reflected.r, 0.92);
+        reflected.g = Math.min(reflected.g, 0.92);
+        reflected.b = Math.min(reflected.b, 0.92);
+      }
       for (let j = 0; j < length; j += 3) {
         a.fromBufferAttribute(positions, index ? index.getX(j) : j).applyMatrix4(matrix);
         b.fromBufferAttribute(positions, index ? index.getX(j+1) : j+1).applyMatrix4(matrix);
         c.fromBufferAttribute(positions, index ? index.getX(j+2) : j+2).applyMatrix4(matrix);
-        emit(albedo);
+        emit(reflected);
       }
     }
   }
@@ -72,13 +82,24 @@ export function buildTraceScene(landscape, origin, chunks) {
     for (const mesh of rails) instances(mesh, mesh.geometry, colors.rail);
   }
   const treeStart = data.length / 12;
+  const foliage = [];
   for (const { trees, broadleaves } of chunks) {
-    instances(trees, fir, season === 'winter' ? colors.snow : colors.fir);
-    for (const mesh of broadleaves) {
-      instances(mesh, trunk, colors.bark);
-      if (season !== 'winter') instances(mesh, crown, season === 'autumn' ? colors.autumn : colors.leaf);
+    for (const mesh of [trees, ...broadleaves]) {
+      if (!mesh.count) continue;
+      const deciduous = mesh !== trees;
+      const detailed = !landscape.low && mesh.material?.map?.image && !mesh.geometry.isPlaneGeometry &&
+        (deciduous ? mesh.geometry.userData.crownCenters : mesh.geometry === landscape.conifer);
+      const template = detailed ? treeTraceGeometry(mesh, deciduous, imagePixels(mesh.material.map.image)) : null;
+      if (deciduous) {
+        instances(mesh, template?.branches ?? trunk, colors.bark);
+        if (season !== 'winter') foliage.push([mesh, template?.leaves ?? crown, colors.leaf, season === 'autumn']);
+      } else {
+        foliage.push([mesh, template?.leaves ?? fir, season === 'winter' ? colors.snow : colors.fir, true]);
+      }
     }
   }
+  const leafStart = data.length / 12;
+  for (const args of foliage) instances(...args);
   const light = {
     origin: origin.toArray(), direction: sunDirection.value.toArray(),
     sun: sun.color.clone().multiplyScalar(sun.intensity / Math.PI * (1 - landscape.weather.rain.value)).toArray(),
@@ -86,15 +107,13 @@ export function buildTraceScene(landscape, origin, chunks) {
     ground: (skyLight.groundColor ?? skyLight.color).clone().multiplyScalar(skyLight.intensity * 0.32).toArray(),
     mountain: landscape.mountainLight?.snapshot(), clouds: landscape.clouds?.snapshot(),
   };
-  return { triangles: new Float32Array(data), treeStart, light };
+  return { triangles: new Float32Array(data), treeStart, leafStart, light };
 }
 
 // Sample imported paint and lamp maps in linear light. Keep pixels only as long as
 // the decoded asset is alive. A material without a map uses its uniform tint.
 const pixels = new WeakMap();
-function readMap(map, uv, target) {
-  const image = map?.image;
-  if (!image?.width || !image.height) return target.setRGB(1, 1, 1);
+function imagePixels(image) {
   let data = pixels.get(image);
   if (!data) {
     const canvas = document.createElement('canvas');
@@ -105,6 +124,13 @@ function readMap(map, uv, target) {
     data = context.getImageData(0, 0, image.width, image.height).data;
     pixels.set(image, data);
   }
+  return data;
+}
+
+function readMap(map, uv, target) {
+  const image = map?.image;
+  if (!image?.width || !image.height) return target.setRGB(1, 1, 1);
+  const data = imagePixels(image);
   const x = Math.min(image.width - 1, Math.floor(uv.x * image.width));
   const y = Math.min(image.height - 1, Math.floor(uv.y * image.height));
   const i = (Math.max(0, y) * image.width + Math.max(0, x)) * 4;

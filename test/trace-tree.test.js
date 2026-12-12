@@ -1,0 +1,31 @@
+import assert from 'node:assert/strict';
+import test from 'node:test';
+import { BufferGeometry, Float32BufferAttribute, Triangle, Vector3 } from 'three/webgpu';
+import { fitLeafTriangle, treeTraceGeometry } from '../src/trace-tree.js';
+
+test('fitted leaf faces preserve opaque triangles, discard holes and follow the covered area', () => {
+  const tri = new Triangle(new Vector3(), new Vector3(1,0,0), new Vector3(0,1,0));
+  const { a,b,c } = tri;
+  assert.equal(fitLeafTriangle(a,b,c, () => 0), false);
+  assert.equal(fitLeafTriangle(a,b,c, () => 1), true);
+  assert.ok(Math.abs(tri.getArea() - 0.5) < 1e-6);
+  assert.ok(tri.getMidpoint(new Vector3()).distanceTo(new Vector3(1/3,1/3,0)) < 1e-6);
+  assert.equal(fitLeafTriangle(a,b,c, u => Number(u > 0.5)), true);
+  assert.ok(Math.abs(tri.getArea() - 0.125) < 1e-6);
+  assert.ok(tri.getMidpoint(new Vector3()).distanceTo(new Vector3(2/3,1/6,0)) < 1e-6);
+});
+
+test('the leaf atlas controls foliage separately from bare branches', () => {
+  const geometry = new BufferGeometry();
+  geometry.setAttribute('position', new Float32BufferAttribute([
+    0,1,0, 1,1,0, 0,2,0, 0,2,0, 1,2,0, 0,3,0, 0,3,0, 1,3,0, 0,4,0,
+  ], 3));
+  geometry.setAttribute('uv', new Float32BufferAttribute([
+    0.8,0, 0.9,0, 0.8,1, 0.1,0.2, 0.1,0.3, 0.2,0.2, 0.1,0.7, 0.1,0.8, 0.2,0.7,
+  ], 2));
+  const mesh = { geometry, material: { alphaTest: 0.4, map: { image: { width: 1, height: 2 } } } };
+  const { branches, leaves } = treeTraceGeometry(mesh, true, new Uint8Array([0,0,0,255, 0,0,0,0]));
+  assert.equal(branches.attributes.position.count, 3);
+  assert.equal(leaves.attributes.position.count, 3);
+  assert.equal(leaves.attributes.position.getY(0), 3);
+});
