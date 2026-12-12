@@ -5,7 +5,8 @@
 <pre></pre>
 <script type="module">
 import { PlaneGeometry, DataUtils, LinearFilter, DataTexture, RedFormat, FloatType, Vector2, PerspectiveCamera, Vector3, WebGLCoordinateSystem, Matrix4, Scene, HalfFloatType, NearestFilter, NodeMaterial, QuadMesh, RenderTarget, WebGPURenderer } from 'three/webgpu';
-import { bool, float, Fn, screenUV, texture, uniform, vec2, vec3, vec4 } from 'three/tsl';
+import { bool, float, Fn, ivec2, screenUV, texture, uniform, vec2, vec3, vec4 } from 'three/tsl';
+import { clampFrameLoads } from '../src/cinematic.js';
 import { diffraction } from '../src/aperture.js';
 import { cloudLayer } from '../src/clouds.js';
 import { CLOUD_WIDTH, CLOUD_LAYERS } from '../src/cloud-field.js';
@@ -34,6 +35,28 @@ import { makeVoxelTrace } from '../src/voxel-trace.js';
 // Run with the Vite dev server. Testing the compiled fragment shader catches
 // unexpected returns inside a march that a CPU-only volume test cannot see.
 const log = message => document.querySelector('pre').textContent += message + '\n';
+async function checkFrameEdges(renderer) {
+  const map = new DataTexture(new Uint8Array([23,0,0,255, 76,0,0,255, 135,0,0,255, 240,0,0,255]), 2, 2);
+  map.needsUpdate = true;
+  const frame = clampFrameLoads(texture(map));
+  const material = new NodeMaterial();
+  material.fragmentNode = vec4(frame.load(ivec2(-1,-1)).r, frame.load(vec2(2,-1)).r,
+    frame.load(vec2(-1,2)).r, frame.load(ivec2(2,2)).r);
+  const target = new RenderTarget(4,4,{ depthBuffer: false });
+  try {
+    renderer.setRenderTarget(target);
+    new QuadMesh(material).render(renderer);
+    const corners = await renderer.readRenderTargetPixelsAsync(target, 0, 0, 4, 4);
+    if (corners.slice(0,4).join() !== '23,76,135,240') throw new Error('Frame edges ' + corners.slice(0,4));
+    log('Temporal taps stayed on the nearest frame edge');
+  } finally {
+    renderer.setRenderTarget(null);
+    target.dispose();
+    material.dispose();
+    map.dispose();
+  }
+}
+
 async function checkBands(renderer) {
   const width = 633, height = 351;
   renderer.setSize(width, height, false);
@@ -1183,6 +1206,7 @@ try {
       log(forceWebGL ? 'WebGL 2' : 'WebGPU');
       await checkAperture(renderer);
       await checkCloudCover(renderer);
+      await checkFrameEdges(renderer);
       await checkBands(renderer);
       await checkDetail(renderer);
       await checkSnow(renderer);

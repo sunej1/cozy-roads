@@ -1,7 +1,7 @@
 import { diffraction } from './aperture.js';
 import { cameraResponse } from './exposure.js';
 import { RenderPipeline } from 'three/webgpu';
-import { color, context, float, mix, mrt, normalView, output, pass, rtt, screenUV, texture, uniform, velocity, vec4 } from 'three/tsl';
+import { color, context, float, ivec2, mix, mrt, normalView, output, pass, rtt, screenUV, texture, uniform, velocity, vec4 } from 'three/tsl';
 import { bloom } from 'three/addons/tsl/display/BloomNode.js';
 import { godrays } from 'three/addons/tsl/display/GodraysNode.js';
 import { ssr } from 'three/addons/tsl/display/SSRNode.js';
@@ -64,6 +64,17 @@ export function makeCinematic(renderer, scene, camera, landscape) {
   return cinematicFinish(renderer, camera, landscape, beauty, mix(base.rgb, lit, motion.z), motion);
 }
 
+// TAAU gathers a 3×3 neighbourhood around the jittered pixel. Integer
+// texture loads ignore sampler wrapping. On Metal a tap above the viewport
+// can pick up the last row, projecting headlights into the sky. Keep signed
+// coordinates through the clamp, including for depth dilation and velocity.
+export function clampFrameLoads(input) {
+  const load = input.load.bind(input);
+  const last = input.size().sub(ivec2(1));
+  input.load = pixel => load(ivec2(pixel).clamp(ivec2(0), last));
+  return input;
+}
+
 export function cinematicFinish(renderer, camera, landscape, beauty, fogged, motion, traced = null) {
   const base = beauty.getTextureNode(), depth = beauty.getTextureNode('depth');
   const exposure = traced?.exposure ?? 1, rainMask = traced ? motion.w.max(0) : motion.w;
@@ -96,7 +107,8 @@ export function cinematicFinish(renderer, camera, landscape, beauty, fogged, mot
   }
   // Reproject the lit scene so the half-resolution lighting samples share the surface's history.
   const shaded = rtt(vec4(fogged.add(air, highlight), base.a), null, null, { depthBuffer: false });
-  const resolve = taau(shaded, depth, motion, camera);
+  // Scope the load policy to this resolve. The scene pass also feeds SSR and GI.
+  const resolve = taau(clampFrameLoads(shaded), clampFrameLoads(depth.clone()), clampFrameLoads(motion.clone()), camera);
   resolve.currentFrameWeight = 0.105;
   // Moving drops need current-frame color; the scene depth behind them belongs to the background.
   // A drop over a lit shaft still sees the volume in front of the road.
