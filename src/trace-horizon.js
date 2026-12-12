@@ -1,15 +1,17 @@
 import { CubeCamera, CubeRenderTarget, HalfFloatType, LinearMipmapLinearFilter, Mesh, MeshBasicNodeMaterial,
   RendererUtils, Scene, Vector3 } from 'three/webgpu';
-import { cameraPosition, cubeTexture, mix, normalWorldGeometry, output, positionWorld, uniform, varying, vec4 } from 'three/tsl';
+import { cameraPosition, cubeTexture, mix, normalWorldGeometry, output, positionWorld, uniform, varying, vec3, vec4 } from 'three/tsl';
 import { atmosphere } from './landscape.js';
 
 // Keep near geometry in the ray hierarchy. A distant reflection can see
 // ridges behind the camera and far beyond the last local triangle.
 export function terrainReflections(landscape, sunRGB, skyRGB, groundRGB, air) {
   const { skyProbe, mountainLight, clouds, terrainMaterial, sunDirection } = landscape;
-  const target = new CubeRenderTarget(256, {
+  const createTarget = () => new CubeRenderTarget(256, {
     type: HalfFloatType, generateMipmaps: true, minFilter: LinearMipmapLinearFilter,
   });
+  let target = createTarget(), nextTarget, face = 0;
+  const probe = cubeTexture(target.texture, vec3(0, 0, 1));
   const near = 32;
   const camera = new CubeCamera(near, 14500, target);
   const capture = new Scene();
@@ -44,17 +46,17 @@ export function terrainReflections(landscape, sunRGB, skyRGB, groundRGB, air) {
   const state = {}, eye = uniform(new Vector3());
   let previous, lastCloudTime = -Infinity;
   return {
-    dispose() { target.dispose(); material.dispose(); dome.material.dispose(); },
+    dispose() { target.dispose(); nextTarget?.dispose(); material.dispose(); dome.material.dispose(); },
     sample(direction, lod, position) {
       // Reproject the local surface's ray to the measured range of the
       // distant hit. Solve |offset + t * direction| = 1 in units of that
       // range. Bound the shift near the entrance to the local volume.
-      const invRange = cubeTexture(target.texture, direction).level(0).a.div(near);
+      const invRange = probe.sample(direction).level(0).a.div(near);
       const delta = position.add(landscape.traceCenter.sub(eye)).mul(invRange).toVar();
       const offset = delta.div(delta.length().div(0.85).max(1)).toVar();
       const b = offset.dot(direction);
       const t = b.pow2().add(offset.dot(offset).oneMinus()).sqrt().sub(b);
-      const rgb = cubeTexture(target.texture, direction.mul(t).add(offset)).level(lod).rgb;
+      const rgb = probe.sample(direction.mul(t).add(offset)).level(lod).rgb;
       // Inverse range is zero on the sky. End that path at the edge
       // of the local weather field, and nearer ones at the actual ridge.
       return air ? air(position, direction, t.div(invRange.max(1e-6)), rgb, 1) : rgb;
@@ -63,22 +65,41 @@ export function terrainReflections(landscape, sunRGB, skyRGB, groundRGB, air) {
       const { horizon, low, haze, terrainRevision } = landscape;
       // Inverse-range reprojection tracks small translations. Streaming
       // an unrelated tile should not invalidate all six faces mid-drive.
-      const key = (moving ? [climate, low, haze.value, 'moving'] :
+      const key = (moving ? [climate, low, haze.value] :
         [climate, low, haze.value, terrainRevision, horizon.pages.size, horizon.pending]).join('/');
       const time = clouds.clock.value;
-      if (key === previous && eye.value.distanceToSquared(position) < (moving ? 144 : 4) && Math.abs(time - lastCloudTime) < 2) return;
+      const incremental = moving && (key === previous || previous?.startsWith(key + '/'));
+      const spread = incremental && eye.value.distanceToSquared(position) < 32 ** 2;
+      if (!spread) face = 0;
+      if (!face && (key === previous || spread) &&
+          eye.value.distanceToSquared(position) < (moving ? 324 : 4) && Math.abs(time - lastCloudTime) < 2) return;
+      if (!face) camera.position.copy(position);
       for (const { groundMesh } of landscape.chunks.values()) include(groundMesh);
       for (const { mesh } of landscape.horizon.pages.values()) include(mesh);
-      dome.position.copy(position);
+      dome.position.copy(camera.position);
       capture.add(dome);
-      camera.position.copy(position);
       RendererUtils.resetRendererState(renderer, state);
       try {
         renderer.setClearColor(0, 0);
-        camera.update(renderer, capture);
+        if (spread) {
+          // Build into a second cube at a fixed origin. Never sample a
+          // mixture of old and new faces, including the roughness mips.
+          nextTarget ??= createTarget();
+          camera.updateMatrixWorld();
+          nextTarget.texture.mipmapsAutoUpdate = face === 5;
+          renderer.setRenderTarget(nextTarget, face);
+          renderer.render(capture, camera.children[face]);
+          if (++face < 6) return;
+          face = 0;
+          [target, nextTarget] = [nextTarget, target];
+          probe.value = target.texture;
+        } else {
+          camera.renderTarget = target;
+          camera.update(renderer, capture);
+        }
         previous = key;
         lastCloudTime = time;
-        eye.value.copy(position);
+        eye.value.copy(camera.position);
       } finally {
         capture.clear();
         RendererUtils.restoreRendererState(renderer, state);

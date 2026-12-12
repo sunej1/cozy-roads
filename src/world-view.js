@@ -1,7 +1,8 @@
+import { traceCoverage } from './trace-range.js';
 import { nightSky } from './night-sky.js';
 import { ROAD_LIFT, PAINT_LIFT } from './trace-road.js';
 import { rainSlope } from './rain-surface.js';
-import { Fn, attribute, bumpMap, cameraPosition, cameraViewMatrix, color, diffuseColor, dot, float, instanceColor, luminance, materialColor, normalMap, normalWorldGeometry, mix as mixColor, normalViewGeometry, positionWorld, shadow, smoothstep, texture, uniform, uv, varying, vec2, vec3, vec4 } from 'three/tsl';
+import { Fn, If, attribute, bumpMap, cameraPosition, cameraViewMatrix, color, diffuseColor, dot, float, instanceColor, luminance, materialColor, normalMap, normalWorldGeometry, mix as mixColor, normalViewGeometry, positionWorld, shadow, smoothstep, texture, uniform, uv, varying, vec2, vec3, vec4 } from 'three/tsl';
 import { mountainLight } from './mountain-light.js';
 import { canopyShadowFilter } from './canopy-shadow.js';
 import { canopyShade } from './canopy-shade.js';
@@ -656,8 +657,8 @@ export class WorldView {
     this.traceEnabled = uniform(0);
     this.traceMotion = uniform(0);
     this.canopyPhase = uniform(-1);
-    const offset = positionWorld.sub(this.traceCenter).abs();
-    const traceRegion = smoothstep(44, 62, offset.x.max(offset.y, offset.z)).oneMinus().mul(this.traceEnabled);
+    this.traceEye = uniform(camera.position);
+    const traceRegion = traceCoverage(positionWorld.sub(this.traceCenter), this).mul(this.traceEnabled);
     this.water = makeWater(sunlight, assets.gravel, assets.bedrock, this.skyProbe.sample, this.sunDirection, this.airTint);
     // The half-resolution lake keeps the meadow clumps. Individual blades only resolve in the main view.
     camera.layers.enable(MEADOW_DETAIL_LAYER);
@@ -684,6 +685,7 @@ export class WorldView {
     const solidDepth = this.sun.shadow.clone();
     // Both cameras share the sun projection. Disjoint layers draw each caster once.
     solidDepth.camera.layers.enable(MEADOW_DETAIL_LAYER);
+    this.traceShadows = [leafDepth, solidDepth];
     leafDepth.matrix = solidDepth.matrix = this.sun.shadow.matrix;
     const solidVisibility = shadow(this.sun, solidDepth);
     const treeVisibility = shadow(this.sun, leafDepth);
@@ -696,19 +698,29 @@ export class WorldView {
       const relative = position.sub(this.shadowCenter);
       const border = dot(relative, this.shadowRight).abs().max(dot(relative, this.shadowUp).abs());
       const depth = dot(relative, this.sunDirection).negate().add(125);
-      return smoothstep(49, 55, border).oneMinus().mul(this.detailedTreeShadows,
+      return smoothstep(39, 55, border).oneMinus().mul(this.detailedTreeShadows,
         smoothstep(10, 16, depth), smoothstep(279, 285, depth).oneMinus());
     };
     this.sun.shadow.shadowNode = Fn((_, builder) => {
       if (!builder.context.traceReflection) return ordinaryVisibility.mul(sunlight);
-      const detailed = mixColor(vec3(1), treeVisibility, this.treeShadowCoverage(positionWorld));
+      const cover = this.treeShadowCoverage(positionWorld);
+      const detailed = mixColor(vec3(1), treeVisibility, cover);
       // The terrain already uses 16 fragment textures. Cloud shadows vary across
       // hundreds of metres, so interpolate just this term on its terrain mesh.
       const sky = builder.material === this.terrainMaterial
         ? this.mountainLight.visibility.mul(varying(this.clouds.shadow)) : sunlight;
       // Preserve high-frequency chassis and branch silhouettes when
       // secondary light is reconstructed from fewer spatial samples.
-      return mixColor(solidVisibility.min(treeVisibility), detailed, traceRegion.mul(this.traceMotion.oneMinus())).mul(sky);
+      // Full rain already attenuates the solar source to zero. Leave
+      // lamp shadows and the diffuse sky independent of this branch.
+      const visibility = vec3(0).toVar();
+      If(this.weather.rain.lessThan(1), () => {
+        // Both atlases end at the same orthographic boundary. Fade both
+        // caster groups there, even when moving rays rely on the maps.
+        const mapped = mixColor(vec3(1), solidVisibility.min(treeVisibility), cover);
+        visibility.assign(mixColor(mapped, detailed, traceRegion.mul(this.traceMotion.oneMinus())).mul(sky));
+      });
+      return visibility;
     })();
     scene.fogNode = this.clouds.through(scene.fogNode, grade);
     scene.fogNode = this.weather.mist(scene.fogNode, this.airTint, this.clouds.volume);
@@ -981,6 +993,7 @@ export class WorldView {
 
   animate(time, camera, car, model, traced = false) {
     if (this.season === 'autumn') this.seasonalGround.updateBeds(camera.position, this.chunks, this.terrainRevision);
+    for (const shadow of this.traceShadows) shadow.autoUpdate = this.weather.rain.value < 1;
     this.weather.update(time, camera, model, (s, x) => this.surfaceHeight(s, x), traced);
     if (this.puddles.material.visible) {
       // One mirror follows the local grade; distant pools fade before the road bends away from that plane.

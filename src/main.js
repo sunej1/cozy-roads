@@ -413,16 +413,26 @@ function resize() {
   needsRender = true;
 }
 
+function renderScale() {
+  if (useCinematic) {
+    return isMoving() ? resolutionBudget.scale : 1;
+  }
+  return ui.lighting.value !== 'current' && ui.quality.value === 'cinematic' ? traceLighting?.scale ?? 1 : 1;
+}
+
 function showResolution() {
-  const scale = resolutionBudget.scale;
-  const source = useCinematic && scale < 1
-    ? Math.round(drawingBuffer.x * scale) + ' × ' + Math.round(drawingBuffer.y * scale) + ' → '
+  const scale = renderScale();
+  const source = scale < 1
+    ? Math.floor(drawingBuffer.x * scale) + ' × ' + Math.floor(drawingBuffer.y * scale) + ' → '
     : '';
-  ui.resolution.textContent = source + drawingBuffer.x + ' × ' + drawingBuffer.y + ' · ' + rendererName;
+  const rays = traceLighting?.rayScale;
+  const grid = ui.lighting.value !== 'current' && ui.quality.value === 'cinematic' && rays < 1
+    ? ' · Rays ' + Math.floor(drawingBuffer.x * rays) + ' × ' + Math.floor(drawingBuffer.y * rays) : '';
+  ui.resolution.textContent = source + drawingBuffer.x + ' × ' + drawingBuffer.y + ' · ' + rendererName + grid;
 }
 
 function applyRenderScale() {
-  cinematic.setScale(resolutionBudget.scale);
+  cinematic.setScale(renderScale());
   showResolution();
 }
 
@@ -455,6 +465,7 @@ function drawGraph(values) {
 }
 
 function updateHud() {
+  showResolution();
   ui.distance.textContent = (car.distance / 1000).toFixed(2) + ' km';
   const row = world.section(car.s);
   ui.biome.textContent = woodsDensity(car.s, world.aspenWoodsCenter(car.s)) > 0.5 ? 'Mixed deciduous woods'
@@ -639,7 +650,7 @@ async function frame(now) {
       benchmark.elapsed = Math.min(elapsed, BENCHMARK_SECONDS);
       benchmark.frames.push(delta);
       recent.add(delta);
-      const scale = useCinematic ? resolutionBudget.scale : 1;
+      const scale = renderScale();
       benchmark.minScale = Math.min(benchmark.minScale, scale);
       benchmark.maxScale = Math.max(benchmark.maxScale, scale);
       if (elapsed >= BENCHMARK_SECONDS) finishBenchmark();
@@ -687,11 +698,12 @@ async function frame(now) {
     // refinement can take seconds. Jumping to wall time on resume moves
     // every shadow and invalidates the stationary bake just as driving starts.
     const time = ui.lighting.value === 'current' ? now / 1000 : landscape.clouds.clock.value + dt;
-    landscape.clouds.setMotion(isMoving() && ui.quality.value === 'cinematic' && ui.lighting.value !== 'current');
+    landscape.clouds.setMotion(isMoving() && ui.quality.value === 'cinematic');
     landscape.animate(time, camera, focus, model, ui.lighting.value !== 'current');
     if (useCinematic) {
       if (isMoving() && resolutionBudget.observe(delta)) applyRenderScale();
-      cinematic.render();
+      cinematic.setScale(renderScale());
+      cinematic.render(isMoving());
     } else if (ui.lighting.value !== 'current') {
       traceLighting ??= makeTraceLighting(renderer, scene, camera, landscape,
         () => { if (!isMoving()) needsRender = true; }, () => needsRender);

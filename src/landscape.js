@@ -7,7 +7,7 @@ import { RELIEF_SIZE } from './highlands.js';
 import { randomFor, ROAD_EDGE } from './route.js';
 import { SkyMesh } from 'three/addons/objects/SkyMesh.js';
 import {
-  attribute, cameraPosition, cameraProjectionMatrix, cameraViewMatrix, color, cubeTexture, dot, float, Fn, fog, Loop, luminance, mix, normalViewGeometry, normalWorldGeometry, positionView, positionWorld, reflector,
+  attribute, cameraPosition, cameraProjectionMatrix, color, cubeTexture, dot, float, Fn, fog, Loop, luminance, mix, normalViewGeometry, normalWorldGeometry, positionView, positionWorld, reflector,
   screenUV, smoothstep, texture, uniform, vec2, vec3, vec4,
 } from 'three/tsl';
 
@@ -120,11 +120,44 @@ export function skyEnvironment(sky) {
 const surfaceReflection = Fn(([fallback, normal, direction], builder) =>
   builder.context.traceReflection?.(fallback, positionWorld, normal, direction) ?? fallback, 'vec3');
 
+export function followPlane(mirror, clock) {
+  // Reproject the outgoing wave ray into the view that last rendered
+  // this plane. The near bank and car still use live local intersections.
+  const mirrorView = uniform(new THREE.Matrix4()), mirrorClip = uniform(new THREE.Matrix4());
+  const lastEye = new THREE.Vector3(), lastRotation = new THREE.Quaternion();
+  const capture = mirror.updateBefore.bind(mirror);
+  let capturedAt = -Infinity, motionKey, lastKey, reuse = 0;
+  mirror.updateBefore = frame => {
+    const { camera, renderer } = frame;
+    const key = motionKey && [motionKey, camera.id, camera.fov, camera.aspect,
+      renderer.domElement.width, renderer.domElement.height].join('/');
+    if (key && lastKey === key && mirror.hasOutput && !mirror.forceUpdate &&
+        reuse < 6 && Math.abs(clock.value - capturedAt) < 0.20 &&
+        camera.position.distanceToSquared(lastEye) < 9 &&
+        camera.quaternion.angleTo(lastRotation) < 0.034) {
+      reuse++;
+      return;
+    }
+    const result = capture(frame);
+    if (result === false) return false;
+    mirrorView.value.copy(camera.matrixWorldInverse);
+    mirrorClip.value.copy(camera.projectionMatrix);
+    lastEye.copy(camera.position);
+    lastRotation.copy(camera.quaternion);
+    capturedAt = clock.value;
+    lastKey = key;
+    reuse = 0;
+  };
+  const setMotion = key => { motionKey = key; };
+  return { mirrorView, mirrorClip, setMotion };
+}
+
 export function makeWater(sunVisibility, gravelMap, bedrock, skyRadiance, sunlight, airTint) {
   const clock = uniform(0);
   const anchor = new THREE.Object3D();
   anchor.rotation.x = -Math.PI / 2;
   const planar = reflector({ target: anchor, resolutionScale: 0.50, bounces: false, samples: 0 });
+  const { mirrorView, mirrorClip, setMotion } = followPlane(planar.reflector, clock);
   const stream = attribute('flow', 'vec3');
   const flow = stream.xy;
   const p = positionWorld.xz;
@@ -265,7 +298,7 @@ export function makeWater(sunVisibility, gravelMap, bedrock, skyRadiance, sunlig
         const ray = view.negate().reflect(n).toVar();
         const distant = environment(ray);
         if (surface === lowMaterial) return surfaceReflection(distant, n, ray);
-        const sample = mirrorProjection(ray, cameraViewMatrix, cameraProjectionMatrix);
+        const sample = mirrorProjection(ray, mirrorView, mirrorClip);
         const capture = vec3(0).toVar();
         const radius = width.mul(vec2(cameraProjectionMatrix.element(0).x.abs().mul(n.dot(view).abs()),
           cameraProjectionMatrix.element(1).y.abs())).max(0.001);
@@ -282,7 +315,7 @@ export function makeWater(sunVisibility, gravelMap, bedrock, skyRadiance, sunlig
     }) ?? fallback, 'vec3')();
   }
 
-  return { anchor, clock, causticDay, material, lowMaterial, reflector: planar.reflector };
+  return { anchor, clock, causticDay, material, lowMaterial, setMotion, reflector: planar.reflector };
 }
 
 // Four seamless, band-limited noise fields. Hardware mipmaps filter the grain
@@ -331,9 +364,15 @@ export function poolCoverage() {
 
 export function makePuddles(clock) {
   const mirror = reflector({ resolutionScale: 0.33, bounces: false, samples: 0 });
+  const { mirrorView, mirrorClip, setMotion } = followPlane(mirror.reflector, clock);
   const pools = poolCoverage();
   const ripple = texture(mineralNoise, positionWorld.xz.mul(0.64).add(clock.mul(vec2(0.045, -0.072)))).gb.sub(0.5);
-  const reflected = mirror.sample(screenUV.flipX().add(ripple.mul(0.0024)).clamp(0.002, 0.998));
+  // The distant scene tracks camera rotation, while the local ray
+  // follows the current road surface and vehicle independently.
+  const sight = positionWorld.sub(cameraPosition);
+  const clip = mirrorClip.mul(mirrorView.mul(vec4(sight, 0)));
+  const projected = clip.xy.div(clip.w.max(0.001)).mul(-0.5).add(0.5);
+  const reflected = mirror.sample(projected.add(ripple.mul(0.0024)).clamp(0.002, 0.998));
   const grazing = dot(cameraPosition.sub(positionWorld).normalize(), normalWorldGeometry).abs().oneMinus();
   // Ben Houston's wet asphalt demo keeps the darkened road grain under a separate reflection.
   // https://threejs.org/examples/webgpu_materials_retroreflection.html
@@ -344,7 +383,7 @@ export function makePuddles(clock) {
   const poolNormal = normalWorldGeometry.add(vec3(ripple.x, 0, ripple.y).mul(0.025)).normalize();
   material.traceNormal = poolNormal;
   const direction = positionWorld.sub(cameraPosition).normalize().reflect(poolNormal);
-  material.colorNode = surfaceReflection(reflected.rgb, poolNormal, direction).mul(reflectance.div(opacity));
+
   // On traced pavement the water film is part of the opaque surface. A
   // transparent overlay there would erase its material and motion record.
   material.opacityNode = Fn((_, { context }) => {
@@ -352,8 +391,14 @@ export function makePuddles(clock) {
     const shoulder = smoothstep(ROAD_EDGE - 0.11, ROAD_EDGE + 0.11, attribute('roadOffset', 'float').abs());
     return pools.mul(opacity, shoulder);
   }, 'float')();
+  material.colorNode = Fn(() => {
+    // Early rejection uses the same cutoff as the material's alpha test.
+    // Otherwise a dry lane can launch one reflection ray per road pixel.
+    material.opacityNode.lessThan(material.alphaTest).discard();
+    return surfaceReflection(reflected.rgb, poolNormal, direction).mul(reflectance.div(opacity));
+  })();
   material.visible = false;
-  return { material, mirror };
+  return { material, mirror, setMotion };
 }
 
 export function makeReliefTexture(elevations) {

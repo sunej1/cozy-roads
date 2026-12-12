@@ -1,6 +1,6 @@
 import { addPlateLight } from './plate-light.js';
 // A camera-local lighting scene. Both tracers receive the same world-aligned triangles and surface colors.
-import { ROAD_LIFT, traceRoad } from './trace-road.js';
+import { ROAD_LIFT, traceRoadSteps } from './trace-road.js';
 import { Color, DoubleSide, ConeGeometry, CylinderGeometry, IcosahedronGeometry, Matrix3, Matrix4, LinearSRGBColorSpace, SRGBColorSpace, Vector2, Vector3 } from 'three/webgpu';
 import { treeTraceGeometry } from './trace-tree.js';
 import { TERRAIN_STEP } from './terrain.js';
@@ -19,9 +19,9 @@ export const riverStoneAlbedo = colors.rock;
 // Aim midway through the next field's lifetime. At steady speed a build
 // takes one interval, then its result stays on screen for another interval.
 // Keep the near road in the full-detail bands even on slow builds.
-export function predictTraceCenter(eye, forward, velocity, seconds, target, world) {
+export function predictTraceCenter(eye, forward, velocity, seconds, target, world, spacing = 24) {
   target.copy(velocity).multiplyScalar(1.5 * seconds).clampLength(0, 108)
-    .addScaledVector(forward, 16).add(eye);
+    .addScaledVector(forward, spacing * 2/3).add(eye);
   if (world && Math.abs(target.z - eye.z) > 44 && Math.abs(velocity.z) > Math.abs(velocity.x)) {
     const offset = eye.x - world.centerX(-eye.z);
     if (Math.abs(offset) <= ROAD_EDGE * 2) {
@@ -29,7 +29,14 @@ export function predictTraceCenter(eye, forward, velocity, seconds, target, worl
       target.y = eye.y + world.roadHeight(-target.z) - world.roadHeight(-eye.z);
     }
   }
-  return target.divideScalar(24).round().multiplyScalar(24);
+  return target.divideScalar(spacing).round().multiplyScalar(spacing);
+}
+
+// Prevent a single late frame (such as compiling a new material) from
+// pushing the following prediction to the opposite edge of the volume.
+export function motionBakeSeconds(last, elapsed) {
+  const sample = Math.min(0.55, Math.max(0, elapsed));
+  return last ? last * 0.75 + sample * 0.25 : sample;
 }
 
 // A moving forecast can become obsolete after a stop or a reversal.
@@ -64,18 +71,54 @@ function capAlbedo(color) {
   color.b = Math.min(color.b, 0.92);
 }
 
-export function buildTraceScene(landscape, origin, chunks) {
-  const data = [], a = new Vector3(), b = new Vector3(), c = new Vector3();
+export function buildTraceScene(...args) {
+  const steps = sceneSteps(...args);
+  let result;
+  do { result = steps.next(); } while (!result.done);
+  return result.value;
+}
+
+// The bake worker still owns the hierarchy and radiance solve. Slice
+// extraction of the live scene so a dense forest cannot monopolize input
+// and animation while assembling its triangle buffer.
+export async function collectTraceScene(landscape, origin, chunks, cancelled, moving = false) {
+  const steps = sceneSteps(landscape, origin, chunks, moving);
+  while (!cancelled()) {
+    const end = performance.now() + 2;
+    do {
+      const result = steps.next();
+      if (result.done) return result.value;
+    } while (performance.now() < end);
+    if (globalThis.scheduler?.yield) await globalThis.scheduler.yield();
+    else await new Promise(resolve => setTimeout(resolve, 0));
+  }
+  return null;
+}
+
+function* sceneSteps(landscape, origin, chunks, moving = false) {
+  // Write directly into the worker's transfer buffer. Avoid growing and
+  // then converting a JS array of several million boxed coordinates.
+  let data = new Float32Array(12 * 65536), cursor = 0;
+  const a = new Vector3(), b = new Vector3(), c = new Vector3();
   const matrix = new Matrix4(), normalMatrix = new Matrix3(), needle = new Vector3();
   const { sun, skyLight, sunDirection, season } = landscape;
   function emit(albedo) {
-    for (const axis of ['x', 'y', 'z']) {
-      if (Math.min(a[axis], b[axis], c[axis]) > 64 || Math.max(a[axis], b[axis], c[axis]) < -64) return;
+    if (Math.min(a.x,b.x,c.x) > 64 || Math.max(a.x,b.x,c.x) < -64 ||
+        Math.min(a.z,b.z,c.z) > 64 || Math.max(a.z,b.z,c.z) < -64 ||
+        Math.min(a.y,b.y,c.y) > 64 || Math.max(a.y,b.y,c.y) < -64) return;
+    if (cursor === data.length) {
+      const next = new Float32Array(cursor * 2);
+      next.set(data);
+      data = next;
     }
-    data.push(a.x, a.y, a.z, b.x, b.y, b.z, c.x, c.y, c.z, albedo.r, albedo.g, albedo.b);
+    a.toArray(data, cursor);
+    b.toArray(data, cursor + 3);
+    c.toArray(data, cursor + 6);
+    albedo.toArray(data, cursor + 9);
+    cursor += 12;
   }
   const tint = new Color(), reflected = new Color(), pigment = new Color(), sample = new Vector2();
-  function instances(mesh, geometry, albedo, useTint = false, map = null) {
+  function* instances(mesh, geometry, albedo, useTint = false, map = null) {
     if (!mesh.count) return;
     const uv = map && geometry.getAttribute('uv');
     const color = mesh.material?.vertexColors && geometry.getAttribute('color');
@@ -84,6 +127,7 @@ export function buildTraceScene(landscape, origin, chunks) {
     const positions = geometry.getAttribute('position'), index = geometry.index;
     const length = index?.count ?? positions.count;
     for (let i = 0; i < mesh.count; i++) {
+      if (i % 128 === 0) yield;
       mesh.getMatrixAt(i, matrix);
       const e = matrix.elements;
       e[12] -= origin.x; e[13] -= origin.y; e[14] -= origin.z;
@@ -99,6 +143,7 @@ export function buildTraceScene(landscape, origin, chunks) {
         if (!faceColors) capAlbedo(reflected);
       }
       for (let j = 0; j < length; j += 3) {
+        if (j && j % 3072 === 0) yield;
         const u = index ? index.getX(j) : j;
         const v = index ? index.getX(j+1) : j+1;
         const w = index ? index.getX(j+2) : j+2;
@@ -134,6 +179,7 @@ export function buildTraceScene(landscape, origin, chunks) {
   for (const { tile, road, rocks, nearStones, scanned, outcrops } of chunks) {
     const { index, position, normal, groundOffsets } = tile;
     for (let i = 0; i < index.length; i += 3) {
+      if (i % 6144 === 0) yield;
       const k = index[i];
       a.fromArray(position, k*3).sub(origin);
       b.fromArray(position, index[i+1]*3).sub(origin);
@@ -151,63 +197,68 @@ export function buildTraceScene(landscape, origin, chunks) {
     }
     // The nearest band swaps its largest stones for moss-covered scans
     // with different transforms. Never shadow the scan with its old proxy.
-    const stones = nearStones?.visible ? nearStones : rocks;
-    instances(stones, stones.geometry, colors.rock, true);
-    if (nearStones?.visible) {
+    // The moving light volume uses the stable rock instances across
+    // tile boundaries. The primary view still draws the scanned meshes.
+    const stones = !moving && nearStones?.visible ? nearStones : rocks;
+    yield* instances(stones, stones.geometry, colors.rock, true);
+    if (!moving && nearStones?.visible) {
       for (const mesh of scanned) {
-        if (mesh.visible) instances(mesh, mesh.geometry, mesh.material.color, false, mesh.material.map);
+        if (mesh.visible) yield* instances(mesh, mesh.geometry, mesh.material.color, false, mesh.material.map);
       }
     }
-    for (const patch of outcrops.values()) if (patch) instances(patch.mesh, patch.mesh.geometry, colors.rock);
+    for (const patch of outcrops.values()) if (patch) yield* instances(patch.mesh, patch.mesh.geometry, colors.rock);
   }
   // Keep the road ribbons contiguous for shared-vertex lighting. Paint
   // remains a separate surface even at a coplanar chunk boundary.
-  const roadStart = data.length / 12;
+  const roadStart = cursor / 12;
   for (const { road, lines } of chunks) {
     if (road) {
       const pavement = layer(road.material.map), rough = layer(road.material.roughnessMap);
       for (const mesh of [road, lines]) {
-        traceRoad(mesh, pavement, rough, season === 'winter', landscape.weather.rain.value, origin, a, b, c, emit);
+        yield* traceRoadSteps(mesh, pavement, rough, season === 'winter', landscape.weather.rain.value, origin, a, b, c, emit);
       }
     }
   }
   // River stones belong to the water strip, not to any terrain band.
   // Visit each strip only once even when the cache spans multiple bands.
-  const riverStart = data.length / 12;
+  const riverStart = cursor / 12;
   for (const strip of landscape.waterStrips?.values() ?? []) {
     if (!strip?.visible) continue;
     for (const stones of strip.children) {
-      if (stones.isInstancedMesh && stones.visible) instances(stones, stones.geometry, riverStoneAlbedo);
+      if (stones.isInstancedMesh && stones.visible) yield* instances(stones, stones.geometry, riverStoneAlbedo);
     }
   }
   // Small objects retain their exact silhouettes for triangle rays. Cones
   // see the fraction of each cell they cover, even when tree shadows are
   // supplied by the raster map and have to be excluded from the query.
-  const porousStart = data.length / 12;
+  const porousStart = cursor / 12;
   const grasses = [];
   for (const { rails, posts, detail = [] } of chunks) {
-    for (const mesh of rails) instances(mesh, mesh.geometry, colors.rail);
-    if (posts) instances(posts, posts.geometry, posts.material.color);
+    for (const mesh of rails) yield* instances(mesh, mesh.geometry, colors.rail);
+    if (posts) yield* instances(posts, posts.geometry, posts.material.color);
+    // Sub-cell roadside gravel and tufts already contribute through
+    // the live depth/colour query. Retain posts and metal rails in both.
+    if (moving) continue;
     for (const mesh of detail) {
       if (!mesh.visible) continue;
       if (mesh.material.side === DoubleSide) grasses.push(mesh);
-      else instances(mesh, mesh.geometry, mesh.material.color, true);
+      else yield* instances(mesh, mesh.geometry, mesh.material.color, true);
     }
   }
-  const grassStart = data.length / 12;
-  for (const mesh of grasses) instances(mesh, mesh.geometry, mesh.material.color);
-  const treeStart = data.length / 12;
+  const grassStart = cursor / 12;
+  for (const mesh of grasses) yield* instances(mesh, mesh.geometry, mesh.material.color);
+  const treeStart = cursor / 12;
   const foliage = [];
   const bark = landscape.barkMaps && { oak: layer(landscape.barkMaps.oak), maple: layer(landscape.barkMaps.maple) };
   for (const { trees, broadleaves } of chunks) {
     for (const mesh of [trees, ...broadleaves]) {
       if (!mesh.count) continue;
       const deciduous = mesh !== trees;
-      const detailed = !landscape.low && mesh.material?.map?.image && !mesh.geometry.isPlaneGeometry &&
+      const detailed = !moving && !landscape.low && mesh.material?.map?.image && !mesh.geometry.isPlaneGeometry &&
         (deciduous ? mesh.geometry.userData.crownCenters : mesh.geometry === landscape.conifer);
       const template = detailed ? treeTraceGeometry(mesh, deciduous, imagePixels(mesh.material.map.image), bark) : null;
       if (deciduous) {
-        instances(mesh, template?.branches ?? trunk, template && bark ? colors.white : colors.bark);
+        yield* instances(mesh, template?.branches ?? trunk, template && bark ? colors.white : colors.bark);
         if (season !== 'winter') foliage.push(template
           ? [mesh, template.leaves, mesh.material.color, true]
           : [mesh, crown, colors.leaf, season === 'autumn']);
@@ -217,23 +268,24 @@ export function buildTraceScene(landscape, origin, chunks) {
       }
     }
   }
-  const leafStart = data.length / 12;
-  for (const args of foliage) instances(...args);
+  const leafStart = cursor / 12;
+  for (const args of foliage) yield* instances(...args);
   const light = {
-    origin: origin.toArray(), direction: sunDirection.value.toArray(),
+    moving, origin: origin.toArray(), direction: sunDirection.value.toArray(),
     sun: sun.color.clone().multiplyScalar(sun.intensity / Math.PI * (1 - landscape.weather.rain.value)).toArray(),
     sky: skyLight.color.clone().multiplyScalar(skyLight.intensity * 0.42).toArray(),
     ground: (skyLight.groundColor ?? skyLight.color).clone().multiplyScalar(skyLight.intensity * 0.32).toArray(),
     mountain: landscape.mountainLight?.snapshot(), clouds: landscape.clouds?.snapshot(origin.y + 64),
     bank: landscape.weather.fogSnapshot?.(landscape.clouds.volume),
   };
-  return { triangles: new Float32Array(data), roadStart, riverStart, porousStart, grassStart, treeStart, leafStart, light };
+  return { triangles: data.subarray(0, cursor), roadStart, riverStart, porousStart, grassStart, treeStart, leafStart, light };
 }
 
 // Sample imported paint and lamp maps in linear light. Keep pixels only as long as
 // the decoded asset is alive. A material without a map uses its uniform tint.
 const pixels = new WeakMap();
-function imagePixels(image) {
+export function imagePixels(image) {
+  if (image.pixels) return image.pixels;
   let data = pixels.get(image);
   if (!data) {
     const canvas = document.createElement('canvas');
@@ -260,17 +312,22 @@ function readMap(map, uv, target, space = SRGBColorSpace) {
 // Transform the imported vehicle into the chassis frame. The GPU can move the
 // entire acceleration structure with a single inverse transform between builds.
 export const CAR_TRACE_SCALE = 20;
-export function vehicleTraceTriangles(root, { direction, sun, sky, ground, direct, finish, plate }, rearFaces, panes, front) {
+export function vehicleTraceTriangles(root, ...args) {
   root.updateWorldMatrix(true, true);
-  const inverse = root.matrixWorld.clone().invert(), local = new Matrix4();
+  const parts = [];
+  root.traverseVisible(part => { if (part.isMesh) parts.push(part); });
+  return traceVehicleParts(parts, root.matrixWorld, ...args);
+}
+
+export function traceVehicleParts(parts, world, { direction, sun, sky, ground, direct, finish, plate, unitRear }, rearFaces, panes, front) {
+  const inverse = world.clone().invert(), local = new Matrix4();
   const toSun = direction.clone().transformDirection(inverse);
   const up = new Vector3(0, 1, 0).transformDirection(inverse);
   const a = new Vector3(), b = new Vector3(), c = new Vector3(), normal = new Vector3();
   const uv = new Vector2(), texel = new Color(), light = new Color();
   const frame = new Matrix3(), vertexNormal = new Vector3(), channels = new Color();
   const data = [];
-  root.traverseVisible(part => {
-    if (!part.isMesh) return;
+  for (const part of parts) {
     const { geometry, material } = part;
     const { position, uv: coords } = geometry.attributes;
     const index = geometry.index;
@@ -339,8 +396,9 @@ export function vehicleTraceTriangles(root, { direction, sun, sky, ground, direc
           front.faces.push({ a: vertex(0), b: vertex(6), c: vertex(3), red: mask * neutral**1.5 });
         }
       }
-      if (material.emissive && material.emissiveIntensity) {
-        const emitted = readMap(material.emissiveMap, uv, texel).multiply(material.emissive).multiplyScalar(material.emissiveIntensity);
+      const intensity = unitRear && material.userData.rearLens ? 1 : material.emissiveIntensity;
+      if (material.emissive && intensity) {
+        const emitted = readMap(material.emissiveMap, uv, texel).multiply(material.emissive).multiplyScalar(intensity);
         if (rearFaces && material.userData.rearLens) {
           // Sample these emitters explicitly. Omit their emission from the
           // stochastic queries so the same path cannot contribute twice.
@@ -350,6 +408,6 @@ export function vehicleTraceTriangles(root, { direction, sun, sky, ground, direc
       }
       data.push(light.r, light.g, light.b);
     }
-  });
+  }
   return new Float32Array(data);
 }

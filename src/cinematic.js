@@ -1,7 +1,8 @@
+import { distantShading } from './distant-shading.js';
 import { diffraction } from './aperture.js';
 import { cameraResponse } from './exposure.js';
 import { RenderPipeline } from 'three/webgpu';
-import { color, context, float, ivec2, mix, mrt, normalView, output, pass, rtt, screenUV, texture, uniform, velocity, vec4 } from 'three/tsl';
+import { Fn, color, context, float, ivec2, mix, mrt, normalView, output, pass, rtt, screenUV, texture, uniform, velocity, vec2, vec3, vec4 } from 'three/tsl';
 import { bloom } from 'three/addons/tsl/display/BloomNode.js';
 import { godrays } from 'three/addons/tsl/display/GodraysNode.js';
 import { ssr } from 'three/addons/tsl/display/SSRNode.js';
@@ -61,7 +62,32 @@ export function makeCinematic(renderer, scene, camera, landscape) {
   const indirect = bounce.getGINode().rgb.min(0.20).mul(0.36);
   const contact = bounce.getAONode().r.mul(0.47).add(0.53);
   const lit = base.rgb.mul(contact, sunContact.r).add(indirect, reflection.rgb.mul(normals.a));
-  return cinematicFinish(renderer, camera, landscape, beauty, mix(base.rgb, lit, motion.z), motion);
+  const finish = cinematicFinish(renderer, camera, landscape, beauty, mix(base.rgb, lit, motion.z), motion);
+  const background = distantShading(renderer, scene, camera, landscape);
+  let scale = 1;
+  return {
+    ...finish,
+    setScale(value) {
+      if (scale !== value) finish.setScale(value);
+      scale = value;
+    },
+    render(moving = false) {
+      if (!moving) return finish.render();
+      const key = [landscape.season, landscape.timeOfDay, landscape.cozy.value,
+        landscape.haze.value, weather.fog.value, weather.rain.value].join('/');
+      landscape.water.setMotion(key);
+      landscape.puddles.setMotion(key);
+      try {
+        background.begin(Math.floor(renderer.domElement.width * scale),
+          Math.floor(renderer.domElement.height * scale), key, renderer.contextNode);
+        finish.render();
+      } finally {
+        background.end();
+        landscape.water.setMotion(null);
+        landscape.puddles.setMotion(null);
+      }
+    },
+  };
 }
 
 // TAAU gathers a 3×3 neighbourhood around the jittered pixel. Integer
@@ -93,7 +119,7 @@ export function cinematicFinish(renderer, camera, landscape, beauty, fogged, mot
   }
   // The traced scene already includes shadowed aerial scattering. Bloom must
   // see the same occlusion and reflective highlights as the final image.
-  let highlight;
+  let highlight, star;
   if (traced) {
     const light = traced.source.rgb;
     // Bound the energy of a subpixel solar disc before filtering and retain
@@ -103,7 +129,10 @@ export function cinematicFinish(renderer, camera, landscape, beauty, fogged, mot
     const threshold = mix(1.02, 0.11, landscape.night);
     const glare = bloom(vec4(bounded, 1), 0.105, 0.34, threshold).setResolutionScale(0.66);
     glare.smoothWidth.value = 0.15;
-    highlight = glare.rgb.add(diffraction(traced.source));
+    // The diffraction wings are a low-energy addition to the focused
+    // image. Sample the footprint at the lower rate only while driving.
+    star = rtt(vec4(diffraction(traced.source), 1), null, null, { depthBuffer: false });
+    highlight = glare.rgb.add(star.rgb);
   } else {
     const glare = bloom(base, 0.17, 0.40, 1.34).setResolutionScale(0.33);
     highlight = glare.rgb.div(glare.rgb.mul(15).add(1));
@@ -112,12 +141,27 @@ export function cinematicFinish(renderer, camera, landscape, beauty, fogged, mot
   const shaded = rtt(vec4(fogged.add(air, highlight), base.a), null, null, { depthBuffer: false });
   // Scope the load policy to this resolve. The scene pass also feeds SSR and GI.
   const resolve = taau(clampFrameLoads(shaded), clampFrameLoads(depth.clone()), clampFrameLoads(motion.clone()), camera);
-  resolve.currentFrameWeight = 0.105;
+  resolve.currentFrameWeight = traced ? 0.055 : 0.105;
   // Moving drops need current-frame color; the scene depth behind them belongs to the background.
   // A drop over a lit shaft still sees the volume in front of the road.
   // Using bare surface colour here cuts black lines through the shaft.
   const current = traced ? shaded.rgb : base.rgb.add(highlight);
-  const scene = mix(resolve.rgb, current, rainMask);
+  // Restore contrast after the Gaussian reconstruction, in scene light.
+  // Use a bounded local correction so the sun and lamps cannot produce
+  // dark halos or introduce negative radiance along a silhouette.
+  const strength = uniform(0);
+  const detail = traced ? Fn(() => {
+    const image = resolve.getTextureNode();
+    const step = vec2(1.25).div(image.size().xy.toVec2());
+    const center = resolve.rgb.toVar();
+    const average = vec3(0).toVar();
+    for (const [x, y] of [[0, 1], [0, -1], [1, 0], [-1, 0]]) {
+      average.addAssign(image.sample(screenUV.add(step.mul(vec2(x, y)))).rgb.mul(0.25));
+    }
+    const limit = center.mul(0.32);
+    return center.add(center.sub(average).mul(strength).clamp(limit.negate(), limit));
+  })() : resolve.rgb;
+  const scene = mix(detail, current, rainMask);
   const result = vec4(traced ? cameraResponse(scene, exposure, landscape.night) : scene, 1);
   const pipeline = new RenderPipeline(renderer, result);
   let powder;
@@ -135,6 +179,8 @@ export function cinematicFinish(renderer, camera, landscape, beauty, fogged, mot
     },
     resetHistory() { resolve.setSize(1, 1); },
     setScale(scale) {
+      strength.value = Math.min(0.51, (1 - scale) * 1.6);
+      if (star) star.setResolutionScale(scale < 1 ? scale * 0.4 : 1);
       beauty.setResolutionScale(scale);
       shaded.setResolutionScale(scale);
     },

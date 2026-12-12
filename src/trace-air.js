@@ -1,3 +1,4 @@
+import { traceCoverage } from './trace-range.js';
 import { rainPhase } from './rain-phase.js';
 import { traceFunction } from './trace-function.js';
 import { Break, Fn, If, Loop, color, float, int, getDistanceAttenuation, interleavedGradientNoise, mix, screenCoordinate, smoothstep, uniform, vec3, vec4 } from 'three/tsl';
@@ -11,13 +12,13 @@ function phase(cosine, g) {
 // Integrate the inhomogeneous fog along either leg of a light path.
 // Terraced banks vary most strongly with height, so a single density
 // at the receiver can leave a long beam entirely clear or opaque.
-export function fogTransmission(start, offset, densityAt) {
+export function fogTransmission(start, offset, densityAt, steps = int(8)) {
   const total = float(0).toVar();
-  Loop(8, ({ i }) => {
-    const sample = start.add(offset.mul(float(i).add(0.5).div(8)));
+  Loop({ start: int(0), end: steps, type: 'int' }, ({ i }) => {
+    const sample = start.add(offset.mul(float(i).add(0.5).div(float(steps))));
     total.addAssign(densityAt(sample));
   });
-  return total.mul(offset.length(), -1/8).exp();
+  return total.mul(offset.length()).div(float(steps)).negate().exp();
 }
 
 // A point on the 88 m camera march has at least 360 m left in the
@@ -123,9 +124,8 @@ function dropletScatter(eye, ray, delta, t, r, cosine, sourceDensity, extinction
 // perpendicular to the viewing ray the inverse-square source is brightest.
 // Integrating in angle cancels that singularity. A finite aperture makes
 // the on-axis case continuous when the eye looks straight into a lamp.
-export function scatteredBeam(weather, eye, ray, reach, jitter, extinction, visibility, densityAt, fog = weather.fog) {
+export function scatteredBeam(weather, eye, ray, reach, jitter, extinction, visibility, densityAt, fog = weather.fog, count = int(48)) {
   const glow = vec3(0).toVar();
-  const count = 48;
   for (const { light, origin } of weather.headlights) {
     const source = uniform(light.color.clone().multiplyScalar(light.intensity/(4*Math.PI)));
     const delta = origin.sub(eye).toVar();
@@ -135,12 +135,12 @@ export function scatteredBeam(weather, eye, ray, reach, jitter, extinction, visi
     const distance = perpendicular.dot(perpendicular).add(0.10 ** 2).sqrt().toVar();
     const { near, far } = beamInterval(weather, delta, ray, reach);
     const start = near.sub(middle).div(distance).atan().toVar();
-    const step = far.sub(middle).div(distance).atan().sub(start).max(0).div(count).toVar();
+    const step = far.sub(middle).div(distance).atan().sub(start).max(0).div(float(count)).toVar();
     const sum = vec3(0).toVar();
     const axis = weather.aim.sub(weather.up.mul(0.035)).normalize();
     const cone = Math.cos(light.angle), core = Math.cos(light.angle * (1 - light.penumbra));
     If(step.greaterThan(0), () => {
-      Loop(count, ({ i }) => {
+      Loop({ start: int(0), end: count, type: 'int' }, ({ i }) => {
         // Mirror the two offsets in each pair. Their first moment is
         // exact even before temporal accumulation.
         const shift = i.mod(2).equal(0).select(jitter, jitter.oneMinus());
@@ -170,9 +170,8 @@ export function scatteredBeam(weather, eye, ray, reach, jitter, extinction, visi
 // Stratify over the actual projected rear lenses. A continuous light
 // bar and two separated lamps cast different halos. In each group of
 // four adjacent area samples, choose one per frame and compensate for it.
-export function scatteredRear(eye, ray, reach, jitter, extinction, visibility, densityAt, fog, rear, axis) {
+export function scatteredRear(eye, ray, reach, jitter, extinction, visibility, densityAt, fog, rear, axis, steps = int(12)) {
   const sum = vec3(0).toVar();
-  const steps = 12;
   Loop(4, ({ i }) => {
     const shift = jitter.add(float(i).mul(0.618034)).fract();
     const lens = rear(i.mul(4).add(int(shift.mul(4)))).toVar();
@@ -191,7 +190,7 @@ export function scatteredRear(eye, ray, reach, jitter, extinction, visibility, d
     If(far.greaterThan(near).and(lens.w.greaterThan(0)), () => {
       const radius = r2.add(0.045**2).sqrt().toVar();
       const start = near.sub(middle).div(radius).atan().toVar();
-      const step = far.sub(middle).div(radius).atan().sub(start).div(steps).toVar();
+      const step = far.sub(middle).div(radius).atan().sub(start).div(float(steps)).toVar();
       const sourceDensity = delta.length().mul(-1/86).exp().toVar();
       const energy = vec3(0).toVar();
       Loop({name:'j', type:'int', start:int(0), end:int(steps)}, ({ j }) => {
@@ -257,8 +256,7 @@ export function reflectionAir(landscape, eye, skyRGB, sunRGB, sunDepth, sunOcclu
       If(weight.greaterThan(0.0001), () => {
         const point = start.add(dir.mul(moment.div(weight))).toVar();
         const local = point.sub(traceCenter).toVar();
-        const extent = local.abs();
-        const coverage = smoothstep(44,62,extent.x.max(extent.y,extent.z)).oneMinus();
+        const coverage = traceCoverage(local, landscape);
         const visible = mountainLight.visibilityAt(point).mul(clouds.shadowAt(point)).toVar();
         If(visible.greaterThan(0.001).and(coverage.greaterThan(0)), () => {
           visible.mulAssign(sunOcclusion(local, vec3(0), sun, false).mul(coverage).oneMinus());
@@ -306,8 +304,7 @@ export function traceAir(landscape, view, viewToWorld, sunRGB, sunOcclusion, rot
         const ds = far.sub(near).toVar();
         const point = origin.add(ray.mul(near.add(ds.mul(jitter)))).toVar();
         const local = point.sub(traceCenter).toVar();
-        const extent = local.abs();
-        const coverage = smoothstep(44, 62, extent.x.max(extent.y, extent.z)).oneMinus().toVar();
+        const coverage = traceCoverage(local, landscape).toVar();
         const aerosol = point.y.max(0).mul(-1/170).exp().mul(0.00175, landscape.haze);
         const mist = float(0).toVar();
         If(weather.fog.greaterThan(0), () => {
@@ -350,17 +347,20 @@ export function traceAir(landscape, view, viewToWorld, sunRGB, sunOcclusion, rot
         If(far.greaterThanEqual(reach).or(passed.lessThan(0.004)), () => { Break(); });
       });
     });
+    // Preserve the endpoints and mirrored strata of the lens integrals.
+    // Motion history supplies the remaining equiangular samples.
+    const moving = steps.lessThan(32);
     const litFog = weather.fog.mul(landscape.traceEnabled);
     If(weather.beam.greaterThan(0).and(weather.rain.add(litFog).greaterThan(0)), () => {
       const densityAt = point => weather.mistAt(point, clouds.volume).density;
-      extra.addAssign(scatteredBeam(weather, origin, ray, reach, jitter, extinction, visibility, densityAt, litFog));
+      extra.addAssign(scatteredBeam(weather, origin, ray, reach, jitter, extinction, visibility, densityAt, litFog, moving.select(int(8), int(48))));
     });
     if (rear) {
       If(rear.power.greaterThan(0).and(weather.rain.add(litFog).greaterThan(0)), () => {
         const densityAt = point => weather.mistAt(point, clouds.volume).density;
         const lens = i => rear.lens(i, fromCar, traceCenter);
         const axis = fromCar.mul(vec4(0,0,1,0)).xyz;
-        extra.addAssign(scatteredRear(origin,ray,reach,jitter,extinction,visibility,densityAt,litFog,lens,axis));
+        extra.addAssign(scatteredRear(origin,ray,reach,jitter,extinction,visibility,densityAt,litFog,lens,axis,moving.select(int(2), int(12))));
       });
     }
     return vec4(sunRGB.mul(scatter, 0.23).add(extra), rainThrough);

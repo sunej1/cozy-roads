@@ -160,7 +160,7 @@ export function makeSoftwareTrace() {
   const load = address => atlas.load(ivec2(address.bitAnd(WIDTH - 1), address.shiftRight(9)));
 
   const layout = { origin: 'vec3', direction: 'vec3', aperture: 'float', maxDistance: 'float', skipTrees: 'bool' };
-  const intersect = traceFunction(([origin, direction, aperture, maxDistance, skipTrees]) => {
+  const traverse = traceFunction(([origin, direction, aperture, maxDistance, skipTrees, anyHit]) => {
     const address = int(0).toVar();
     const closest = float(maxDistance).toVar();
     const face = int(-1).toVar();
@@ -200,14 +200,18 @@ export function makeSoftwareTrace() {
                 .and(distance.greaterThan(0.0001)).and(distance.lessThan(closest)), () => {
                 closest.assign(distance);
                 face.assign(p);
+                // Occlusion only needs the first accepted intersection.
+                If(anyHit, () => { Break(); });
               });
             });
           });
         });
+        If(anyHit.and(face.greaterThanEqual(0)), () => { Break(); });
       });
     });
     return vec2(float(face), closest);
-  }, { ...layout, return: 'vec2' });
+  }, { ...layout, anyHit: 'bool', return: 'vec2' });
+  const intersect = (...args) => traverse(...args, false);
 
   // Fetch material and radiance only once at the closest hit. A secondary
   // light can trace visibility through intersect() without shader recursion.
@@ -323,33 +327,9 @@ export function makeSoftwareTrace() {
     return (origin, direction, reach, stratum = 0) => follow(origin, direction, reach, stratum);
   }
 
-  function updateVehicle(triangles, panes, direct, finish) {
-    if (!panes.length && !direct) return upload(packTraceBVH(triangles));
-    const addresses = new Uint32Array(triangles.length / 12);
-    const packed = packTraceBVH(triangles, Infinity, addresses);
-    // Consecutive triangle origins are at least three texels apart,
-    // including across leaf boundaries. Their quotients are unique.
-    const offset = direct ? Math.ceil(packed.length / 12) : 0;
-    const firstFinish = offset + 2*panes.length;
-    const extra = new Float32Array(firstFinish*4 + (finish?.length ?? 0));
-    if (finish) extra.set(finish, firstFinish*4);
-    if (direct) {
-      for (let i = 0; i < addresses.length; i++) {
-        const index = Math.floor(addresses[i] / 12) * 4;
-        for (let j = 0; j < 3; j++) extra[index+j] = direct[3*i+j];
-        if (finish) extra[index+3] = firstFinish + 4*i;
-      }
-    }
-    panes.forEach(({ face, opacity, environment }, i) => {
-      const p = addresses[face];
-      const slot = offset + 2*i;
-      extra.set([packed[p+3], packed[p+7], packed[p+11], opacity], slot*4);
-      extra.set(environment, slot*4+4);
-      // Green is otherwise nonnegative in a vehicle. Keep the voxel
-      // source unmodified and reuse the hierarchy's existing texture.
-      packed[p+7] = -1-slot;
-    });
-    upload(packed, extra);
+  function updateVehicle(...args) {
+    const { mesh, materials } = packVehicle(...args);
+    upload(mesh, materials);
   }
 
   const closestHit = makeHit();
@@ -373,10 +353,42 @@ export function makeSoftwareTrace() {
     closestHit, surfaceHit, upload, cabin: makeCabin(), relitCabin: makeCabin, updateVehicle, relitHit: makeHit,
     trace: opaque(closestHit),
     relitTrace: relight => opaque(makeHit(relight)),
+    firstDistance(origin, direction, reach) {
+      return intersect(origin, direction, 0, reach, false).y;
+    },
     blocked(origin, direction, reach) {
-      return intersect(origin, direction, 0, reach, false).x.greaterThanEqual(0).select(1, 0);
+      return traverse(origin, direction, 0, reach, false, true).x.greaterThanEqual(0).select(1, 0);
     },
     update: (triangles, treeStart) => upload(packTraceBVH(triangles, treeStart)),
     dispose() { atlas.value.dispose(); },
   };
+}
+
+export function packVehicle(triangles, panes, direct, finish) {
+  if (!panes.length && !direct) return { mesh: packTraceBVH(triangles) };
+  const addresses = new Uint32Array(triangles.length / 12);
+  const packed = packTraceBVH(triangles, Infinity, addresses);
+  // Consecutive triangle origins are at least three texels apart,
+  // including across leaf boundaries. Their quotients are unique.
+  const offset = direct ? Math.ceil(packed.length / 12) : 0;
+  const firstFinish = offset + 2*panes.length;
+  const extra = new Float32Array(firstFinish*4 + (finish?.length ?? 0));
+  if (finish) extra.set(finish, firstFinish*4);
+  if (direct) {
+    for (let i = 0; i < addresses.length; i++) {
+      const index = Math.floor(addresses[i] / 12) * 4;
+      for (let j = 0; j < 3; j++) extra[index+j] = direct[3*i+j];
+      if (finish) extra[index+3] = firstFinish + 4*i;
+    }
+  }
+  panes.forEach(({ face, opacity, environment }, i) => {
+    const p = addresses[face];
+    const slot = offset + 2*i;
+    extra.set([packed[p+3], packed[p+7], packed[p+11], opacity], slot*4);
+    extra.set(environment, slot*4+4);
+    // Green is otherwise nonnegative in a vehicle. Keep the voxel
+    // source unmodified and reuse the hierarchy's existing texture.
+    packed[p+7] = -1-slot;
+  });
+  return { mesh: packed, materials: extra };
 }

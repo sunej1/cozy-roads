@@ -36,7 +36,7 @@ export function makeTracePass(node, scale = 1) {
   let pixelBudget = maxPixels, cleanFrames = 0;
   // Reconstructed motion frames launch fewer rays per sample. Allow
   // longer bands here without increasing the stationary GPU workload.
-  let motionBudget = 32768;
+  let motionBudget = 32768, checking = false;
   return {
     output: texture(target.texture),
     dispose() { material.dispose(); target.dispose(); },
@@ -70,6 +70,21 @@ export function makeTracePass(node, scale = 1) {
         }
       }
       if (!queue) return true;
+      // Motion reconstruction can reject invalid neighbours on the GPU.
+      // Validate a copy concurrently, falling back to the synchronous
+      // retry path on the next frame if even one strip failed.
+      if (moving && !full && rows >= height && motionBudget === 32768) {
+        if (!checking) {
+          checking = true;
+          renderer.readRenderTargetPixelsAsync(target, 0, 0, width, height)
+            .then(pixels => {
+              if (incompleteRows(pixels, width, false).length) motionBudget >>= 1;
+            })
+            .catch(() => { motionBudget >>= 1; })
+            .finally(() => { checking = false; });
+        }
+        return !invalidated();
+      }
       // A completed WebGPU submission can still have missing tiles on
       // Metal. Reissue only affected strips, with the same jitter and
       // scene state, before advancing any temporal counters.

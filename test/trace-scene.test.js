@@ -3,11 +3,12 @@ import assert from 'node:assert/strict';
 import test from 'node:test';
 import { Box3, BoxGeometry, Color, DoubleSide, Group, InstancedMesh, Matrix4, Mesh, MeshPhysicalMaterial, MeshStandardMaterial, Vector3 } from 'three/webgpu';
 import { intersect } from '../src/trace-radiance.js';
-import { packTraceBVH } from '../src/software-trace.js';
+import { captureVehicle, vehicleBake } from '../src/trace-vehicle.js';
+import { packTraceBVH, packVehicle } from '../src/software-trace.js';
 import { bakeVoxels, solidOpacityBytes } from '../src/voxel-trace.js';
-import { acceptTraceCenter, buildTraceScene, CAR_TRACE_SCALE, predictTraceCenter, vehicleTraceTriangles } from '../src/trace-scene.js';
+import { acceptTraceCenter, buildTraceScene, collectTraceScene, motionBakeSeconds, CAR_TRACE_SCALE, predictTraceCenter, vehicleTraceTriangles } from '../src/trace-scene.js';
 
-test('both tracers receive scene-local terrain and seasonal crowns', () => {
+test('both tracers receive scene-local terrain and seasonal crowns', async () => {
   const center = new Vector3(5024, 24, -7010);
   const empty = { count: 0 }, tree = { count: 1, getMatrixAt(_, m) { m.makeTranslation(5030, 24, -7015); } };
   const entry = {
@@ -18,7 +19,10 @@ test('both tracers receive scene-local terrain and seasonal crowns', () => {
   const daylight = { color: new Color(1, 1, 1), intensity: 1 };
   const view = { sun: daylight, skyLight: daylight, sunDirection: { value: new Vector3(0, 1, 0) },
     weather: { rain: { value: 0 } }, season: 'autumn' };
-  const { triangles: fall, treeStart } = buildTraceScene(view, center, [entry]);
+  const synchronous = buildTraceScene(view, center, [entry]);
+  const { triangles: fall, treeStart } = synchronous;
+  assert.deepEqual(await collectTraceScene(view, center, [entry], () => false), synchronous);
+  assert.equal(await collectTraceScene(view, center, [entry], () => true), null);
   assert.equal(treeStart, 1);
   assert.deepEqual([...fall.slice(0, 9)], [0, 0, 0, 2, 0, 0, 0, 0, -2]);
   assert.ok(fall.length > 12 && fall.length % 12 === 0 && fall.every(Number.isFinite));
@@ -256,4 +260,45 @@ test('a curved finish preserves vertex orientation, independent paint and coat c
   car.position.set(900,240,-760);
   sample();
   assert.ok(original.every((x,i) => Math.abs(finish[i]-x)<1e-6));
+});
+
+test('a slow shader compilation cannot throw the next moving field beyond the car', () => {
+  const eye = new Vector3(0, 0, -465), direction = new Vector3(0, 0, -1);
+  const velocity = direction.clone().multiplyScalar(52);
+  const delay = motionBakeSeconds(0.2, 4.4);
+  assert.ok(delay >= 0.2 && delay < 0.3);
+  const next = predictTraceCenter(eye, direction, velocity, delay, new Vector3(), null, 16);
+  assert.ok(acceptTraceCenter(eye, eye, next));
+  assert.ok(eye.clone().addScaledVector(velocity, 0.4).distanceTo(next) < 24);
+  assert.equal(next.z % 16 === 0, true);
+});
+
+test('the worker reuses vehicle geometry and matches synchronous glass, lamp and wheel lighting', () => {
+  const root = new Group();
+  const body = new Mesh(new BoxGeometry(1.4, 0.42, 3.8), new MeshPhysicalMaterial({ metalness: 0.54, clearcoat: 1 }));
+  const glass = new Mesh(new BoxGeometry(1, 0.5, 1.4), new MeshStandardMaterial({ opacity: 0.4 }));
+  glass.material.userData.cabinGlass = true;
+  const lamp = new Mesh(new BoxGeometry(0.5, 0.1, 0.1).toNonIndexed(),
+    new MeshStandardMaterial({ emissive: 0xff0000, emissiveIntensity: 4 }));
+  lamp.material.userData.rearLens = true;
+  glass.position.y = 0.42;
+  lamp.position.z = 1.95;
+  root.add(body, glass, lamp);
+  const light = { direction: new Vector3(0,1,0), sun: new Color(1,1,1), sky: new Color(), ground: new Color(0.1,0.2,0.3) };
+  const bake = vehicleBake();
+  let key;
+  for (let i = 0; i < 2; i++) {
+    body.rotation.y = i * 0.14;
+    root.rotation.y = i * 0.35;
+    const job = structuredClone(captureVehicle(root, light, key));
+    assert.equal(job.parts === null, i === 1);
+    key = job.key;
+    const actual = bake(job);
+    const direct = [], finish = [], panes = [];
+    const triangles = vehicleTraceTriangles(root, { ...light, direct, finish }, [], panes);
+    const packed = packVehicle(triangles, panes, direct, finish);
+    assert.deepEqual(actual.mesh, packed.mesh);
+    assert.deepEqual(actual.materials, packed.materials);
+    assert.deepEqual(actual.voxels, bakeVoxels(triangles, undefined, { panes }));
+  }
 });

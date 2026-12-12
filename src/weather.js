@@ -1,6 +1,6 @@
 import { rainPhase } from './rain-phase.js';
 import * as THREE from 'three/webgpu';
-import { Break, cameraPosition, color, dot, float, Fn, If, Loop, positionWorld, smoothstep, texture, texture3D, uniform, varying, vec3, vec4, vertexIndex } from 'three/tsl';
+import { Break, cameraPosition, color, dot, float, int, Fn, If, Loop, positionWorld, smoothstep, texture, texture3D, uniform, varying, vec3, vec4, vertexIndex } from 'three/tsl';
 import { randomFor } from './route.js';
 
 const SIZE = 32;
@@ -144,8 +144,9 @@ export class Weather {
         const fill = context.filmMist ? context.filmMist.mul(-0.73).add(1) : 1;
         const ambient = color('#c3d1df').mul(airTint).add(color('#303541')).mul(fill);
         // Keep intervals fixed along a sightline, clipping only the last one at the visible surface.
-        Loop(32, ({ i }) => {
-          const far = float(i).add(1).div(32).pow(2).mul(FOG_RANGE).min(length).toVar();
+        const steps = context.traceMotion ? context.traceMotion.greaterThan(0).select(int(14), int(32)) : int(32);
+        Loop({ start: int(0), end: steps, type: 'int' }, ({ i }) => {
+          const far = float(i).add(1).div(float(steps)).pow(2).mul(FOG_RANGE).min(length).toVar();
           const p = cameraPosition.add(dir.mul(near.add(far).mul(0.5))).toVar();
           const { spill, density } = this.mistAt(p, volume);
           const passed = far.sub(near).mul(density).negate().exp().toVar();

@@ -1,3 +1,4 @@
+import { traceCoverage } from './trace-range.js';
 import { If, Loop, float, mix, smoothstep, texture, vec2, vec3, vec4 } from 'three/tsl';
 import { riverStoneAlbedo } from './trace-scene.js';
 import { traceFunction } from './trace-function.js';
@@ -98,7 +99,7 @@ export function waterLighting(landscape, mesh, sunRGB, skyRGB, shadow) {
   const { traceCenter, sunDirection: sun, mountainLight, clouds } = landscape;
   return ({ fallback, position, view, depth, clock, flow, current, wind, normal, reflection, gravelMap, rockAt, foam }) => {
     const local = position.sub(traceCenter).toVar();
-    const edge = smoothstep(42, 61, local.abs().x.max(local.abs().y, local.abs().z)).oneMinus().mul(landscape.traceEnabled);
+    const edge = traceCoverage(local, landscape).mul(landscape.traceEnabled);
     const strength = wind.mul(0.57).add(0.78).toVar();
     const drift = flow.mul(clock.mul(0.41).sin(), 0.45);
     const point = position.xz.sub(drift).toVar();

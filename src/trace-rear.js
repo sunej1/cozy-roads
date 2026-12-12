@@ -1,5 +1,5 @@
 import { Vector4 } from 'three/webgpu';
-import { If, Loop, float, uniformArray, vec3, vec4 } from 'three/tsl';
+import { If, Loop, float, int, uniform, uniformArray, vec3, vec4 } from 'three/tsl';
 import { traceFunction } from './trace-function.js';
 
 const COUNT = 16;
@@ -40,6 +40,8 @@ export function sampleLenses(faces, count = COUNT) {
 
 export function makeRearLighting(toCar, center, visibility) {
   const samples = sampleLenses([]);
+  let calibration;
+  const step = uniform(1, 'int'), start = uniform(0, 'int');
   const lenses = uniformArray(samples, 'vec4');
   const integrate = traceFunction(([pos, n, view, albedo, f0, rough, glossy]) => {
     const local = toCar.mul(vec4(pos, 1)).xyz.toVar();
@@ -48,8 +50,8 @@ export function makeRearLighting(toCar, center, visibility) {
       const normal = toCar.mul(vec4(n, 0)).xyz.toVar();
       const eye = toCar.mul(vec4(view, 0)).xyz.toVar();
       const nv = normal.dot(eye).clamp(0.001, 1).toVar();
-      Loop(COUNT, ({ i }) => {
-        const lens = lenses.element(i).toVar();
+      Loop({ start: int(0), end: int(COUNT).div(step), type: 'int' }, ({ i }) => {
+        const lens = lenses.element(i.mul(step).add(start)).toVar();
         const offset = lens.xyz.sub(local).toVar();
         const r2 = offset.dot(offset).max(0.0025).toVar();
         const toward = offset.div(r2.sqrt()).toVar();
@@ -73,7 +75,7 @@ export function makeRearLighting(toCar, center, visibility) {
           // segment and inhomogeneous fog as the dipped beam.
           const delta = toCar.transpose().mul(vec4(offset, 0)).xyz.toVar();
           const visible = visibility(float(1), pos.add(center, delta), delta.negate());
-          light.addAssign(brdf.mul(lens.w, projected, nl, visible).div(r2.add(0.003)));
+          light.addAssign(brdf.mul(lens.w, float(step), projected, nl, visible).div(r2.add(0.003)));
         });
       });
     });
@@ -94,9 +96,18 @@ export function makeRearLighting(toCar, center, visibility) {
       const point = lenses.element(index).toVar();
       return vec4(fromCar.mul(vec4(point.xyz,1)).xyz.add(center),point.w);
     },
+    // Preserve area and flux over a four-frame cycle. Keep the complete
+    // lens table available to the independent fog sampling sequence.
+    interleave(phase) {
+      step.value = phase === null ? 1 : 4;
+      start.value = phase === null ? 0 : phase % 4;
+    },
     update(faces) {
-      const values = sampleLenses(faces);
-      for (let i = 0; i < COUNT; i++) samples[i].copy(values[i]);
+      calibration = sampleLenses(faces);
+      for (let i = 0; i < COUNT; i++) samples[i].copy(calibration[i]);
+    },
+    intensity(value) {
+      for (let i = 0; i < COUNT; i++) samples[i].w = calibration[i].w * value;
     },
   };
 }

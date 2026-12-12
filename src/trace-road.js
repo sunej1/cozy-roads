@@ -10,13 +10,18 @@ const edgeSnow = new Color('#c2cbd0');
 
 // Integrate the material over the same ribbon triangles rendered by the
 // road shader. One centre sample aliases the aggregate into bright wedges.
-export function traceRoad(mesh, pavement, rough, winter, rain, origin, a, b, c, emit) {
+export function traceRoad(...args) {
+  for (const _ of traceRoadSteps(...args)) { /* synchronous bake */ }
+}
+
+export function* traceRoadSteps(mesh, pavement, rough, winter, rain, origin, a, b, c, emit) {
   const { index, attributes } = mesh.geometry;
   const { position, color, roadOffset, roadWear } = attributes;
   const marking = !roadWear;
   const lift = marking ? ROAD_LIFT + 0.003 - PAINT_LIFT : 0;
   const result = new Color(), sample = new Color();
   for (let i = 0; i < index.count; i += 3) {
+    if (i % 192 === 0) yield;
     const j = index.getX(i), k = index.getX(i+1), l = index.getX(i+2);
     a.fromBufferAttribute(position, j).sub(origin);
     b.fromBufferAttribute(position, k).sub(origin);

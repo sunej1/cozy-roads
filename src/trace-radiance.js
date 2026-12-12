@@ -89,15 +89,19 @@ export function intersect(mesh, origin, direction, reach, anyHit = false, sides 
   return hit;
 }
 
-const RAYS = 8;
+
 // Equal-area disk strata projected onto the hemisphere give cosine-weighted directions.
 // Keep them fixed in the face frame so rebasing the cache never changes the sequence.
-const samples = Array.from({ length: RAYS }, (_, i) => {
-  const r2 = (i + 0.5) / RAYS, angle = Math.PI * (3 - Math.sqrt(5)) * i;
+const hemisphere = rays => Array.from({ length: rays }, (_, i) => {
+  const r2 = (i + 0.5) / rays, angle = Math.PI * (3 - Math.sqrt(5)) * i;
   return [Math.sqrt(r2)*Math.cos(angle), Math.sqrt(r2)*Math.sin(angle), Math.sqrt(1-r2)];
 });
 
+const detailed = hemisphere(8), moving = hemisphere(4);
+
 export function bakeTraceScene({ triangles, treeStart = triangles.length / 12, leafStart = Infinity, roadStart, riverStart = Infinity, porousStart = treeStart, grassStart = treeStart, light }) {
+  const samples = light.moving ? moving : detailed;
+  const rays = samples.length;
   const count = triangles.length / 12;
   const addresses = new Uint32Array(count);
   const mesh = packTraceBVH(triangles, treeStart, addresses, true);
@@ -126,7 +130,7 @@ export function bakeTraceScene({ triangles, treeStart = triangles.length / 12, l
   const tangent = new Vector3(), bitangent = new Vector3();
   const axisX = new Vector3(), axisY = new Vector3();
   const source = new Float32Array(size * 3);
-  const links = new Int32Array(size * RAYS);
+  const links = new Int32Array(size * rays);
   const segment = light.bank ? { length: 0 } : null;
   const transmission = light.bank ? new Float32Array(links.length) : null;
   const openSky = new Float64Array(3);
@@ -134,13 +138,14 @@ export function bakeTraceScene({ triangles, treeStart = triangles.length / 12, l
   // the analytic Lambert term (1/pi) and distribute just the excess over
   // the measured sky, so a sunlit opening cannot retint the whole forest.
   const directional = light.probe ? 1-1/(Math.PI*0.42) : 0;
+  const sunlight = light.sun.some(x => x > 0);
   function gather(p, side) {
     point.fromArray(mesh, p).addScaledVector(tangent, 1/3).addScaledVector(bitangent, 1/3)
       .addScaledVector(normal, 0.012);
     axisX.copy(tangent).normalize();
     axisY.crossVectors(normal, axisX);
     const x = point.x + light.origin[0], y = point.y + light.origin[1], z = point.z + light.origin[2];
-    let direct = Math.max(0, normal.dot(sun));
+    let direct = sunlight ? Math.max(0, normal.dot(sun)) : 0;
     if (direct > 0) {
       direct *= skyVisibility(light, point);
       if (direct && intersect(mesh, point, sun, 100, true) >= 0) direct = 0;
@@ -149,16 +154,16 @@ export function bakeTraceScene({ triangles, treeStart = triangles.length / 12, l
     if (side >= roadStart && side < riverStart) directRoad[side-roadStart] = direct;
     let sky = 0, ground = 0;
     openSky.fill(0);
-    for (let j = 0; j < RAYS; j++) {
+    for (let j = 0; j < rays; j++) {
       const [u, v, w] = samples[j];
       ray.copy(axisX).multiplyScalar(u).addScaledVector(axisY, v).addScaledVector(normal, w);
       const hit = intersect(mesh, point, ray, 48, false, sides, segment);
-      links[side*RAYS+j] = hit;
+      links[side*rays+j] = hit;
       if (hit < 0) {
         const above = smooth(-0.14, 0.14, ray.y);
-        sky += above / RAYS;
-        if (above && light.probe) accumulateSky(light.probe,ray,above/RAYS,openSky);
-        ground += (1 - above) / RAYS;
+        sky += above / rays;
+        if (above && light.probe) accumulateSky(light.probe,ray,above/rays,openSky);
+        ground += (1 - above) / rays;
       } else if (segment) {
         // Reuse the same transmittance for every bounce. Long links can
         // leave or re-enter the bank between the two surface hits.
@@ -169,7 +174,7 @@ export function bakeTraceScene({ triangles, treeStart = triangles.length / 12, l
           const t = (s+0.5)*step;
           optical += bankDensity(light.bank, x+t*ray.x, y+t*ray.y, z+t*ray.z);
         }
-        transmission[side*RAYS+j] = Math.exp(-optical*step);
+        transmission[side*rays+j] = Math.exp(-optical*step);
       }
     }
     for (let c = 0; c < 3; c++) {
@@ -206,15 +211,15 @@ export function bakeTraceScene({ triangles, treeStart = triangles.length / 12, l
     if (bounce) {
       for (let i = 0; i < size; i++) {
         let r = 0, g = 0, b = 0;
-        for (let j = i*RAYS; j < (i+1)*RAYS; j++) {
+        for (let j = i*rays; j < (i+1)*rays; j++) {
           const k = 3 * links[j];
           if (k < 0) continue;
           const weight = transmission ? transmission[j] : 1;
           r += radiance[k]*weight; g += radiance[k+1]*weight; b += radiance[k+2]*weight;
         }
-        incident[3*i] += r/RAYS;
-        incident[3*i+1] += g/RAYS;
-        incident[3*i+2] += b/RAYS;
+        incident[3*i] += r/rays;
+        incident[3*i+1] += g/rays;
+        incident[3*i+2] += b/rays;
       }
     }
     for (let i = 0; i < count; i++) {
