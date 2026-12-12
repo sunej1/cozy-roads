@@ -1,3 +1,4 @@
+import { limitTerrainDraw } from './terrain-screen.js';
 import { traceCoverage } from './trace-range.js';
 import { nightSky } from './night-sky.js';
 import { ROAD_LIFT, PAINT_LIFT } from './trace-road.js';
@@ -739,8 +740,8 @@ export class WorldView {
     ground.setAttribute('reliefField', new THREE.BufferAttribute(tile.relief, 4));
     ground.setAttribute('groundOffsets', new THREE.BufferAttribute(tile.groundOffsets, 4));
     ground.setAttribute('footslope', new THREE.BufferAttribute(tile.footslope, 1));
-    ground.setIndex(new THREE.BufferAttribute(tile.index, 1));
     const groundMesh = new THREE.Mesh(ground, this.low ? this.lowTerrainMaterial : this.terrainMaterial);
+    limitTerrainDraw(groundMesh, tile);
     groundMesh.receiveShadow = true;
     chunk.add(groundMesh);
 

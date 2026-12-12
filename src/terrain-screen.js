@@ -1,3 +1,4 @@
+import { Box3, BufferAttribute, Frustum, Matrix4, Vector3 } from 'three/webgpu';
 // A terrain row is an unbroken line of edges in the indexed ground.
 // For every horizontal direction interval, store a lower bound on the
 // elevation of the highest intervening row. A peak, or even a single
@@ -60,4 +61,44 @@ export function terrainScreen() {
     return true;
   }
   return { update, hidden };
+}
+
+// A terrain tile is much wider than it is long. Its bounding sphere
+// often intersects the view even when most columns are behind the eye.
+// Keep the simulation's row order and group just the draw indices by
+// column. A single range spans all potentially visible groups.
+export function limitTerrainDraw(mesh, tile) {
+  const width = tile.position.length / (rows * 3);
+  const step = 12, blocks = [];
+  const indices = new Uint16Array(tile.index.length);
+  const point = new Vector3();
+  let cursor = 0;
+  for (let x = 0; x < width - 1; x += step) {
+    const end = Math.min(width - 1, x + step);
+    const box = new Box3(), start = cursor;
+    for (let y = 0; y < rows; y++) {
+      for (let i = x; i <= end; i++) {
+        box.expandByPoint(point.fromArray(tile.position, 3 * (y * width + i)));
+      }
+      if (y === rows - 1) break;
+      const offset = 6 * (y * (width - 1) + x);
+      const count = 6 * (end - x);
+      indices.set(tile.index.subarray(offset, offset + count), cursor);
+      cursor += count;
+    }
+    blocks.push({ start, end: cursor, box: box.expandByScalar(0.5) });
+  }
+  mesh.geometry.setIndex(new BufferAttribute(indices, 1));
+  const clip = new Matrix4(), frustum = new Frustum();
+  mesh.onBeforeRender = function (renderer, scene, camera) {
+    clip.multiplyMatrices(camera.projectionMatrix, camera.matrixWorldInverse).multiply(this.matrixWorld);
+    frustum.setFromProjectionMatrix(clip, camera.coordinateSystem, camera.reversedDepth);
+    let first = 0, last = blocks.length - 1;
+    while (first <= last && !frustum.intersectsBox(blocks[first].box)) first++;
+    while (last > first && !frustum.intersectsBox(blocks[last].box)) last--;
+    const start = first <= last ? blocks[first].start : 0;
+    this.geometry.setDrawRange(start, first <= last ? blocks[last].end - start : 0);
+  };
+  // The reflection cube borrows this geometry with a different camera.
+  mesh.onAfterRender = function () { this.geometry.setDrawRange(0, Infinity); };
 }
