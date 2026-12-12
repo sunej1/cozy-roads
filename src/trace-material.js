@@ -15,11 +15,30 @@ export function packDiffuse(paint, indirect) {
   return vec3(pair(a.x, b.x), pair(a.y, b.y), pair(a.z, b.z));
 }
 
+const channel = x => float(packHalf2x16(vec2(x, 0))).sub(7 * 1024).max(0);
+
 export function unpackDiffuse(data) {
-  const channel = x => float(packHalf2x16(vec2(x, 0))).sub(7 * 1024).max(0);
   const bits = vec3(channel(data.x), channel(data.y), channel(data.z)).toVar();
   return {
     paint: bits.div(128).floor().div(127).pow2(),
     indirect: bits.mod(128).div(127).pow2().mul(2),
+  };
+}
+
+// Each channel stores the fraction of HDR output contributed by the sun,
+// including specular highlights. Ratios stay bounded even on a mirror.
+export function packResponse(roughness, metalness, share) {
+  const response = vec2(roughness, metalness).clamp(0, 1).mul(127).round().toVar();
+  const sun = share.clamp(0, 1).toVar();
+  return vec3(pair(response.x, sun.r.mul(127).round()), pair(response.y, sun.g.mul(127).round()), sun.b);
+}
+
+export function unpackResponse(data) {
+  const bits = vec2(channel(data.x), channel(data.y)).toVar();
+  const response = bits.div(128).floor().div(127);
+  return {
+    roughness: response.x,
+    metalness: response.y,
+    sun: vec3(bits.mod(128).div(127), data.z),
   };
 }

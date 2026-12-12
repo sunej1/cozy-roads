@@ -6,7 +6,7 @@
 <script type="module">
 import { HalfFloatType, NearestFilter, NodeMaterial, QuadMesh, RenderTarget, WebGPURenderer } from 'three/webgpu';
 import { Fn, screenUV, texture, uniform, vec3, vec4 } from 'three/tsl';
-import { packDiffuse, unpackDiffuse } from '../src/trace-material.js';
+import { packDiffuse, unpackDiffuse, packResponse, unpackResponse } from '../src/trace-material.js';
 import { makeExposure } from '../src/exposure.js';
 import { makeVoxelTrace } from '../src/voxel-trace.js';
 
@@ -67,6 +67,20 @@ async function checkDiffuse(renderer) {
     const error = await renderer.readRenderTargetPixelsAsync(target, 0, 0, 128, 128);
     if (error.some(e => e > 1)) throw new Error('Diffuse attachment lost data');
     log('All 16384 paint and indirect light pairs passed');
+    const v = input.sqrt();
+    pack.fragmentNode = Fn(() => vec4(packResponse(v.x, v.y, vec3(v.y, v.x, 1)), 1))();
+    unpack.fragmentNode = Fn(() => {
+      const { roughness, metalness, sun } = unpackResponse(texture(field.texture, screenUV).rgb);
+      return vec4(roughness.sub(v.x), metalness.sub(v.y), sun.x.sub(v.y), sun.y.sub(v.x)).abs().mul(100);
+    })();
+    pack.needsUpdate = unpack.needsUpdate = true;
+    renderer.setRenderTarget(field);
+    new QuadMesh(pack).render(renderer);
+    renderer.setRenderTarget(target);
+    new QuadMesh(unpack).render(renderer);
+    const sunError = await renderer.readRenderTargetPixelsAsync(target, 0, 0, 128, 128);
+    if (sunError.some(e => e > 1)) throw new Error('Solar attachment lost data');
+    log('All 16384 response and solar light pairs passed');
   } finally {
     renderer.setRenderTarget(null);
     pack.dispose();
