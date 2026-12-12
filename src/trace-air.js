@@ -46,7 +46,7 @@ function beamInterval(weather, delta, ray, reach) {
 // perpendicular to the viewing ray the inverse-square source is brightest.
 // Integrating in angle cancels that singularity. A finite aperture makes
 // the on-axis case continuous when the eye looks straight into a lamp.
-export function scatteredBeam(weather, eye, ray, reach, jitter, extinction, visibility, densityAt) {
+export function scatteredBeam(weather, eye, ray, reach, jitter, extinction, visibility, densityAt, fog = weather.fog) {
   const glow = vec3(0).toVar();
   const count = 48;
   for (const { light, origin } of weather.headlights) {
@@ -87,7 +87,7 @@ export function scatteredBeam(weather, eye, ray, reach, jitter, extinction, visi
           const transmission = opticalPath.mul(extinction).negate().exp().toVar();
           const incident = scatter.mul(extinction, density, 0.91).toVar();
           if (densityAt) {
-            If(weather.fog.greaterThan(0), () => {
+            If(fog.greaterThan(0), () => {
               // Visibility includes fog between each lens and the
               // parcel. Attenuate its return leg through the same field.
               const segment = ray.mul(t).toVar();
@@ -110,7 +110,7 @@ export function scatteredBeam(weather, eye, ray, reach, jitter, extinction, visi
   return glow;
 }
 
-export function traceAir(landscape, view, viewToWorld, sunRGB, sunOcclusion, rotation, visibility, skyRGB) {
+export function traceAir(landscape, view, viewToWorld, sunRGB, sunOcclusion, rotation, visibility, skyRGB, probe) {
   const { weather, mountainLight, clouds, sunDirection: sun, traceCenter } = landscape;
   return Fn(() => {
     const scatter = float(0).toVar(), passed = float(1).toVar();
@@ -121,18 +121,18 @@ export function traceAir(landscape, view, viewToWorld, sunRGB, sunOcclusion, rot
     const response = phase(cos, 0.73).mul(0.76).add(phase(cos, -0.18).mul(0.24));
     const jitter = interleavedGradientNoise(screenCoordinate.xy).add(rotation.div(2*Math.PI)).fract().toVar();
     const extra = vec3(0).toVar(), rainThrough = float(1).toVar();
+    // ITU-R P.1817-1 strong rain (25 mm/h), 6.9 dB/km in natural units.
     const extinction = weather.rain.mul(6.9 * Math.LN10 / 10000);
     If(weather.rain.greaterThan(0), () => {
       // Local shower with an exponential density envelope. Integrate it to
       // the actual receiver. A distant peak should see only the thickness
       // of this shower. The rolling fog has its own extinction and lamps.
-      // ITU-R P.1817-1 strong rain (25 mm/h). Convert 6.9 dB/km of
-      // power attenuation to the natural exponential per metre.
       const length = view.length().mul(-1/86).exp().oneMinus().mul(86);
       rainThrough.assign(length.mul(extinction).negate().exp());
       const ambient = skyRGB.mul(mix(vec3(0.81), vec3(0.116, 0.195, 0.38), landscape.night));
       extra.assign(ambient.mul(rainThrough.oneMinus()));
-    }).ElseIf(landscape.traceEnabled.greaterThan(0), () => {
+    });
+    If(landscape.traceEnabled.greaterThan(0).and(weather.rain.lessThan(1).or(weather.fog.greaterThan(0))), () => {
       // Interleaved gradient noise moves the sample within each segment.
       // TAA combines neighbouring visibility estimates as the sequence rotates.
       const near = float(0).toVar();
@@ -144,27 +144,45 @@ export function traceAir(landscape, view, viewToWorld, sunRGB, sunOcclusion, rot
         const extent = local.abs();
         const coverage = smoothstep(44, 62, extent.x.max(extent.y, extent.z)).oneMinus().toVar();
         const aerosol = point.y.max(0).mul(-1/170).exp().mul(0.00175, landscape.haze);
-        const density = aerosol.toVar();
+        const mist = float(0).toVar();
         If(weather.fog.greaterThan(0), () => {
-          density.addAssign(weather.mistAt(point, clouds.volume).density);
+          mist.assign(weather.mistAt(point, clouds.volume).density);
         });
+        const density = aerosol.add(mist).toVar();
         const transmission = ds.mul(density).negate().exp().toVar();
+        const weight = passed.mul(transmission.oneMinus()).toVar();
+        If(mist.greaterThan(0.0001), () => {
+          // Paired directions cover opposite hemispheres. Rotate them
+          // through the volume and across temporal samples so a trunk
+          // can shelter the bank even if it is behind the camera.
+          const y = float(i).mul(0.41421356).add(jitter).fract().toVar();
+          const angle = float(i).mul(2.39996323).add(rotation);
+          const side = y.pow2().oneMinus().sqrt();
+          const axis = vec3(angle.cos().mul(side), y, angle.sin().mul(side)).toVar();
+          const incoming = vec3(0).toVar();
+          for (const dir of [axis, axis.negate()]) {
+            const hit = probe(local, dir, 0.48, 42, false).mul(coverage).toVar();
+            const sky = landscape.skyProbe.sample(dir, 3);
+            incoming.addAssign(hit.rgb.add(sky.mul(hit.a.oneMinus(), 0.48)));
+          }
+          extra.addAssign(incoming.mul(weight, mist.div(density.max(0.0001)), 0.365));
+        });
         const visible = mountainLight.visibilityAt(point).mul(clouds.shadowAt(point)).toVar();
         If(coverage.greaterThan(0).and(visible.greaterThan(0.001)), () => {
           const blocked = sunOcclusion(local, vec3(0), sun, false);
           visible.mulAssign(blocked.mul(coverage).oneMinus());
         });
-        // Analytic integral for constant density within a segment. The existing
-        // weather pass already attenuates the surface and adds diffuse skylight.
-        scatter.addAssign(passed.mul(transmission.oneMinus(), visible));
+        // Analytic integral for constant density within a segment.
+        scatter.addAssign(weight.mul(visible));
         passed.mulAssign(transmission);
         near.assign(far);
         If(far.greaterThanEqual(reach).or(passed.lessThan(0.004)), () => { Break(); });
       });
     });
-    If(weather.beam.greaterThan(0).and(weather.rain.add(weather.fog).greaterThan(0)), () => {
+    const litFog = weather.fog.mul(landscape.traceEnabled);
+    If(weather.beam.greaterThan(0).and(weather.rain.add(litFog).greaterThan(0)), () => {
       const densityAt = point => weather.mistAt(point, clouds.volume).density;
-      extra.addAssign(scatteredBeam(weather, origin, ray, reach, jitter, extinction, visibility, densityAt));
+      extra.addAssign(scatteredBeam(weather, origin, ray, reach, jitter, extinction, visibility, densityAt, litFog));
     });
     return vec4(sunRGB.mul(scatter, response, 0.23).add(extra), rainThrough);
   })();

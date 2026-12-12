@@ -513,7 +513,7 @@ export function makeTraceLighting(renderer, scene, camera, landscape, requestFra
         specular.mul(transmission).add(top).mul(motion.z.abs())).sub(shadowed).mul(edge));
     });
     if (fullResolution) {
-      const air = traceAir(landscape, view, viewToWorld, sunRGB, sunOcclusion, phase, beamQuery, skyRGB).toVar();
+      const air = traceAir(landscape, view, viewToWorld, sunRGB, sunOcclusion, phase, beamQuery, skyRGB, voxels.trace).toVar();
       return vec4(base.rgb.add(delta).mul(air.a).add(air.rgb).max(0), 1);
     }
     // Upsample the relative change in lighting. A bright leaf must not dye an adjacent dark pixel.
@@ -539,14 +539,14 @@ export function makeTraceLighting(renderer, scene, camera, landscape, requestFra
   // Night views can be dominated by foreground scatter absent from the
   // opaque pass. Meter that same lit image after all trace bands finish.
   const full = temporal ? makeTracePass(compute(true)) : null;
-  const filmExposure = full ? makeExposure(renderer, mix(base.rgb, full.output.rgb, landscape.night), landscape.night) : null;
+  const filmExposure = full ? makeExposure(renderer, mix(base.rgb, full.output.rgb, landscape.night.max(landscape.weather.fog)), landscape.night) : null;
   const finalColor = fxaa(vec4(cameraResponse(shaded, exposure.gain, landscape.night), 1));
   const main = new RenderPipeline(renderer, finalColor);
   let powder, cinematic;
   let sampleIndex = 0;
   const draw = async (useCinematic, reset) => {
     if (reset) sampleIndex = 0;
-    filmMist.value = Number(useCinematic && temporal);
+    filmMist.value = Number(useCinematic && temporal && landscape.traceEnabled.value);
     rayCount.value = useCinematic ? 12 : 4;
     diskCount.value = useCinematic ? 5 : 1;
     glossCount.value = useCinematic ? 6 : 2;

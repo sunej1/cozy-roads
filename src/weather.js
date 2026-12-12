@@ -129,7 +129,10 @@ export class Weather {
         const dir = ray.normalize().toVar();
         const inscatter = vec3(0).toVar();
         const near = float(0).toVar();
-        const ambient = color('#c3d1df').mul(airTint).add(color('#303541'));
+        // Keep a broad multiple-scattering floor in the traced volume.
+        // The first encounter with sky or scenery is resolved in traceAir.
+        const fill = context.filmMist ? context.filmMist.mul(-0.73).add(1) : 1;
+        const ambient = color('#c3d1df').mul(airTint).add(color('#303541')).mul(fill);
         // Keep intervals fixed along a sightline, clipping only the last one at the visible surface.
         Loop(32, ({ i }) => {
           const far = float(i).add(1).div(32).pow(2).mul(FOG_RANGE).min(length).toVar();
