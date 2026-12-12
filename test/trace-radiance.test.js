@@ -1,0 +1,55 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import { DataUtils, Vector3 } from 'three/webgpu';
+import { intersect, bakeTraceScene, skyVisibility } from '../src/trace-radiance.js';
+import { packTraceBVH } from '../src/software-trace.js';
+import { CLOUD_WIDTH } from '../src/cloud-field.js';
+
+const black = [0, 0, 0], white = [1, 1, 1];
+const light = { origin: black, direction: [0, 1, 0], sun: white, sky: black, ground: black };
+function floor(y, rgb) {
+  return [-10, y, -10, 0, y, 20, 10, y, -10, ...rgb];
+}
+
+test('threaded CPU ray finds the closest face on either side and respects finite segments', () => {
+  const mesh = packTraceBVH(new Float32Array([9, 8, 7, 6, 5, 4, 3, 2].flatMap(y => floor(y, [y, 0, 0]))));
+  const ray = new Vector3(0, 1, 0);
+  const origin = new Vector3();
+  assert.equal(intersect(mesh, origin, ray, 1.99), -1);
+  assert.equal(mesh[intersect(mesh, origin, ray, 20)+3], 2);
+  assert.equal(mesh[intersect(mesh, origin.setY(15), ray.negate(), 20)+3], 9);
+  assert.equal(intersect(mesh, origin.setX(45), ray, 20), -1);
+});
+
+test('closed canopy blocks solar injection and the tree tag survives radiance baking', () => {
+  const triangles = new Float32Array([...floor(0, white), ...floor(1, black)]);
+  const { mesh } = bakeTraceScene({ triangles, treeStart: 1, light });
+  assert.deepEqual([...triangles.slice(9,12)], black);
+  assert.equal(mesh[23], -1);
+  assert.ok(mesh.every(Number.isFinite));
+});
+
+test('the unlit underside receives red bounce and returns it to the floor without channel leakage', () => {
+  const lower = floor(0, [0.5, 0, 0]);
+  const upper = [-10, 1, -10, 10, 1, -10, 0, 1, 20, ...white];
+  // Low sun reaches the lower face through the side. All eight diffuse rays hit the opposite face.
+  const direction = new Vector3(1, 0.05, 0).normalize().toArray();
+  for (const reversed of [false, true]) {
+    const triangles = new Float32Array(reversed ? [...upper, ...lower] : [...lower, ...upper]);
+    bakeTraceScene({ triangles, treeStart: 2, light: { ...light, direction } });
+    const bottom = reversed ? 21 : 9, top = reversed ? 9 : 21;
+    assert.ok(Math.abs(triangles[bottom] - 0.75*direction[1]) < 1e-6);
+    assert.ok(Math.abs(triangles[top] - 0.5*direction[1]) < 1e-6);
+    assert.equal(triangles[top+1] + triangles[top+2], 0);
+  }
+});
+
+test('a ridge and wrapping cloud mask attenuate secondary light in world coordinates', () => {
+  const heights = new Uint16Array(32*32).fill(DataUtils.toHalfFloat(20));
+  const mountain = { heights, x: -16, s: -16, step: 1, size: 32 };
+  const clouds = { mask: new Uint8Array(CLOUD_WIDTH ** 2).fill(102), time: 0 };
+  const scene = { ...light, clouds, mountain };
+  assert.equal(skyVisibility(scene, new Vector3()), 0);
+  assert.equal(skyVisibility(scene, new Vector3(0, 50, 0)), 0.4);
+  assert.equal(skyVisibility({ ...scene, origin: [-5000, 0, -7100] }, new Vector3(5000, 50, 7100)), 0.4);
+});

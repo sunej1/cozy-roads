@@ -1,4 +1,4 @@
-// A camera-local lighting scene. Both tracers receive the same world-aligned triangles and radiance.
+// A camera-local lighting scene. Both tracers receive the same world-aligned triangles and surface colors.
 import { BoxGeometry, Color, ConeGeometry, CylinderGeometry, IcosahedronGeometry, Matrix4, Vector3 } from 'three/webgpu';
 import { TERRAIN_STEP } from './terrain.js';
 import { CHUNK_LENGTH, ROAD_EDGE } from './route.js';
@@ -32,18 +32,13 @@ export function nearbyTraceChunks(landscape, origin) {
 
 export function buildTraceScene(landscape, origin, chunks) {
   const data = [], a = new Vector3(), b = new Vector3(), c = new Vector3();
-  const n = new Vector3(), delta = new Vector3(), matrix = new Matrix4(), tint = new Color();
+  const matrix = new Matrix4();
   const { sun, skyLight, sunDirection, season } = landscape;
-  const sunScale = sun.intensity / Math.PI * (1 - 0.58 * landscape.weather.rain.value);
-  const ambient = skyLight.color.clone().multiplyScalar(skyLight.intensity * 0.42);
   function emit(albedo) {
     for (const axis of ['x', 'y', 'z']) {
       if (Math.min(a[axis], b[axis], c[axis]) > 64 || Math.max(a[axis], b[axis], c[axis]) < -64) return;
     }
-    n.subVectors(b, a).cross(delta.subVectors(c, a)).normalize();
-    const direct = Math.max(0, n.dot(sunDirection.value)) * sunScale;
-    tint.copy(sun.color).multiplyScalar(direct).add(ambient).multiply(albedo);
-    data.push(a.x, a.y, a.z, b.x, b.y, b.z, c.x, c.y, c.z, tint.r, tint.g, tint.b);
+    data.push(a.x, a.y, a.z, b.x, b.y, b.z, c.x, c.y, c.z, albedo.r, albedo.g, albedo.b);
   }
   function instances(mesh, geometry, albedo) {
     const positions = geometry.getAttribute('position'), index = geometry.index;
@@ -84,7 +79,14 @@ export function buildTraceScene(landscape, origin, chunks) {
       if (season !== 'winter') instances(mesh, crown, season === 'autumn' ? colors.autumn : colors.leaf);
     }
   }
-  return { triangles: new Float32Array(data), treeStart };
+  const light = {
+    origin: origin.toArray(), direction: sunDirection.value.toArray(),
+    sun: sun.color.clone().multiplyScalar(sun.intensity / Math.PI * (1 - landscape.weather.rain.value)).toArray(),
+    sky: skyLight.color.clone().multiplyScalar(skyLight.intensity * 0.42).toArray(),
+    ground: (skyLight.groundColor ?? skyLight.color).clone().multiplyScalar(skyLight.intensity * 0.32).toArray(),
+    mountain: landscape.mountainLight?.snapshot(), clouds: landscape.clouds?.snapshot(),
+  };
+  return { triangles: new Float32Array(data), treeStart, light };
 }
 
 // A separate, vehicle-local scene keeps the moving chassis out of static-world rebuilds.

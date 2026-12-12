@@ -7,7 +7,7 @@ const LEAF_SIZE = 4;
 
 // Nodes store two box corners, a forward escape address and a triangle count.
 // A leaf packs three texels per triangle: origin, edges, and RGB in their spare W lanes.
-export function packTraceBVH(triangles, treeStart = Infinity) {
+export function packTraceBVH(triangles, treeStart = Infinity, addresses) {
   const count = triangles.length / 12;
   if (!Number.isInteger(count)) throw new RangeError('Expected 12 floats per tracing triangle');
   if (!count) return new Float32Array();
@@ -43,6 +43,7 @@ export function packTraceBVH(triangles, treeStart = Infinity) {
     if (end - start <= LEAF_SIZE) {
       packed[header + 7] = end - start;
       for (let i = start; i < end; i++) {
+        if (addresses) addresses[order[i]] = next;
         const p = order[i] * 12;
         for (let axis = 0; axis < 3; axis++) {
           packed[next + axis] = triangles[p + axis];

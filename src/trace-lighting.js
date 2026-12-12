@@ -3,6 +3,7 @@ import { fxaa } from 'three/addons/tsl/display/FXAANode.js';
 import { Color, Matrix4, RenderPipeline, Vector3 } from 'three/webgpu';
 import { Fn, If, context, diffuseColor, float, getViewPosition, luminance, metalness, mrt, normalWorld, output, pass,
   reflect, roughness, rtt, screenUV, smoothstep, uniform, vec2, vec3, vec4, velocity } from 'three/tsl';
+import { bakeTraceScene } from './trace-radiance.js';
 import { makeSoftwareTrace } from './software-trace.js';
 import { makeVoxelTrace } from './voxel-trace.js';
 import { buildTraceScene, nearbyTraceChunks, vehicleTraceTriangles, CAR_TRACE_SCALE } from './trace-scene.js';
@@ -166,14 +167,14 @@ export function makeTraceLighting(renderer, scene, camera, landscape, requestFra
   };
 
   const snapped = new Vector3(), inverse = new Matrix4(), translate = new Matrix4();
-  let ready = false, key = '', pending = null, bakedCar, carLight, entries = [], version = -1;
+  let bakedClimate, key = '', pending = null, bakedCar, carLight, entries = [], version = -1;
   let worker;
   try {
     worker = new Worker(new URL('./trace-worker.js', import.meta.url), { type: 'module' });
     worker.onmessage = ({ data }) => {
       mesh.upload(data.mesh); voxels.upload(data.voxels, data.solids);
       center.value.copy(pending.origin);
-      ready = true;
+      bakedClimate = pending.climate;
       pending = null;
       requestFrame();
     };
@@ -187,23 +188,24 @@ export function makeTraceLighting(renderer, scene, camera, landscape, requestFra
     camera.updateMatrixWorld();
     snapped.copy(camera.position).divideScalar(24).round().multiplyScalar(24);
     const climate = [landscape.season, landscape.timeOfDay, landscape.cozy.value, landscape.weather.rain.value].join('/');
-    const next = [snapped.x, snapped.y, snapped.z, landscape.low, climate].join('/');
+    const next = [snapped.x, snapped.y, snapped.z, landscape.low, climate, Math.floor(landscape.clouds.clock.value / 6)].join('/');
     if (!pending && (key !== next || version !== landscape.terrainRevision)) {
       const nearby = nearbyTraceChunks(landscape, snapped);
       const changed = next !== key || entries.length !== nearby.length || nearby.some((v, i) => v !== entries[i]);
       if (changed) {
         const data = buildTraceScene(landscape, snapped, nearby);
         if (worker) {
-          pending = { origin: snapped.clone() };
+          pending = { origin: snapped.clone(), climate };
           worker.postMessage(data, [data.triangles.buffer]);
         } else {
-          mesh.update(data.triangles, data.treeStart); voxels.update(data.triangles, data.treeStart);
-          center.value.copy(snapped); ready = true;
+          const result = bakeTraceScene(data);
+          mesh.upload(result.mesh); voxels.upload(result.voxels, result.solids);
+          center.value.copy(snapped); bakedClimate = climate;
         }
       }
       key = next; entries = nearby; version = landscape.terrainRevision;
     }
-    landscape.traceEnabled.value = Number(ready);
+    landscape.traceEnabled.value = Number(bakedClimate === climate);
     const power = landscape.sun.intensity * (1 - 0.58 * landscape.weather.rain.value) / Math.PI;
     sunRGB.value.copy(landscape.sun.color).multiplyScalar(power);
     if (model !== bakedCar || carLight !== climate) {
@@ -226,7 +228,7 @@ export function makeTraceLighting(renderer, scene, camera, landscape, requestFra
     render(mode, model, useCinematic = false) {
       method.value = mode === 'software' ? 0 : mode === 'voxel' ? 1 : 2;
       update(model);
-      const next = mode + useCinematic;
+      const next = mode + useCinematic + carLight + landscape.traceEnabled.value;
       draw(useCinematic, next !== previousMode);
       previousMode = next;
     },

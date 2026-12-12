@@ -1,9 +1,6 @@
-import { packTraceBVH } from './software-trace.js';
-import { bakeVoxels, solidOpacityBytes } from './voxel-trace.js';
+import { bakeTraceScene } from './trace-radiance.js';
 
-self.onmessage = ({ data: { triangles, treeStart } }) => {
-  const solids = solidOpacityBytes();
-  const mesh = packTraceBVH(triangles, treeStart);
-  const voxels = bakeVoxels(triangles, undefined, { solids, treeStart });
-  self.postMessage({ mesh, voxels, solids }, [mesh.buffer, voxels.buffer, solids.buffer]);
+self.onmessage = ({ data }) => {
+  const result = bakeTraceScene(data);
+  self.postMessage(result, [result.mesh.buffer, result.voxels.buffer, result.solids.buffer]);
 };

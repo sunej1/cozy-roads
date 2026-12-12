@@ -66,5 +66,6 @@ export function mountainLight(world, sun) {
     pending = null;
     map.needsUpdate = true;
   }
-  return { visibility: visibilityAt(positionWorld), visibilityAt, update, invalidate() { activeX = undefined; pending = null; } };
+  const snapshot = () => ({ heights: data, x: origin.value.x, s: origin.value.y, size: SIZE, step: STEP });
+  return { visibility: visibilityAt(positionWorld), visibilityAt, snapshot, update, invalidate() { activeX = undefined; pending = null; } };
 }
