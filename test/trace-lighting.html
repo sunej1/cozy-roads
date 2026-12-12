@@ -4,8 +4,9 @@
 <title>Cozy Roads lighting checks</title>
 <pre></pre>
 <script type="module">
-import { PlaneGeometry, DataTexture, RedFormat, FloatType, Vector2, PerspectiveCamera, Vector3, WebGLCoordinateSystem, Matrix4, Scene, HalfFloatType, NearestFilter, NodeMaterial, QuadMesh, RenderTarget, WebGPURenderer } from 'three/webgpu';
+import { PlaneGeometry, DataUtils, LinearFilter, DataTexture, RedFormat, FloatType, Vector2, PerspectiveCamera, Vector3, WebGLCoordinateSystem, Matrix4, Scene, HalfFloatType, NearestFilter, NodeMaterial, QuadMesh, RenderTarget, WebGPURenderer } from 'three/webgpu';
 import { bool, float, Fn, screenUV, texture, uniform, vec2, vec3, vec4 } from 'three/tsl';
+import { diffraction } from '../src/aperture.js';
 import { cloudLayer } from '../src/clouds.js';
 import { CLOUD_WIDTH, CLOUD_LAYERS } from '../src/cloud-field.js';
 import { loadVehicles } from '../src/car.js';
@@ -992,6 +993,48 @@ async function checkExposure(renderer) {
   }
 }
 
+async function checkAperture(renderer) {
+  const width = 129, mid = width >> 1;
+  const pixels = new Uint8Array(4*width*width);
+  const map = new DataTexture(pixels, width, width);
+  map.minFilter = map.magFilter = LinearFilter;
+  const material = new NodeMaterial();
+  // Scale the signed difference to keep the faint wings in half range.
+  material.fragmentNode = vec4(diffraction(texture(map, screenUV)).mul(4096), 1);
+  const quad = new QuadMesh(material);
+  const target = new RenderTarget(width, width, { depthBuffer: false, type: HalfFloatType });
+  renderer.setRenderTarget(target);
+  try {
+    for (const point of [null, mid*width + mid, 0]) {
+      pixels.fill(point === null ? 127 : 0);
+      if (point !== null) pixels.fill(255, point*4, point*4+4);
+      map.needsUpdate = true;
+      quad.render(renderer);
+      const result = await renderer.readRenderTargetPixelsAsync(target, 0, 0, width, width);
+      const gain = [0,0,0], loss = [0,0,0];
+      for (let i = 0; i < result.length; i += 4) {
+        for (let c = 0; c < 3; c++) {
+          const delta = DataUtils.fromHalfFloat(result[i+c]);
+          if (!Number.isFinite(delta)) throw new Error('Nonfinite diffraction');
+          if (delta > 0) gain[c] += delta;
+          else loss[c] -= delta;
+        }
+      }
+      if (point === null ? gain[0]+loss[0] > 0.001 :
+          !(gain[0] > gain[1] && gain[1] > gain[2] && gain[2] > 0) ||
+          loss.some((v,c) => Math.abs(v-gain[c]) > v*0.005)) {
+        throw new Error('Aperture energy ' + JSON.stringify({point, gain, loss}));
+      }
+    }
+    log('Spectral diffraction conserved light at centre, corner and uniform field');
+  } finally {
+    renderer.setRenderTarget(null);
+    target.dispose();
+    material.dispose();
+    map.dispose();
+  }
+}
+
 async function checkCloudCover(renderer) {
   const scene = new Scene(), sky = makeSky();
   scene.add(sky);
@@ -1060,6 +1103,7 @@ try {
         continue;
       }
       log(forceWebGL ? 'WebGL 2' : 'WebGPU');
+      await checkAperture(renderer);
       await checkCloudCover(renderer);
       await checkBands(renderer);
       await checkDetail(renderer);

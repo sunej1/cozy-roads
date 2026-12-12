@@ -1,3 +1,4 @@
+import { diffraction } from './aperture.js';
 import { cameraResponse } from './exposure.js';
 import { RenderPipeline } from 'three/webgpu';
 import { color, context, float, mix, mrt, normalView, output, pass, rtt, screenUV, texture, uniform, velocity, vec4 } from 'three/tsl';
@@ -88,7 +89,7 @@ export function cinematicFinish(renderer, camera, landscape, beauty, fogged, mot
     const threshold = mix(1.02, 0.11, landscape.night);
     const glare = bloom(vec4(bounded, 1), 0.105, 0.34, threshold).setResolutionScale(0.66);
     glare.smoothWidth.value = 0.15;
-    highlight = glare.rgb;
+    highlight = glare.rgb.add(diffraction(traced.source));
   } else {
     const glare = bloom(base, 0.17, 0.40, 1.34).setResolutionScale(0.33);
     highlight = glare.rgb.div(glare.rgb.mul(15).add(1));
@@ -100,8 +101,8 @@ export function cinematicFinish(renderer, camera, landscape, beauty, fogged, mot
   // Moving drops need current-frame color; the scene depth behind them belongs to the background.
   // A drop over a lit shaft still sees the volume in front of the road.
   // Using bare surface colour here cuts black lines through the shaft.
-  const current = traced ? fogged : base.rgb;
-  const scene = mix(resolve.rgb, current.add(highlight), rainMask);
+  const current = traced ? shaded.rgb : base.rgb.add(highlight);
+  const scene = mix(resolve.rgb, current, rainMask);
   const result = vec4(traced ? cameraResponse(scene, exposure, landscape.night) : scene, 1);
   const pipeline = new RenderPipeline(renderer, result);
   let powder;
