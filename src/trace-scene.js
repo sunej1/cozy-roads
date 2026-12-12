@@ -1,6 +1,6 @@
 // A camera-local lighting scene. Both tracers receive the same world-aligned triangles and surface colors.
 import { ROAD_LIFT, traceRoad } from './trace-road.js';
-import { Color, DoubleSide, ConeGeometry, CylinderGeometry, IcosahedronGeometry, Matrix3, Matrix4, SRGBColorSpace, Vector2, Vector3 } from 'three/webgpu';
+import { Color, DoubleSide, ConeGeometry, CylinderGeometry, IcosahedronGeometry, Matrix3, Matrix4, LinearSRGBColorSpace, SRGBColorSpace, Vector2, Vector3 } from 'three/webgpu';
 import { treeTraceGeometry } from './trace-tree.js';
 import { TERRAIN_STEP } from './terrain.js';
 import { CHUNK_LENGTH, ROAD_EDGE, smooth } from './route.js';
@@ -246,26 +246,27 @@ function imagePixels(image) {
   return data;
 }
 
-function readMap(map, uv, target) {
+function readMap(map, uv, target, space = SRGBColorSpace) {
   const image = map?.image;
   if (!image?.width || !image.height) return target.setRGB(1, 1, 1);
   const data = imagePixels(image);
   const x = Math.min(image.width - 1, Math.floor(uv.x * image.width));
   const y = Math.min(image.height - 1, Math.floor(uv.y * image.height));
   const i = (Math.max(0, y) * image.width + Math.max(0, x)) * 4;
-  return target.setRGB(data[i]/255, data[i+1]/255, data[i+2]/255, SRGBColorSpace);
+  return target.setRGB(data[i]/255, data[i+1]/255, data[i+2]/255, space);
 }
 
 // Transform the imported vehicle into the chassis frame. The GPU can move the
 // entire acceleration structure with a single inverse transform between builds.
 export const CAR_TRACE_SCALE = 20;
-export function vehicleTraceTriangles(root, { direction, sun, sky, ground, direct }, rearFaces, panes, front) {
+export function vehicleTraceTriangles(root, { direction, sun, sky, ground, direct, finish }, rearFaces, panes, front) {
   root.updateWorldMatrix(true, true);
   const inverse = root.matrixWorld.clone().invert(), local = new Matrix4();
   const toSun = direction.clone().transformDirection(inverse);
   const up = new Vector3(0, 1, 0).transformDirection(inverse);
   const a = new Vector3(), b = new Vector3(), c = new Vector3(), normal = new Vector3();
   const uv = new Vector2(), texel = new Color(), light = new Color();
+  const frame = new Matrix3(), vertexNormal = new Vector3(), channels = new Color();
   const data = [];
   root.traverseVisible(part => {
     if (!part.isMesh) return;
@@ -274,6 +275,7 @@ export function vehicleTraceTriangles(root, { direction, sun, sky, ground, direc
     const index = geometry.index;
     const count = index?.count ?? position.count;
     local.multiplyMatrices(inverse, part.matrixWorld);
+    if (finish) frame.getNormalMatrix(local);
     for (let i = 0; i < count; i += 3) {
       const j = index ? index.getX(i) : i;
       const k = index ? index.getX(i+1) : i+1;
@@ -296,6 +298,21 @@ export function vehicleTraceTriangles(root, { direction, sun, sky, ground, direc
       light.g += sun.g * cosine;
       light.b += sun.b * cosine;
       readMap(material.map, uv, texel).multiply(material.color);
+      if (finish) {
+        // The glTF roughness (G) and metalness (B) maps contain linear data.
+        // Store one texel per vertex and one for the substrate reflectance.
+        const vertex = (id, value) => {
+          if (geometry.attributes.normal) vertexNormal.fromBufferAttribute(geometry.attributes.normal, id).applyNormalMatrix(frame);
+          else vertexNormal.copy(normal);
+          finish.push(vertexNormal.x, vertexNormal.y, vertexNormal.z, value);
+        };
+        const r = readMap(material.roughnessMap, uv, channels, LinearSRGBColorSpace).g;
+        const m = readMap(material.metalnessMap, uv, channels, LinearSRGBColorSpace).b;
+        vertex(j, r*(material.roughness ?? 1));
+        vertex(k, m*(material.metalness ?? 0));
+        vertex(l, material.clearcoat ?? 0);
+        finish.push(texel.r, texel.g, texel.b, material.clearcoatRoughness ?? 0);
+      }
       light.multiply(texel);
       // The voxel path keeps its complete radiance. Triangle hits can
       // suppress just the direct term without dimming paint fill or lamps.

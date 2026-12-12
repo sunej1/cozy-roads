@@ -19,7 +19,7 @@ import { makeFrontLighting } from '../src/trace-front.js';
 import { fogSunResponse, fogTransmission, scatteredBeam, solarDepth, traceAir } from '../src/trace-air.js';
 import { makeSky, skyEnvironment } from '../src/landscape.js';
 import { terrainReflections } from '../src/trace-horizon.js';
-import { glossyLobe, paneOptics } from '../src/trace-gloss.js';
+import { glossyLobe, paneOptics, vehicleReflection } from '../src/trace-gloss.js';
 import { coatCode, packDiffuse, unpackDiffuse, packResponse, unpackResponse } from '../src/trace-material.js';
 import { makeTracePass } from '../src/trace-pass.js';
 import { connectSun, filteredWave, mirrorProjection, waveNormal } from '../src/trace-water.js';
@@ -69,7 +69,26 @@ async function checkBands(renderer) {
     if (renderer.backend.isWebGPUBackend && await pass.render(renderer, () => true)) {
       throw new Error('Presented an interrupted lighting pass');
     }
-    if (!await pass.render(renderer, () => false)) throw new Error('Dropped complete pass');
+    // Simulate an interrupted GPU band. The first pass clears the target.
+    // A repair must fill the skipped rows without erasing neighbouring ones.
+    const render = renderer.render;
+    let gap = false;
+    if (renderer.backend.isWebGPUBackend) {
+      renderer.render = function(...args) {
+        const strip = renderer.getRenderTarget()?.scissor;
+        if (!gap && strip?.y > height/2) {
+          gap = true;
+          return;
+        }
+        return render.apply(this, args);
+      };
+    }
+    try {
+      if (!await pass.render(renderer, () => false)) throw new Error('Dropped complete pass');
+      if (renderer.backend.isWebGPUBackend && !gap) throw new Error('Missed lighting repair exercise');
+    } finally {
+      renderer.render = render;
+    }
     renderer.setRenderTarget(target);
     new QuadMesh(material).render(renderer);
     const pixels = await renderer.readRenderTargetPixelsAsync(target, 0, 0, width, height);
@@ -515,6 +534,30 @@ async function checkClosest(renderer) {
       }
     }
     log('Shadowed vehicle hit behind glass preserved independent fill');
+    // Only the nearest panel is polished metal. Its shading normal turns
+    // the continuations toward -X, although its geometry still faces Y.
+    const finishHit = vehicleReflection({
+      terminal: (p,n,d) => vec4(d.x.lessThan(-0.9).select(0.7, 0), d.y.lessThan(-0.9).select(0.6, 0), 0, 1),
+      distant: { sample: () => vec3(0,0,1) }, toWorld: uniform(new Matrix4()),
+      scale: CAR_TRACE_SCALE, phase: float(0), radial: float(0.25),
+      sun: vec3(1,0,0), sunlight: vec3(0), visible: () => float(0), sky: vec3(0), ground: vec3(0),
+    });
+    const glossy = vehicle.relitCabin(null, finishHit);
+    material.fragmentNode = glossy(vec3(0), vec3(0,1,0), float(3*CAR_TRACE_SCALE));
+    material.needsUpdate = true;
+    for (const tilt of [0,1]) {
+      const finish = ys.flatMap(y => {
+        const n = [tilt,1,0];
+        return [...n,0.035, ...n,Number(y===1.25), ...n,0, 1,1,1,0];
+      });
+      vehicle.updateVehicle(faces, [], solar, finish);
+      quad.render(renderer);
+      const [r,g,b,a] = await renderer.readRenderTargetPixelsAsync(target,0,0,4,4);
+      if (Math.abs(r-255*0.7*tilt)>2 || Math.abs(g-255*0.6*(1-tilt))>2 || b || a!==255) {
+        throw new Error('Polished vehicle continuation ' + [tilt,r,g,b,a]);
+      }
+    }
+    log('Secondary reflection followed curved vehicle normals through the sorted BVH');
     // A ray crosses a reversed face before the gravel. Return the stone's
     // unlit colour, a normal facing the eye and the actual submerged path.
     const dark = [0, 0, 0];

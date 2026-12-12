@@ -3,7 +3,7 @@ import { makeFrontLighting } from './trace-front.js';
 import { iceGlints, snowVisibility } from './snow-optics.js';
 import { detailQuery } from './trace-detail.js';
 import { terrainReflections } from './trace-horizon.js';
-import { glossyLobe, paneGloss, paneOptics } from './trace-gloss.js';
+import { glossyLobe, paneGloss, paneOptics, vehicleReflection } from './trace-gloss.js';
 import { makeTracePass } from './trace-pass.js';
 import { waterLighting } from './trace-water.js';
 import { makeRearLighting } from './trace-rear.js';
@@ -38,7 +38,7 @@ function decodeNormal(v) {
 
 // Secondary rays use local coordinates in both the static scenery and the moving car's frame.
 export function sceneQuery(worldTrace, vehicle, toCar, boundsMin, boundsMax, worldBias, carBias) {
-  return traceFunction(([surface, normal, dir, spread, reach, skipTrees]) => {
+  const trace = traceFunction(([surface, normal, dir, spread, reach, skipTrees, stratum]) => {
     const origin = surface.add(normal.mul(worldBias)).toVar();
     const inv = dir.lessThan(0).select(vec3(-1), vec3(1)).div(dir.abs().max(1e-7));
     const wall = dir.lessThan(0).select(vec3(-64), vec3(64)).sub(origin).mul(inv);
@@ -57,7 +57,7 @@ export function sceneQuery(worldTrace, vehicle, toCar, boundsMin, boundsMax, wor
       const limit = found.select(world.a, end).toVar();
       const body = vec4(0).toVar();
       If(entry.lessThan(exit.min(limit)), () => {
-        body.assign(vehicle.cabin(p.mul(CAR_TRACE_SCALE), d, limit.mul(CAR_TRACE_SCALE)));
+        body.assign(vehicle.cabin(p.mul(CAR_TRACE_SCALE), d, limit.mul(CAR_TRACE_SCALE), stratum));
       });
       return body.add(vec4(world.rgb, found.select(1,0)).mul(body.a.oneMinus()));
     }
@@ -76,7 +76,8 @@ export function sceneQuery(worldTrace, vehicle, toCar, boundsMin, boundsMax, wor
       });
     });
     return hit;
-  }, { surface: 'vec3', normal: 'vec3', dir: 'vec3', spread: 'float', reach: 'float', skipTrees: 'bool', return: 'vec4' });
+  }, { surface: 'vec3', normal: 'vec3', dir: 'vec3', spread: 'float', reach: 'float', skipTrees: 'bool', stratum: 'float', return: 'vec4' });
+  return (p, n, dir, spread, reach, skipTrees, stratum = 0) => trace(p, n, dir, spread, reach, skipTrees, stratum);
 }
 
 export function makeTraceLighting(renderer, scene, camera, landscape, requestFrame, invalidated = () => false) {
@@ -297,12 +298,16 @@ export function makeTraceLighting(renderer, scene, camera, landscape, requestFra
   }, { point: 'vec3', direct: 'vec3', return: 'vec3' });
   const vehicle = { cabin: carMesh.relitCabin(shadowLoss) };
   const meshQuery = sceneQuery(illuminated, vehicle, toCar, min, max, 0.025, 0.025);
-  const query = traceFunction(([p, normal, direction, aperture, distance, useCones]) => {
-    const hit = vec4(0).toVar();
-    If(useCones, () => { hit.assign(coneQuery(p, normal, direction, aperture, distance, false)); })
-      .Else(() => { hit.assign(meshQuery(p, normal, direction, aperture, distance, false)); });
-    return hit;
-  }, { p: 'vec3', normal: 'vec3', direction: 'vec3', aperture: 'float', distance: 'float', useCones: 'bool', return: 'vec4' });
+  const chooseQuery = triangles => {
+    const lookup = traceFunction(([p, n, dir, spread, reach, cones, stratum]) => {
+      const hit = vec4(0).toVar();
+      If(cones, () => { hit.assign(coneQuery(p, n, dir, spread, reach, false)); })
+        .Else(() => { hit.assign(triangles(p, n, dir, spread, reach, false, stratum)); });
+      return hit;
+    }, { p: 'vec3', n: 'vec3', dir: 'vec3', spread: 'float', reach: 'float', cones: 'bool', stratum: 'float', return: 'vec4' });
+    return (p, n, dir, spread, reach, cones, stratum = 0) => lookup(p, n, dir, spread, reach, cones, stratum);
+  };
+  const query = chooseQuery(meshQuery);
   const sunOcclusion = traceFunction(([p, n, direction, skipTrees]) => {
     const blocked = float(0).toVar();
     If(method.equal(1), () => { blocked.assign(coneSun(p, n, direction, 0.0093, 84, skipTrees).a); })
@@ -388,7 +393,14 @@ export function makeTraceLighting(renderer, scene, camera, landscape, requestFra
     })(),
   });
   const distant = terrainReflections(landscape, sunRGB, skyRGB, groundRGB);
-  const integrateGloss = glossyLobe(query, distant, method, glossCount, radial);
+  const finishHit = vehicleReflection({
+    terminal: meshQuery, distant, toWorld: fromCar, scale: CAR_TRACE_SCALE, phase, radial,
+    sun, sunlight: sunRGB, visible: secondarySun, sky: skyRGB, ground: groundRGB,
+  });
+  const glossyCar = { cabin: carMesh.relitCabin(shadowLoss, finishHit) };
+  const reflected = sceneQuery(illuminated, glossyCar, toCar, min, max, 0.025, 0.025);
+  const glossQuery = chooseQuery(reflected);
+  const integrateGloss = glossyLobe(glossQuery, distant, method, glossCount, radial);
   const detail = detailQuery(base, pigment, depth, clip, projection, viewToWorld);
   const compute = fullResolution => Fn(() => {
     const delta = vec3(0).toVar();
@@ -527,7 +539,7 @@ export function makeTraceLighting(renderer, scene, camera, landscape, requestFra
     });
     if (fullResolution) {
       const air = traceAir(landscape, view, viewToWorld, sunRGB, sunOcclusion, phase, beamQuery, skyRGB, voxels.trace, sunDepth).toVar();
-      return vec4(base.rgb.add(delta).mul(air.a).add(air.rgb).max(0), 1);
+      return vec4(base.rgb.add(delta).mul(air.a).add(air.rgb).clamp(0, 65504), 1);
     }
     // Upsample the relative change in lighting. A bright leaf must not dye an adjacent dark pixel.
     return vec4(delta.div(base.rgb.add(0.035)).clamp(-1, 3), view.z);
@@ -690,9 +702,9 @@ export function makeTraceLighting(renderer, scene, camera, landscape, requestFra
       ...model.tires.flatMap(({ pivot }) => [Math.round(pivot.rotation.y * 8), Math.round(pivot.position.y * 12)])].join('/');
     const headlamps = model !== bakedCar ? { height: model.lensCenter.y, faces: [] } : null;
     if (model !== bakedCar || carLight !== climate || pose !== vehicleState) {
-      const lenses = [], panes = [], direct = [];
+      const lenses = [], panes = [], direct = [], finish = [];
       const triangles = vehicleTraceTriangles(model.root, {
-        direction: sun.value, sun: sunRGB.value, sky: skyRGB.value, ground: groundRGB.value, direct,
+        direction: sun.value, sun: sunRGB.value, sky: skyRGB.value, ground: groundRGB.value, direct, finish,
       }, lenses, panes, headlamps);
       rear.update(lenses);
       min.value.set(Infinity, Infinity, Infinity); max.value.set(-Infinity, -Infinity, -Infinity);
@@ -703,7 +715,7 @@ export function makeTraceLighting(renderer, scene, camera, landscape, requestFra
           min.value.min(vertex); max.value.max(vertex);
         }
       }
-      carMesh.updateVehicle(triangles, panes, direct); carVoxels.update(triangles, undefined, panes);
+      carMesh.updateVehicle(triangles, panes, direct, finish); carVoxels.update(triangles, undefined, panes);
       bakedCar = model; carLight = climate; vehicleState = pose;
     }
     model.root.updateMatrixWorld();

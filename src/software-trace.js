@@ -256,8 +256,8 @@ export function makeSoftwareTrace() {
   // Follow window crossings in depth order, ending at the first piece of
   // bodywork or at a nearer scenery hit. Return premultiplied radiance and
   // the fraction removed from the background (also the solar shadow).
-  function makeCabin(shadowLoss) {
-    return traceFunction(([origin, direction, reach]) => {
+  function makeCabin(shadowLoss, reflectFinish) {
+    const follow = traceFunction(([origin, direction, reach, stratum]) => {
       const rgb = vec3(0).toVar(), through = float(1).toVar();
       const travelled = float(0).toVar();
       Loop(6, () => {
@@ -273,15 +273,33 @@ export function makeSoftwareTrace() {
             direct.assign(shadowLoss(start.add(direction.mul(result.y)), sun));
           });
         }
+        // A glossy path can continue once at the vehicle. Keep the
+        // terminal cabin query independent to bound the ray depth.
+        const finish = vec4(0,0,0,1).toVar();
+        let normal = e1.xyz.cross(e2.xyz).normalize();
+        if (reflectFinish) {
+          const index = end.add(int(load(end.add(p.div(3))).w)).toVar();
+          const a = load(index).toVar(), b = load(index.add(1)).toVar(), c = load(index.add(2)).toVar();
+          const paint = load(index.add(3)).toVar();
+          const point = start.add(direction.mul(result.y)).toVar();
+          const d = point.sub(load(p).xyz);
+          const area = e1.xyz.cross(e2.xyz).length().max(1e-9);
+          const u = d.cross(e2.xyz).dot(normal).div(area).toVar();
+          const v = e1.xyz.cross(d).dot(normal).div(area).toVar();
+          const smooth = a.xyz.mul(u.add(v).oneMinus()).add(b.xyz.mul(u), c.xyz.mul(v)).toVar();
+          normal = smooth.dot(smooth).greaterThan(1e-6).select(smooth, normal).normalize().toVar();
+          finish.assign(reflectFinish(point, normal, direction, paint.rgb,
+            vec4(a.w,b.w,c.w,paint.w), e1.w.lessThan(0), stratum));
+        }
         If(e1.w.greaterThanEqual(0), () => {
-          rgb.addAssign(vec3(load(p).w, e1.w, e2.w).sub(direct).max(0).mul(through));
+          const base = vec3(load(p).w, e1.w, e2.w).sub(direct).max(0);
+          rgb.addAssign(base.mul(finish.w).add(finish.rgb).mul(through));
           through.assign(0);
           Break();
         });
         const index = end.add(int(e1.w.negate()).sub(1)).toVar();
         const pane = load(index).toVar();
-        const environment = load(index.add(1)).rgb;
-        const normal = e1.xyz.cross(e2.xyz).normalize();
+        const environment = reflectFinish ? finish.rgb : load(index.add(1)).rgb;
         const weights = paneOptics(normal.dot(direction), pane.w).toVar();
         rgb.addAssign(pane.rgb.sub(direct).max(0).mul(weights.z).add(environment.mul(weights.x)).mul(through));
         through.mulAssign(weights.y);
@@ -290,21 +308,25 @@ export function makeSoftwareTrace() {
         If(through.lessThan(0.0001).or(travelled.greaterThanEqual(reach)), () => { Break(); });
       });
       return vec4(rgb, through.oneMinus());
-    }, { origin: 'vec3', direction: 'vec3', reach: 'float', return: 'vec4' });
+    }, { origin: 'vec3', direction: 'vec3', reach: 'float', stratum: 'float', return: 'vec4' });
+    return (origin, direction, reach, stratum = 0) => follow(origin, direction, reach, stratum);
   }
 
-  function updateVehicle(triangles, panes, direct) {
+  function updateVehicle(triangles, panes, direct, finish) {
     if (!panes.length && !direct) return upload(packTraceBVH(triangles));
     const addresses = new Uint32Array(triangles.length / 12);
     const packed = packTraceBVH(triangles, Infinity, addresses);
     // Consecutive triangle origins are at least three texels apart,
     // including across leaf boundaries. Their quotients are unique.
     const offset = direct ? Math.ceil(packed.length / 12) : 0;
-    const extra = new Float32Array(offset * 4 + panes.length * 8);
+    const firstFinish = offset + 2*panes.length;
+    const extra = new Float32Array(firstFinish*4 + (finish?.length ?? 0));
+    if (finish) extra.set(finish, firstFinish*4);
     if (direct) {
       for (let i = 0; i < addresses.length; i++) {
         const index = Math.floor(addresses[i] / 12) * 4;
         for (let j = 0; j < 3; j++) extra[index+j] = direct[3*i+j];
+        if (finish) extra[index+3] = firstFinish + 4*i;
       }
     }
     panes.forEach(({ face, opacity, environment }, i) => {

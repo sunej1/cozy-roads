@@ -1,7 +1,7 @@
 import { frontSamples } from '../src/trace-front.js';
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { Box3, BoxGeometry, Color, DoubleSide, Group, InstancedMesh, Matrix4, Mesh, MeshStandardMaterial, Vector3 } from 'three/webgpu';
+import { Box3, BoxGeometry, Color, DoubleSide, Group, InstancedMesh, Matrix4, Mesh, MeshPhysicalMaterial, MeshStandardMaterial, Vector3 } from 'three/webgpu';
 import { intersect } from '../src/trace-radiance.js';
 import { packTraceBVH } from '../src/software-trace.js';
 import { bakeVoxels, solidOpacityBytes } from '../src/voxel-trace.js';
@@ -230,4 +230,30 @@ test('dipped beams only use front-facing neutral lenses at the measured height',
     assert.ok(Math.abs(p.z + 1.96) < 1e-6);
   }
   assert.ok(frontSamples([],mount).every(p => p.x === mount.x && p.w === 0));
+});
+
+test('a curved finish preserves vertex orientation, independent paint and coat controls', () => {
+  const car = new Group();
+  const panel = new Mesh(new BoxGeometry(), new MeshPhysicalMaterial({
+    color: new Color(0.77,0.05,0.1), roughness: 0.24, metalness: 0.65, clearcoat: 0.82, clearcoatRoughness: 0.16,
+  }));
+  panel.rotation.y = Math.PI/4;
+  car.add(panel);
+  const finish = [], dark = new Color(0,0,0);
+  const sample = () => vehicleTraceTriangles(car, {
+    direction: new Vector3(0,1,0), sun: dark, sky: dark, ground: dark, finish,
+  });
+  const result = sample();
+  assert.equal(finish.length, result.length*16/12);
+  const expected = new Vector3(1,0,0).applyQuaternion(panel.quaternion);
+  for (let i = 0; i < 12; i += 4) {
+    assert.ok(new Vector3().fromArray(finish,i).distanceTo(expected) < 1e-6);
+  }
+  assert.deepEqual([finish[3],finish[7],finish[11],...finish.slice(12,16)], [0.24,0.65,0.82,0.77,0.05,0.1,0.16]);
+  assert.deepEqual([...result.slice(9,12)], [0,0,0]);
+  const original = finish.splice(0);
+  car.rotation.x = 0.73;
+  car.position.set(900,240,-760);
+  sample();
+  assert.ok(original.every((x,i) => Math.abs(finish[i]-x)<1e-6));
 });

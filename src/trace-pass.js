@@ -1,6 +1,25 @@
 import { HalfFloatType, NodeMaterial, QuadMesh, RenderTarget, RendererUtils, Vector2 } from 'three/webgpu';
 import { texture } from 'three/tsl';
 
+// A finished full-resolution pixel has alpha one. Upsampling stores
+// negative view Z instead. A cleared texel has neither. Check the half
+// floats before an incomplete tile can enter the bloom or history buffers.
+export function incompleteRows(data, width, full) {
+  const result = [];
+  const stride = width*4;
+  for (let row = 0; row < data.length; row += stride) {
+    for (let i = row; i < row+stride; i += 4) {
+      const a = data[i+3];
+      if ((full ? a !== 0x3c00 : a <= 0x8000 || a >= 0xfc00) ||
+          (data[i]&0x7c00) === 0x7c00 || (data[i+1]&0x7c00) === 0x7c00 || (data[i+2]&0x7c00) === 0x7c00) {
+        result.push(row/stride);
+        break;
+      }
+    }
+  }
+  return result;
+}
+
 // Bound the number of paths in flight. Keep the full viewport so projected
 // positions, random sequences and history stay continuous across scissors.
 export function makeTracePass(node, scale = 1) {
@@ -19,18 +38,22 @@ export function makeTracePass(node, scale = 1) {
       const height = Math.max(1, Math.floor(size.y * scale));
       target.setSize(width, height);
       const queue = renderer.backend.device?.queue;
-      const rows = queue ? Math.max(1, Math.floor(16384 / width)) : height;
-      for (let y = 0; y < height; y += rows) {
+      const rows = queue ? Math.max(1, Math.floor(8192 / width)) : height;
+      const draw = (y, count, clear) => {
         RendererUtils.resetRendererState(renderer, state);
         try {
-          target.scissorTest = rows < height;
-          target.scissor.set(0, y, width, Math.min(rows, height - y));
+          target.scissorTest = count < height;
+          target.scissor.set(0, y, width, count);
+          renderer.setClearColor(0, 0);
           renderer.setRenderTarget(target);
-          renderer.autoClear = y === 0;
+          renderer.autoClear = clear;
           quad.render(renderer);
         } finally {
           RendererUtils.restoreRendererState(renderer, state);
         }
+      };
+      for (let y = 0; y < height; y += rows) {
+        draw(y, Math.min(rows, height-y), y === 0);
         // A sequence of synchronous submit calls can still get batched into
         // one long GPU job. Yield between bands before queuing more work.
         if (queue && rows < height) {
@@ -38,7 +61,25 @@ export function makeTracePass(node, scale = 1) {
           if (invalidated()) return false;
         }
       }
-      return true;
+      if (!queue) return true;
+      // A completed WebGPU submission can still have missing tiles on
+      // Metal. Reissue only affected strips, with the same jitter and
+      // scene state, before advancing any temporal counters.
+      for (let retry = 0; retry <= 2; retry++) {
+        const pixels = await renderer.readRenderTargetPixelsAsync(target, 0, 0, width, height);
+        if (invalidated()) return false;
+        const missing = incompleteRows(pixels, width, scale === 1);
+        if (!missing.length) return true;
+        if (retry === 2 || missing.length === height) return false;
+        let end = 0;
+        for (const y of missing) {
+          if (y < end) continue;
+          end = Math.min(height, y + Math.max(1, rows >> (retry+1)));
+          draw(y, end-y, false);
+          await queue.onSubmittedWorkDone();
+          if (invalidated()) return false;
+        }
+      }
     },
   };
 }

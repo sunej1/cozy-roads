@@ -1,4 +1,4 @@
-import { If, Loop, float, int, mix, reflect, vec3 } from 'three/tsl';
+import { If, Loop, float, int, mix, reflect, vec3, vec4 } from 'three/tsl';
 import { traceFunction } from './trace-function.js';
 
 // Integrate the same radiance field for substrate and coating. Sample the
@@ -10,11 +10,12 @@ export function glossyLobe(query, distant, method, count, radial) {
     const alpha = rough.pow2().max(0.001).toVar();
     const stretched = v.mul(alpha).add(n.mul(nv, alpha.oneMinus())).normalize().toVar();
     const height = stretched.dot(n).add(1).toVar();
+    const shift = typeof radial === 'function' ? radial(rotation) : radial;
     const masking = cosine => alpha.pow2().mul(cosine.pow2().oneMinus()).add(cosine.pow2()).sqrt();
     const gloss = vec3(0).toVar();
     const escaped = float(0).toVar(), single = vec3(0).toVar();
     Loop({ start: int(0), end: count, type: 'int' }, ({ i }) => {
-      const z = float(i).add(radial).div(float(count)).mul(height).oneMinus().toVar();
+      const z = float(i).add(shift).div(float(count)).mul(height).oneMinus().toVar();
       const angle = float(i).mul(2.39996323).add(rotation);
       const cap = tangent.mul(angle.cos()).add(bitangent.mul(angle.sin()))
         .mul(z.pow2().oneMinus().max(0).sqrt()).add(n.mul(z));
@@ -25,7 +26,7 @@ export function glossyLobe(query, distant, method, count, radial) {
       If(nl.greaterThan(0.0001), () => {
         const weight = nl.mul(nv.add(masking(nv))).div(nl.mul(masking(nv)).add(nv.mul(masking(nl))));
         const fresnel = mix(f0, vec3(1), v.dot(micro).clamp(0, 1).oneMinus().pow(5));
-        const hit = query(pos, n, dir, alpha.mul(0.25).add(0.009), 80, method.equal(1)).toVar();
+        const hit = query(pos, n, dir, alpha.mul(0.25).add(0.009), 80, method.equal(1), float(i)).toVar();
         const incoming = hit.rgb.add(distant.sample(dir, rough.mul(3), pos).mul(hit.a.oneMinus()));
         const energy = fresnel.mul(weight).toVar();
         gloss.addAssign(incoming.mul(energy));
@@ -66,4 +67,60 @@ export const paneOptics = traceFunction(([cosine, opacity]) => {
 // its smooth-surface weight with the response of the two interfaces.
 export function paneGloss(cosine, reflection) {
   return reflection.div(cosine.abs().clamp(0, 1).oneMinus().pow(5).mul(0.96).add(0.04));
+}
+
+// A door viewed through a wing mirror can reflect scenery that is outside
+// both the main camera and the mirror frustum. The continuation uses the
+// terminal query, which can still cross windows but cannot recurse.
+export function vehicleReflection({ terminal, distant, toWorld, scale, phase, radial, sun, sunlight, visible, sky, ground }) {
+  // Distribute the continuation samples across the parent rays as well
+  // as time. Repeating the same two directions at every mirror tap makes
+  // small changes in the reflected normal show up as bands on the door.
+  const turn = 2*Math.PI*0.754877666;
+  const shift = angle => radial.add(angle.sub(phase).mul(0.569840291/turn)).fract();
+  const sample = glossyLobe(terminal, distant, int(0), int(2), shift);
+  return traceFunction(([point, normal, direction, paint, finish, pane, index]) => {
+    const rotation = phase.add(index.mul(turn)).toVar();
+    const pos = toWorld.mul(vec4(point.div(scale), 1)).xyz.toVar();
+    const v = toWorld.mul(vec4(direction.negate(), 0)).xyz.normalize().toVar();
+    const axis = toWorld.mul(vec4(normal, 0)).xyz.normalize().toVar();
+    const n = axis.dot(v).lessThan(0).select(axis.negate(), axis).toVar();
+    const nv = n.dot(v).clamp(0.0001, 1).toVar();
+    const ref = n.y.abs().lessThan(0.95).select(vec3(0,1,0), vec3(1,0,0));
+    const tangent = ref.cross(n).normalize().toVar(), bitangent = n.cross(tangent);
+    const ambient = mix(ground, sky, n.y.mul(0.5).add(0.5));
+    const direct = vec3(0).toVar();
+    const nl = n.dot(sun).clamp(0,1).toVar();
+    If(nl.greaterThan(0), () => {
+      direct.assign(sunlight.mul(nl, visible(pos)));
+    });
+    const layer = (f0, rough, rotation) => {
+      const reflected = sample(pos, n, v, tangent, bitangent, rough, f0, rotation, ambient);
+      // The sun uniform already includes 1/pi. Broaden the GGX peak
+      // by the angular radius of the source for smooth trim and mirrors.
+      const a2 = rough.pow4().add(0.00465**2).toVar();
+      const sum = v.add(sun);
+      const h = sum.div(sum.length().max(1e-6)).toVar();
+      const nh = n.dot(h).clamp(0,1);
+      const d = a2.div(nh.pow2().mul(a2.sub(1)).add(1).pow2());
+      const mask = c => a2.mul(c.pow2().oneMinus()).add(c.pow2()).sqrt();
+      const g = float(0.5).div(nl.mul(mask(nv)).add(nv.mul(mask(nl))).max(1e-5));
+      const f = mix(f0, vec3(1), v.dot(h).clamp(0,1).oneMinus().pow(5));
+      return reflected.add(direct.mul(f, d, g));
+    };
+    const metal = pane.select(0, finish.y);
+    const f0 = mix(vec3(0.04), paint, metal);
+    const reflection = layer(f0, finish.x, rotation.add(2.399963)).toVar();
+    const remaining = metal.oneMinus().toVar();
+    If(pane, () => {
+      // makeCabin applies its own two-interface Fresnel response.
+      reflection.divAssign(nv.oneMinus().pow(5).mul(0.96).add(0.04));
+    }).ElseIf(finish.z.greaterThan(0), () => {
+      const passed = nv.oneMinus().pow(5).mul(0.96).add(0.04).mul(finish.z).oneMinus();
+      reflection.mulAssign(passed);
+      remaining.mulAssign(passed);
+      reflection.addAssign(layer(vec3(0.04), finish.w, rotation).mul(finish.z));
+    });
+    return vec4(reflection, remaining);
+  }, { point: 'vec3', normal: 'vec3', direction: 'vec3', paint: 'vec3', finish: 'vec4', pane: 'bool', index: 'float', return: 'vec4' });
 }
