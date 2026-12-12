@@ -306,6 +306,7 @@ export function makeTraceLighting(renderer, scene, camera, landscape, requestFra
       const albedo = paint.mul(response.metalness.oneMinus()).toVar();
       // Integrate a cosine-weighted hemisphere. A hit replaces the corresponding
       // part of the sky and hemisphere lights, including when the hit is black.
+      const reflectedSky = vec3(0).toVar();
       const bounce = vec3(0).toVar(), open = vec3(0).toVar(), occluded = vec3(0).toVar();
       Loop({ start: int(0), end: rayCount, type: 'int' }, ({ i }) => {
         const r2 = float(i).add(radial).div(float(rayCount)).toVar();
@@ -327,7 +328,9 @@ export function makeTraceLighting(renderer, scene, camera, landscape, requestFra
           hit.assign(mix(hit, vec4(fragment.rgb, 1), fragment.a));
         }
         const hemi = mix(groundRGB, skyRGB, smoothstep(-0.25, 0.25, dir.y));
-        const ambient = hemi.add(landscape.skyProbe.sample(dir).mul(0.48));
+        const sky = landscape.skyProbe.sample(dir).mul(0.48).toVar();
+        const ambient = hemi.add(sky);
+        reflectedSky.addAssign(sky.mul(hit.a.oneMinus()));
         open.addAssign(ambient);
         occluded.addAssign(ambient.mul(hit.a));
         bounce.addAssign(hit.rgb);
@@ -377,6 +380,9 @@ export function makeTraceLighting(renderer, scene, camera, landscape, requestFra
         // Direct already includes the path's fog attenuation.
         shadowed.assign(direct.mul(blocked).div(float(diskCount)));
       });
+      // Reuse the cosine integral for light redistributed between facets.
+      // The hemisphere fill does not belong to the specular environment.
+      const irradiance = bounce.add(reflectedSky).div(float(rayCount)).toVar();
       const fresnel = mix(vec3(0.04), paint, response.metalness);
       const layered = motion.w.lessThan(0);
       const visibility = layered.select(response.opacity, 1);
@@ -388,11 +394,11 @@ export function makeTraceLighting(renderer, scene, camera, landscape, requestFra
         const dotVH = facing.dot(v).clamp(0, 1);
         const f = F_Schlick({ f0: vec3(0.04), f90: float(1), dotVH });
         transmission.assign(f.x.mul(coating).oneMinus());
-        const glossy = integrateGloss(pos, facing, v, tangent, bitangent, response.coatRoughness, vec3(0.04), phase);
+        const glossy = integrateGloss(pos, facing, v, tangent, bitangent, response.coatRoughness, vec3(0.04), phase, irradiance);
         top.assign(glossy.mul(coating));
       });
       If(response.roughness.lessThan(0.82), () => {
-        const glossy = integrateGloss(pos, facing, v, tangent, bitangent, response.roughness, fresnel, phase.add(1.618034));
+        const glossy = integrateGloss(pos, facing, v, tangent, bitangent, response.roughness, fresnel, phase.add(1.618034), irradiance);
         delta.addAssign(glossy.mul(glossWeight(response.roughness)));
       });
       delta.addAssign(rear.shade(pos, facing, eye.negate(), albedo, fresnel, response.roughness));

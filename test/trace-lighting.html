@@ -597,7 +597,7 @@ async function checkGloss(renderer) {
   const material = new NodeMaterial();
   material.fragmentNode = Fn(() => {
     const n = vec3(0, 1, 0);
-    const color = integrate(vec3(0), n, n, vec3(1,0,0), vec3(0,0,1), 0.02, vec3(0.04), 0);
+    const color = integrate(vec3(0), n, n, vec3(1,0,0), vec3(0,0,1), 0.02, vec3(0.04), 0, vec3(0));
     return vec4(color.mul(20), 1);
   })();
   const quad = new QuadMesh(material);
@@ -613,6 +613,32 @@ async function checkGloss(renderer) {
       }
       log('Coat at coverage ' + amount + ' returned ' + [r,g,b]);
     }
+    const rough = uniform(0), eye = uniform(new Vector3());
+    const furnace = glossyLobe(() => vec4(1), sky, uniform(0, 'int'), uniform(6, 'int'), float(0.5));
+    material.fragmentNode = Fn(() => {
+      const n = vec3(0,1,0);
+      const returned = furnace(vec3(0), n, eye, vec3(1,0,0), vec3(0,0,1), rough, vec3(1,0.5,0.04), 0, vec3(1));
+      // Half intensity leaves room to detect surplus energy as well as loss.
+      return vec4(returned.mul(0.5), 1);
+    })();
+    material.needsUpdate = true;
+    for (const cosine of [1, 0.45, 0.08]) {
+      eye.value.set(Math.sqrt(1-cosine*cosine), cosine, 0);
+      for (const value of [0.02, 0.35, 0.7, 1]) {
+        rough.value = value;
+        quad.render(renderer);
+        const [r,g,b] = await renderer.readRenderTargetPixelsAsync(target, 0, 0, 4, 4);
+        // At unit roughness and normal incidence the six sampled N.L are
+        // ±1/6, ±3/6, ±5/6. Averaging 2 N.L / (1 + N.L) over positive
+        // samples and zeros elsewhere gives 0.310245 escaping energy.
+        // For F0=0.5 the multiple-scattering sum raises 20/255 to 31/255.
+        const grey = cosine === 1 && value === 1;
+        if (Math.abs(r-127.5) > 1 || g >= r || b >= g || b === 0 || (grey && Math.abs(g-31) > 1)) {
+          throw new Error('GGX furnace failed ' + [cosine,value,r,g,b]);
+        }
+      }
+    }
+    log('GGX furnace passed for four roughnesses and three view angles');
   } finally {
     renderer.setRenderTarget(null);
     target.dispose();
