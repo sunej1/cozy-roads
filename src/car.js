@@ -1,3 +1,4 @@
+import { fitMirrors } from './wing-mirrors.js';
 import * as THREE from 'three/webgpu';
 import { MeshoptDecoder } from 'three/addons/libs/meshopt_decoder.module.js';
 import { smoothstep, uniform, uv, vec3 } from 'three/tsl';
@@ -30,7 +31,11 @@ export async function loadVehicles() {
   const loader = new GLTFLoader().setMeshoptDecoder(MeshoptDecoder);
   const urls = { wagon, retro, hyper, trail, 930: turbo, gt3rs };
   const cars = await Promise.all(Object.values(urls).map(url => loader.loadAsync(url)));
-  return new Map(Object.keys(urls).map((id, i) => [id, makeVehicle(cars[i].scene, brakeReference[id], optics[id])]));
+  return new Map(Object.keys(urls).map((id, i) => {
+    const root = cars[i].scene;
+    fitMirrors(root, id);
+    return [id, makeVehicle(root, brakeReference[id], optics[id])];
+  }));
 }
 
 // Three excludes userData and material names from its program cache key.

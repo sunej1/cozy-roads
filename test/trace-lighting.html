@@ -6,6 +6,7 @@
 <script type="module">
 import { PlaneGeometry, DataTexture, RedFormat, FloatType, Vector2, PerspectiveCamera, Vector3, WebGLCoordinateSystem, Matrix4, Scene, HalfFloatType, NearestFilter, NodeMaterial, QuadMesh, RenderTarget, WebGPURenderer } from 'three/webgpu';
 import { bool, float, Fn, screenUV, texture, uniform, vec2, vec3, vec4 } from 'three/tsl';
+import { loadVehicles } from '../src/car.js';
 import { canopyVisibility } from '../src/canopy-shadow.js';
 import { driftNormal, iceGlints, snowVisibility } from '../src/snow-optics.js';
 import { detailQuery } from '../src/trace-detail.js';
@@ -964,7 +965,29 @@ async function checkExposure(renderer) {
   }
 }
 
+async function checkMirrors() {
+  const mounts = { wagon: 140, retro: 144, trail: 277, 930: 124, gt3rs: 172 };
+  const vehicles = await loadVehicles();
+  for (const [id, { root }] of vehicles) {
+    const pair = root.children.find(m => m.material?.name === 'Wing mirrors');
+    if (id === 'hyper' && !pair) continue;
+    if (!pair || !mounts[id]) throw new Error('Unexpected mirror layout ' + id);
+    const { position, normal } = pair.geometry.attributes;
+    const areas = [0,0];
+    const v = i => new Vector3().fromBufferAttribute(position, i);
+    for (let i = 0; i < position.count; i += 3) {
+      const a = v(i), b = v(i+1), c = v(i+2);
+      const n = new Vector3().fromBufferAttribute(normal, i);
+      if (n.x*a.x >= 0 || n.z < 0.90 || Math.abs(n.length()-1) > 0.001) throw new Error('Mirror tilt ' + id);
+      areas[Number(a.x > 0)] += b.sub(a).cross(c.sub(a)).length()*5000;
+    }
+    if (areas.some(cm => Math.abs(cm-mounts[id]) > 3)) throw new Error('Mirror area in cm² ' + [id,...areas]);
+  }
+  log('Both mirror inserts on each equipped vehicle passed');
+}
+
 try {
+  await checkMirrors();
   for (const forceWebGL of [false, true]) {
     const renderer = new WebGPURenderer({ forceWebGL });
     try {
