@@ -1,0 +1,46 @@
+import { HalfFloatType, RenderTarget } from 'three/webgpu';
+import { Fn, Loop, float, ivec2, luminance, mix, rtt, screenUV, texture, uniform, vec2, vec4 } from 'three/tsl';
+
+// Meter the scene in stops. A centre-weighted geometric mean gives the road more
+// influence than the skyline, without letting a black tyre or bright lamp set exposure.
+export function makeExposure(renderer, beauty) {
+  const options = { depthBuffer: false, type: HalfFloatType };
+  const history = new RenderTarget(1, 1, options);
+  const previous = texture(history.texture, vec2(0.5)).r;
+  const elapsed = uniform(0), middle = uniform(0.18);
+  const reset = uniform(1), maximum = uniform(1.35);
+  const grid = rtt(Fn(() => {
+    const p = screenUV.sub(vec2(0.5, 0.58)).mul(vec2(2.2, 2.7));
+    const weight = p.dot(p).negate().exp2();
+    const stops = luminance(beauty.rgb).clamp(0.003, 2).log2();
+    return vec4(stops.mul(weight), weight, 0, 1);
+  })(), 32, 18, options);
+  const meter = rtt(Fn(() => {
+    const sum = vec2(0).toVar();
+    Loop(32 * 18, ({ i }) => {
+      sum.addAssign(grid.load(ivec2(i.mod(32), i.div(32))).xy);
+    });
+    const mean = sum.x.div(sum.y.max(0.001));
+    // Partial adaptation preserves the difference between daylight and night.
+    const target = middle.log2().sub(mean).mul(0.58).clamp(-0.72, maximum);
+    const rate = target.lessThan(previous).select(float(3.8), float(1.55));
+    const change = elapsed.mul(rate).negate().exp().oneMinus().max(reset);
+    return vec4(mix(previous, target, change), mean, target, 1);
+  })(), 1, 1, options);
+  let last;
+  return {
+    gain: meter.r.exp2(),
+    prepare(ambient, restart) {
+      const now = performance.now();
+      reset.value = Number(restart || last === undefined);
+      elapsed.value = last === undefined ? 0 : Math.min(0.25, (now - last) / 1000);
+      // Match the reference to the time of day even when looking down into the road.
+      maximum.value = Math.min(1.35, 0.42 + 1.06 * ambient);
+      middle.value = 0.18 * Math.pow(ambient / 0.88, 0.82);
+      last = now;
+    },
+    remember() {
+      renderer.copyTextureToTexture(meter.value, history.texture);
+    },
+  };
+}

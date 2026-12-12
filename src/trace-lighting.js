@@ -1,3 +1,5 @@
+import { makeExposure } from './exposure.js';
+import { daylight } from './climate.js';
 import { traceFunction } from './trace-function.js';
 import { fxaa } from 'three/addons/tsl/display/FXAANode.js';
 import { AdditiveBlending, Color, Matrix4, NearestFilter, RenderPipeline, Vector3 } from 'three/webgpu';
@@ -286,7 +288,8 @@ export function makeTraceLighting(renderer, scene, camera, landscape, requestFra
     return sum.div(weight.max(0.001));
   });
   const shaded = base.rgb.add(correction().mul(base.rgb.add(0.035))).max(0);
-  const finalColor = fxaa(vec4(shaded, 1));
+  const exposure = makeExposure(renderer, base);
+  const finalColor = fxaa(vec4(shaded.mul(exposure.gain), 1));
   const main = new RenderPipeline(renderer, finalColor);
   let powder, cinematic;
   let sampleIndex = 0;
@@ -299,14 +302,14 @@ export function makeTraceLighting(renderer, scene, camera, landscape, requestFra
     if (useCinematic && temporal) {
       if (!cinematic) {
         const full = rtt(compute(true), null, null, { depthBuffer: false });
-        cinematic = cinematicFinish(renderer, camera, landscape, beauty, full.rgb, motion, motion.w.max(0));
+        cinematic = cinematicFinish(renderer, camera, landscape, beauty, full.rgb, motion, motion.w.max(0), exposure.gain);
       }
       if (reset) cinematic.resetHistory();
       cinematic.render();
       return;
     }
     if (landscape.seasonalGround.puffs.count) {
-      powder ??= powderPipeline(renderer, camera, beauty, finalColor, landscape);
+      powder ??= powderPipeline(renderer, camera, beauty, finalColor, landscape, exposure.gain);
       powder.render();
     } else main.render();
   };
@@ -407,7 +410,11 @@ export function makeTraceLighting(renderer, scene, camera, landscape, requestFra
       const rain = landscape.weather.shower.material;
       const blending = rain.blending;
       rain.blending = AdditiveBlending;
-      try { draw(useCinematic, next !== previousMode); }
+      exposure.prepare(daylight[landscape.timeOfDay].ambient, next !== previousMode);
+      try {
+        draw(useCinematic, next !== previousMode);
+        exposure.remember();
+      }
       finally { rain.blending = blending; }
       previousMode = next;
     },

@@ -9,11 +9,11 @@ import { taau } from 'three/addons/tsl/display/TAAUNode.js';
 
 // Accumulate optical depth in a separate color target. Overlapping billows add in any order,
 // and the opaque scene supplies all depth, normals and motion used for temporal reconstruction.
-export function powderPipeline(renderer, camera, beauty, sceneColor, landscape) {
+export function powderPipeline(renderer, camera, beauty, sceneColor, landscape, exposure = 1) {
   const density = pass(landscape.seasonalGround.puffs, camera, { samples: 0, depthBuffer: false });
   density.contextNode = context({ powderDepth: () => texture(beauty.getTexture('depth'), screenUV).r });
   const transmission = density.getTextureNode().r.negate().exp();
-  const snowLight = color('#dceafa').mul(landscape.airTint);
+  const snowLight = color('#dceafa').mul(landscape.airTint, exposure);
   return new RenderPipeline(renderer, vec4(mix(sceneColor.rgb, snowLight, transmission.oneMinus()), sceneColor.a));
 }
 
@@ -62,7 +62,7 @@ export function makeCinematic(renderer, scene, camera, landscape) {
   return cinematicFinish(renderer, camera, landscape, beauty, mix(base.rgb, lit, motion.z), motion);
 }
 
-export function cinematicFinish(renderer, camera, landscape, beauty, fogged, motion, rainMask = motion.w) {
+export function cinematicFinish(renderer, camera, landscape, beauty, fogged, motion, rainMask = motion.w, exposure = 1) {
   const base = beauty.getTextureNode(), depth = beauty.getTextureNode('depth');
   const sunbeams = godrays(depth, camera, landscape.sun);
   sunbeams.resolutionScale = 0.38;
@@ -78,13 +78,13 @@ export function cinematicFinish(renderer, camera, landscape, beauty, fogged, mot
   const resolve = taau(shaded, depth, motion, camera);
   resolve.currentFrameWeight = 0.105;
   // Moving drops need current-frame color; the scene depth behind them belongs to the background.
-  const result = vec4(mix(resolve.rgb, base.rgb.add(highlight), rainMask), 1);
+  const result = vec4(mix(resolve.rgb, base.rgb.add(highlight), rainMask).mul(exposure), 1);
   const pipeline = new RenderPipeline(renderer, result);
   let powder;
   return {
     render() {
       if (landscape.seasonalGround.puffs.count) {
-        powder ??= powderPipeline(renderer, camera, beauty, result, landscape);
+        powder ??= powderPipeline(renderer, camera, beauty, result, landscape, exposure);
         powder.render();
       } else pipeline.render();
     },

@@ -5,7 +5,8 @@
 <pre></pre>
 <script type="module">
 import { NodeMaterial, QuadMesh, RenderTarget, WebGPURenderer } from 'three/webgpu';
-import { vec3, vec4 } from 'three/tsl';
+import { uniform, vec3, vec4 } from 'three/tsl';
+import { makeExposure } from '../src/exposure.js';
 import { makeVoxelTrace } from '../src/voxel-trace.js';
 
 // Run with the Vite dev server. Testing the compiled fragment shader catches
@@ -44,6 +45,42 @@ async function checkSun(renderer) {
   }
 }
 
+async function checkExposure(renderer) {
+  const light = uniform(0.18);
+  const meter = makeExposure(renderer, vec3(light));
+  const material = new NodeMaterial();
+  material.fragmentNode = vec4(vec3(meter.gain.div(4)), 1);
+  const quad = new QuadMesh(material);
+  const target = new RenderTarget(4, 4, { depthBuffer: false });
+  renderer.setRenderTarget(target);
+  async function sample(value, reset, ambient = 0.88) {
+    await new Promise(requestAnimationFrame);
+    light.value = value;
+    meter.prepare(ambient, reset);
+    quad.render(renderer);
+    meter.remember();
+    const [r] = await renderer.readRenderTargetPixelsAsync(target, 0, 0, 4, 4);
+    return 4 * r / 255;
+  }
+  try {
+    const neutral = await sample(0.18, true);
+    const dark = await sample(0.001, true);
+    await new Promise(resolve => setTimeout(resolve, 75));
+    const transition = await sample(2, false);
+    const bright = await sample(2, true);
+    const night = await sample(0.001, true, 0.29);
+    const values = [neutral, dark, transition, bright, night];
+    if (Math.abs(neutral - 1) > 0.025 || !(dark > night && night > 1 && dark > transition && transition > bright && bright < 1)) {
+      throw new Error('Exposure values ' + values);
+    }
+    log('Exposure passed with gains ' + values.map(x => x.toFixed(2)));
+  } finally {
+    renderer.setRenderTarget(null);
+    material.dispose();
+    target.dispose();
+  }
+}
+
 try {
   for (const forceWebGL of [false, true]) {
     const renderer = new WebGPURenderer({ forceWebGL });
@@ -55,6 +92,7 @@ try {
       }
       log(forceWebGL ? 'WebGL 2' : 'WebGPU');
       await checkSun(renderer);
+      await checkExposure(renderer);
     } finally {
       renderer.dispose();
     }
