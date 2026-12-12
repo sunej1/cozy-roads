@@ -1,0 +1,125 @@
+import { If, Loop, float, mix, smoothstep, texture, vec2, vec3, vec4 } from 'three/tsl';
+import { traceFunction } from './trace-function.js';
+
+const eta = 1 / 1.333;
+const up = vec3(0, 1, 0);
+
+// A shared differentiable slope field for reflected, transmitted and incident
+// rays. Wave numbers in radians per metre, deep-water gravity dispersion.
+const waves = [
+  [1.4, 1.9, 0.045], [-3.2, 2.8, 0.039], [7.2, 3.1, 0.032],
+  [5.1, -11.3, 0.027], [-17.1, 7.9, 0.021], [14.6, 22.2, 0.017],
+  [-28.3, -16.1, 0.012], [37.4, -11.4, 0.008],
+  [1.8, -18.6, 0.016], [8.9, 19.5, 0.014], [-13.2, -24.5, 0.012],
+];
+export const waveNormal = traceFunction(([point, time, strength]) => {
+  const slope = vec2(0).toVar();
+  for (const [x, z, amplitude] of waves) {
+    const k = Math.hypot(x, z);
+    // Slowly varying phase across the wave front breaks up long parallel
+    // caustic lines without introducing discontinuities in the derivative.
+    const phase = point.dot(vec2(-z, x)).mul(0.17).add(time.mul(0.63));
+    const angle = point.dot(vec2(x, z)).sub(time.mul(Math.sqrt(9.81*k))).add(phase.sin().mul(1.2));
+    slope.addAssign(vec2(x, z).mul(amplitude/k, angle.sin()));
+  }
+  const n = slope.mul(strength);
+  return vec3(n.x, 1, n.y).normalize();
+}, { point: 'vec2', time: 'float', strength: 'float', return: 'vec3' });
+
+const bend = (source, n) => source.negate().refract(n, eta);
+const offset = ray => ray.xz.div(ray.y.negate().max(0.25));
+
+// Solve for the entry point connecting a bed sample to the sun. Work in
+// offsets from the bed so the Jacobian stays accurate far along the route.
+// The 8 mm difference also smooths folds narrower than the solar footprint.
+export const connectSun = traceFunction(([bed, depth, sun, time, strength]) => {
+  const entry = offset(bend(sun, up)).mul(depth).negate().toVar();
+  const gain = float(1).toVar(), length = float(0).toVar();
+  Loop(4, ({ i }) => {
+    const q = bed.add(entry).toVar();
+    const through = point => bend(sun, waveNormal(point, time, strength));
+    const ray = through(q).toVar();
+    const slope = offset(ray).toVar();
+    const error = entry.add(slope.mul(depth)).toVar();
+    const column = axis => axis.add(offset(through(q.add(axis.mul(0.008)))).sub(slope).mul(depth, 125));
+    const dx = column(vec2(1, 0)).toVar(), dz = column(vec2(0, 1)).toVar();
+    const det = dx.x.mul(dz.y).sub(dx.y.mul(dz.x)).toVar();
+    If(i.lessThan(3), () => {
+      // Damped inverse near a fold. Prevent a singular step from jumping to
+      // an unrelated crest on the other side of the footprint.
+      const adj = vec2(dz.y.mul(error.x).sub(dz.x.mul(error.y)), dx.x.mul(error.y).sub(dx.y.mul(error.x)));
+      const step = adj.mul(det).div(det.pow2().add(0.0025)).toVar();
+      entry.subAssign(step.div(step.length().mul(6).max(1)));
+    }).Else(() => {
+      const focused = det.pow2().add(0.026).sqrt().reciprocal();
+      const valid = smoothstep(0.004, 0.025, error.length()).oneMinus();
+      gain.assign(mix(1, focused, valid));
+      length.assign(depth.div(ray.y.negate().max(0.25)));
+    });
+  });
+  return vec4(entry, gain, length);
+}, { bed: 'vec2', depth: 'float', sun: 'vec3', time: 'float', strength: 'float', return: 'vec4' });
+
+function fresnel(cosine) {
+  const c = cosine.clamp(0, 1);
+  const t = c.pow2().oneMinus().mul(eta*eta).oneMinus().sqrt();
+  const power = (a, b) => a.sub(b).div(a.add(b)).pow2();
+  return power(c.mul(eta), t).add(power(t.mul(eta), c)).mul(0.5);
+}
+
+export function waterLighting(landscape, mesh, sunRGB, skyRGB, shadow) {
+  const { traceCenter, sunDirection: sun, mountainLight, clouds } = landscape;
+  return ({ fallback, position, view, depth, clock, flow, current, wind, normal, reflection, gravelMap, foam }) => {
+    const local = position.sub(traceCenter).toVar();
+    const edge = smoothstep(42, 61, local.abs().x.max(local.abs().y, local.abs().z)).oneMinus().mul(landscape.traceEnabled);
+    const strength = wind.mul(0.57).add(0.78).toVar();
+    const drift = flow.mul(clock.mul(0.41).sin(), 0.45);
+    const point = position.xz.sub(drift).toVar();
+    const ripple = waveNormal(point, clock, strength);
+    const n = mix(ripple, normal, current.mul(0.44).add(0.12)).normalize().toVar();
+    const reflected = reflection(n).toVar();
+    const result = fallback.toVar();
+    const gravel = texture(gravelMap);
+    const lod = position.xz.fwidth().length().mul(gravelMap.image.width*0.5).max(1).log2().toVar();
+    const extinction = vec3(-0.45, -0.18, -0.135);
+    If(edge.greaterThan(0), () => {
+      const ray = bend(view, n).toVar();
+      const surface = mesh.surfaceHit(local, ray, 17).toVar();
+      const hit = surface.w;
+      const path = hit.greaterThan(0).select(hit, depth.div(ray.y.negate().max(0.25))).toVar();
+      const drop = path.mul(ray.y.negate()).max(0).toVar();
+      const floor = position.add(ray.mul(path)).toVar();
+      const bed = gravel.sample(floor.xz.mul(0.5)).level(lod).rgb.mul(0.87).toVar();
+      const direct = vec3(0).toVar();
+      If(drop.lessThan(10).and(sunRGB.r.greaterThan(0.001)), () => {
+        const link = connectSun(floor.xz.sub(drift), drop, sun, clock, strength).toVar();
+        const entry = vec3(floor.x.add(link.x), position.y, floor.z.add(link.y)).toVar();
+        const incident = waveNormal(entry.xz.sub(drift), clock, strength);
+        const focus = mix(1, link.z, smoothstep(1.3, 4.5, drop).oneMinus());
+        // Project the horizontal footprint onto the sloping bed. Trace the
+        // submerged leg separately so a rock can occlude a neighbouring shoal.
+        const toward = entry.sub(floor).div(link.w.max(0.0001)).toVar();
+        const slope = toward.dot(surface.xyz).max(0).div(toward.y.max(0.25));
+        const obstruction = mesh.blocked(floor.sub(traceCenter).add(surface.xyz.mul(0.006)),
+          toward, link.w.sub(0.01).max(0));
+        const visible = mountainLight.visibilityAt(entry).mul(clouds.shadowAt(entry),
+          shadow(entry.sub(traceCenter), up, sun, false).oneMinus());
+        direct.assign(sunRGB.mul(visible, obstruction.oneMinus(), slope, sun.y.max(0), fresnel(sun.dot(incident)).oneMinus(), focus,
+          extinction.mul(link.w).exp(), smoothstep(8, 10, drop).oneMinus()));
+      });
+      const ambient = skyRGB.mul(surface.y.mul(0.5).add(0.5), extinction.mul(drop, 1.32).exp());
+      const visible = mountainLight.visibilityAt(position).mul(clouds.shadowAt(position),
+        shadow(local, up, sun, false).oneMinus()).toVar();
+      const light = skyRGB.add(sunRGB.mul(visible, sun.y.max(0))).toVar();
+      const haze = mix(vec3(0.035, 0.19, 0.21), vec3(0.12, 0.20, 0.14), current).mul(light);
+      const diffuse = mix(haze, bed.mul(ambient.add(direct)), extinction.mul(path).exp());
+      const half = sun.add(view).normalize().toVar();
+      const a2 = 0.028 ** 2;
+      const lobe = float(a2).div(half.dot(n).max(0).pow2().mul(a2 - 1).add(1).pow2());
+      const sparkle = sunRGB.mul(lobe, visible, fresnel(half.dot(view))).div(n.dot(view).max(0.07).mul(4));
+      const water = mix(diffuse, reflected, fresnel(n.dot(view))).add(sparkle);
+      result.assign(mix(fallback, mix(water, light.mul(0.78), foam), edge));
+    });
+    return result;
+  };
+}

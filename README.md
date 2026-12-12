@@ -47,7 +47,7 @@ Select a vehicle on the start or pause screen. The **Wayfarer** family wagon fee
 
 Use **Performance → Lighting** to compare local secondary lighting on the same drive. **L** cycles **Software rays**, **Voxel cones**, and **Combined** while driving or flying. **Current** restores the usual renderer. The selection is included in the URL (`?lighting=software`, `voxel`, or `hybrid`) and benchmark JSON.
 
-For the highest sampling quality, select **Cinematic** and **Combined** on WebGPU. Try the autumn woods at `/?seed=83472&start=465&season=autumn&lighting=hybrid` and wet pavement at `/?seed=83472&start=3426&time=night&rain=on&lighting=hybrid`. Brake on a wet stretch to see the reflected tail lamps respond. Large windows can take seconds per frame. Standard and Low trace at half resolution. WebGL 2 needs floating-point render targets.
+For the highest sampling quality, select **Cinematic** and **Combined** on WebGPU. Try sunset at `/?seed=83472&start=465&season=autumn&time=dusk&lighting=hybrid`, sunlit woods at `/?seed=777&start=465&season=autumn&lighting=hybrid` and wet pavement at `/?seed=83472&start=3426&time=night&rain=on&lighting=hybrid`. Brake on a wet stretch to see the reflected tail lamps respond. Large windows can take seconds per frame. Standard and Low trace at half resolution. WebGL 2 needs floating-point render targets.
 
 | Traced preset | Diffuse samples | Sun samples | Glossy samples | Resolve |
 | --- | ---: | ---: | ---: | --- |
@@ -58,7 +58,13 @@ For the highest sampling quality, select **Cinematic** and **Combined** on WebGP
 
 A worker samples sunlight, cloud and mountain visibility, and open sky at triangle centres. It reuses eight cosine-weighted ray intersections per face for two rounds of diffuse color transfer. Both the triangle hierarchy and voxel grid receive the resulting radiance. The moving car has a separate hierarchy built from the imported meshes and lamp maps. Outside the local volume, the regular sky and distant lighting take over.
 
-Traced modes use [log-average metering](https://dev.epicgames.com/documentation/unreal-engine/auto-exposure-in-unreal-engine?lang=en-US) with extra weight on the road. Exposure adjusts gradually, with less gain available at night. Headlights and tail lamps illuminate rain streaks, and opaque scenery can interrupt a headlight beam.
+Traced modes use [log-average metering](https://dev.epicgames.com/documentation/unreal-engine/auto-exposure-in-unreal-engine?lang=en-US) with extra weight on the road. Exposure adjusts gradually, with less gain available at night. AgX rolls off bright sky and lens bloom. A stationary Cinematic view accumulates 16 lighting samples over time with the weather, wind and simulation frozen, then stops rendering. The dawn and dusk sun now follows the valley in every mode. Clouds use light paths through their density field for both their own shading and the shadows below.
+
+Headlights illuminate secondary surfaces and can be blocked by nearby scenery. Rain streaks catch sky and lamp highlights. Sixteen samples across the projected area of each car’s tail lamps light wet pavement and nearby objects. In Cinematic a 32-step volume integration also checks the sunlight reaching the air along each viewing ray. The segment weighting follows [Frostbite’s single-scattering integration](https://media.contentapi.ea.com/content/dam/eacom/frostbite/files/s2016_pbs_frostbite_sky_clouds.pdf#page=37).
+
+For shallow water, enter Freecam at `/?seed=777&start=120&season=summer&lighting=hybrid` and fly just above the left shore. The view ray bends through the waves and intersects the local bed. A four-evaluation Newton solve connects this point back to the sun through the surface. The area change of that projection focuses the light. This is a single-interface approximation inspired by [Manifold Next Event Estimation](https://doi.org/10.1111/cgf.12681). It follows one solution per bed sample, limits singular highlights and blends back to the regular water shader at the cache boundary.
+
+Open `/test/trace-lighting.html` on the development server to exercise the compiled WebGPU and WebGL 2 shaders, including water refraction, sun visibility, vehicle intersections, headlight bounce, exposure and material packing.
 
 These are approximations. Nearby tree branches use their mesh geometry. Fitted triangles approximate the coverage and centre of each cutout leaf patch. Low uses simpler crowns. Rocks are approximated. The radiance cache updates in steps as terrain streams and cloud shadows move. It cannot follow individual moving leaves. Short-lived mismatches can occur when a new region loads. The software traversal runs in shaders and requires no hardware ray tracing API.
 

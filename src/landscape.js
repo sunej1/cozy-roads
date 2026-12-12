@@ -222,8 +222,13 @@ export function makeWater(sunVisibility, gravelMap, skyRadiance, sunlight, airTi
   for (const [surface, reflection] of [[material, scenery], [lowMaterial, cheapReflection]]) {
     surface.userData.waterReflection = 0.08;
     surface.traceNormal = waterNormal;
-    surface.colorNode = mix(mix(body.mul(airTint), surfaceReflection(reflection, waterNormal, direction), reflectionWeight), color('#cfdbcf').mul(airTint), currentFoam)
+    const fallback = mix(mix(body.mul(airTint), surfaceReflection(reflection, waterNormal, direction), reflectionWeight), color('#cfdbcf').mul(airTint), currentFoam)
       .add(color('#ffdfb4').mul(glint, airTint));
+    surface.colorNode = Fn((_, { context }) => context.traceWater?.({
+      fallback, position: positionWorld, view, depth, clock, flow, current, wind,
+      normal: waterNormal, gravelMap, foam: currentFoam,
+      reflection: n => surfaceReflection(reflection, n, view.negate().reflect(n)),
+    }) ?? fallback, 'vec3')();
   }
 
   return { anchor, clock, causticDay, material, lowMaterial, reflector: planar.reflector };

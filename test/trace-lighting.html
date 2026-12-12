@@ -7,6 +7,7 @@
 import { Matrix4, Scene, HalfFloatType, NearestFilter, NodeMaterial, QuadMesh, RenderTarget, WebGPURenderer } from 'three/webgpu';
 import { Fn, screenUV, texture, uniform, vec3, vec4 } from 'three/tsl';
 import { packDiffuse, unpackDiffuse, packResponse, unpackResponse } from '../src/trace-material.js';
+import { connectSun, waveNormal } from '../src/trace-water.js';
 import { makeExposure } from '../src/exposure.js';
 import { makeSoftwareTrace } from '../src/software-trace.js';
 import { sceneQuery } from '../src/trace-lighting.js';
@@ -19,6 +20,49 @@ import { makeVoxelTrace } from '../src/voxel-trace.js';
 // Run with the Vite dev server. Testing the compiled fragment shader catches
 // unexpected returns inside a march that a CPU-only volume test cannot see.
 const log = message => document.querySelector('pre').textContent += message + '\n';
+async function checkWater(renderer) {
+  const strength = uniform(0);
+  const material = new NodeMaterial();
+  material.fragmentNode = Fn(() => {
+    const sun = vec3(0.6, 0.8, 0);
+    const bed = screenUV.mul(3).toVar();
+    const link = connectSun(bed, 0.65, sun, 4, strength).toVar();
+    // Reconstruct the forward ray without calling the solver again.
+    const incident = waveNormal(bed.add(link.xy), 4, strength);
+    const ray = sun.negate().refract(incident, 1/1.333);
+    const miss = vec3(link.x, 0.65, link.y).add(ray.mul(link.w)).length();
+    return vec4(link.x, link.z.mul(0.25), miss.mul(100), 1);
+  })();
+  const quad = new QuadMesh(material);
+  const target = new RenderTarget(32, 32, { depthBuffer: false });
+  renderer.setRenderTarget(target);
+  try {
+    for (const height of [0, 1]) {
+      strength.value = height;
+      quad.render(renderer);
+      const pixels = await renderer.readRenderTargetPixelsAsync(target, 0, 0, 32, 32);
+      const gain = [], misses = [];
+      for (let i = 0; i < pixels.length; i += 4) {
+        if (!height && Math.abs(pixels[i] - 255 * 0.65 * Math.tan(Math.asin(0.6/1.333))) > 1) {
+          throw new Error('Incorrect Snell offset ' + pixels[i]);
+        }
+        gain.push(pixels[i+1]);
+        if (pixels[i+2] > 25) misses.push(i/4);
+      }
+      const min = Math.min(...gain), max = Math.max(...gain);
+      if ((!height && (min < 62 || max > 65 || misses.length)) ||
+          (height && (min >= 50 || max <= 80 || misses.length > 40))) {
+        throw new Error('Water gain and millimetre misses ' + [min, max, misses.length]);
+      }
+      log((height ? 'Ripples' : 'Flat water') + ' gain ' + [min, max] + ', misses ' + misses.length + '/1024');
+    }
+  } finally {
+    renderer.setRenderTarget(null);
+    material.dispose();
+    target.dispose();
+  }
+}
+
 async function checkSun(renderer) {
   const volume = makeVoxelTrace(true);
   const slab = y => [-10, y, -10, 0, y, 20, 10, y, -10, 1, 1, 1];
@@ -215,6 +259,7 @@ try {
         continue;
       }
       log(forceWebGL ? 'WebGL 2' : 'WebGPU');
+      await checkWater(renderer);
       await checkSun(renderer);
       await checkClosest(renderer);
       await checkHeadlights(renderer);

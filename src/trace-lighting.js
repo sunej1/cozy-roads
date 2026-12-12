@@ -1,3 +1,4 @@
+import { waterLighting } from './trace-water.js';
 import { makeRearLighting } from './trace-rear.js';
 import { headlightBounce } from './trace-lamps.js';
 import { traceAir } from './trace-air.js';
@@ -167,6 +168,7 @@ export function makeTraceLighting(renderer, scene, camera, landscape, requestFra
     return blocked;
   }, { p: 'vec3', n: 'vec3', direction: 'vec3', skipTrees: 'bool', return: 'float' });
   beauty.contextNode = context({
+    traceWater: waterLighting(landscape, mesh, sunRGB, skyRGB, sunOcclusion),
     traceBeam: (beam, origin, offset) => beamQuery(beam, origin, offset),
     traceRain: (p, toEye) => {
       // Broad sky reflection plus the nearby rear lenses, in linear HDR.

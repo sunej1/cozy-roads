@@ -154,6 +154,18 @@ export function makeSoftwareTrace() {
       return hit;
     }, { ...layout, return: 'vec4' });
   }
+  // Refraction needs the bed orientation and distance instead of its dry
+  // cached radiance. Orient double-sided triangles towards the incoming ray.
+  const surfaceHit = traceFunction(([origin, direction, reach]) => {
+    const result = intersect(origin, direction, 0, reach, true).toVar();
+    const hit = vec4(0, 1, 0, 0).toVar();
+    If(result.x.greaterThanEqual(0), () => {
+      const p = int(result.x).toVar();
+      const n = load(p.add(1)).xyz.cross(load(p.add(2)).xyz).normalize().toVar();
+      hit.assign(vec4(direction.dot(n).greaterThan(0).select(n.negate(), n), result.y));
+    });
+    return hit;
+  }, { origin: 'vec3', direction: 'vec3', reach: 'float', return: 'vec4' });
   const closestHit = makeHit();
   const opaque = query => (...args) => {
     const hit = query(...args).toVar();
@@ -172,7 +184,7 @@ export function makeSoftwareTrace() {
     end.value = packed.length / 4;
   }
   return {
-    closestHit, upload,
+    closestHit, surfaceHit, upload,
     trace: opaque(closestHit),
     relitTrace: relight => opaque(makeHit(relight)),
     blocked(origin, direction, reach) {
