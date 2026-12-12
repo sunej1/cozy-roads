@@ -507,9 +507,7 @@ export function makeTraceLighting(renderer, scene, camera, landscape, requestFra
     sun, sunlight: sunRGB, visible: secondarySun, sky: skyRGB, ground: groundRGB,
   });
   const glossy = chooseQuery(reflectionQuery(finishHit), glossyCones);
-  const glossQuery = (p,n,d,spread,reach,cones,i) =>
-    glossy(p,n,d,spread,reach,cones.or(broadCones.and(spread.greaterThan(0.015))),i);
-  const integrateGloss = glossyLobe(glossQuery, distant, method, radial);
+  const integrateGloss = glossyLobe(glossy, distant, method, radial, broadCones);
   const detail = detailQuery(base, pigment, depth, clip, projection, viewToWorld);
   const shift = uniform(new Vector2());
   const compute = fullResolution => Fn(() => {
@@ -541,6 +539,7 @@ export function makeTraceLighting(renderer, scene, camera, landscape, requestFra
       const layered = sampleMotion.w.lessThan(0);
       const { paint, indirect } = unpackDiffuse(samplePigment.rgb, sampleBase.rgb, layered);
       const response = unpackResponse(vec3(sampleSurface.zw, samplePigment.a.abs()));
+      const metal = response.metalness.greaterThan(0.5);
       const albedo = paint.mul(response.metalness.oneMinus()).toVar();
       const local = toCar.mul(vec4(pos, 1)).xyz.toVar();
       const gap = min.sub(local).max(local.sub(max)).max(0).length().toVar();
@@ -566,7 +565,7 @@ export function makeTraceLighting(renderer, scene, camera, landscape, requestFra
         const dir = facing.mul(r2.oneMinus().sqrt()).add(
           tangent.mul(angle.cos()).add(bitangent.mul(angle.sin())).mul(r2.sqrt())).normalize().toVar();
         const hit = vec4(0).toVar();
-        If(method.equal(2).and(landscape.traceMotion.equal(0).or(additional)), () => {
+        If(method.equal(2).and(landscape.traceMotion.equal(0).or(additional).or(metal)), () => {
           // Split the path: triangle detail for nearby contacts, filtered radiance further away.
           hit.assign(meshQuery(pos, facing, dir, 0, 5, false));
           If(hit.a.lessThan(0.001), () => {
@@ -666,7 +665,9 @@ export function makeTraceLighting(renderer, scene, camera, landscape, requestFra
       // The pane lobe is narrow. Spend a second sample on the broader
       // paint and clearcoat reflections that otherwise flash on bends.
       const painted = drivingCombined.and(sampleMotion.z.lessThan(0)).and(layered.not());
-      const glossySamples = painted.select(int(2), glossCount);
+      // Keep the full angular sample set on roadside metal. A single
+      // sky hit can otherwise flash white along a dark guardrail.
+      const glossySamples = painted.select(int(2), contact.and(metal).select(int(6), glossCount));
       const top = vec3(0).toVar();
       const transmission = float(1).toVar();
       If(coating.greaterThan(0), () => {

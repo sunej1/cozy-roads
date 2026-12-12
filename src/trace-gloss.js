@@ -5,10 +5,18 @@ import { traceFunction } from './trace-function.js';
 // Integrate the same radiance field for substrate and coating. Sample the
 // visible distribution instead of discarding facets hidden from the eye.
 // Dupuy & Benyoub, Sampling Visible GGX Normals with Spherical Caps (HPG 2023).
-export function glossyLobe(query, distant, method, radial) {
+export function glossyLobe(query, distant, method, radial, broadCones = null) {
   return traceFunction(([pos, n, v, tangent, bitangent, rough, f0, rotation, irradiance, count]) => {
     const nv = n.dot(v).clamp(0.0001, 1).toVar();
     const alpha = rough.pow2().max(0.001).toVar();
+    const spread = alpha.mul(0.25).add(0.009);
+    // A wide cone sees through thin rails. On reflective materials the
+    // leaked sky dominates the highlight, so keep the triangle query.
+    let cones = method.equal(1);
+    if (broadCones) {
+      const weak = f0.r.max(f0.g, f0.b).lessThan(0.10);
+      cones = cones.or(broadCones.and(spread.greaterThan(0.015)).and(weak));
+    }
     const stretched = v.mul(alpha).add(n.mul(nv, alpha.oneMinus())).normalize().toVar();
     const height = stretched.dot(n).add(1).toVar();
     const shift = typeof radial === 'function' ? radial(rotation) : radial;
@@ -27,7 +35,7 @@ export function glossyLobe(query, distant, method, radial) {
       If(nl.greaterThan(0.0001), () => {
         const weight = nl.mul(nv.add(masking(nv))).div(nl.mul(masking(nv)).add(nv.mul(masking(nl))));
         const fresnel = mix(f0, vec3(1), v.dot(micro).clamp(0, 1).oneMinus().pow(5));
-        const hit = query(pos, n, dir, alpha.mul(0.25).add(0.009), 80, method.equal(1), float(i)).toVar();
+        const hit = query(pos, n, dir, spread, 80, cones, float(i)).toVar();
         const incoming = hit.rgb.toVar();
         If(hit.a.lessThan(1), () => {
           incoming.addAssign(distant.sample(dir, rough.mul(3), pos).mul(hit.a.oneMinus()));
