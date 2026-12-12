@@ -619,7 +619,13 @@ export class WorldView {
       const glow = diffuseColor.rgb.mul(backlight.mul(sunlight, 0.53).add(0.19).mul(this.airTint));
       // Traced views transmit the light arriving on the other side of the
       // leaf instead. Preserve the original approximation on the base pass.
-      material.emissiveNode = Fn((_, { context }) => context.traceReflection ? vec3(0) : glow, 'vec3')();
+      material.emissiveNode = Fn((_, { context }) => {
+        if (!context.traceReflection) return glow;
+        if (material === aspenMaterial || broadleafSpecies.some(s => material === this.treeImpostors[s].material)) {
+          return context.crownLight(diffuseColor.rgb, material.leafCoverage, backlight, sunlight);
+        }
+        return vec3(0);
+      }, 'vec3')();
     }
     this.traceCenter = uniform(new THREE.Vector3());
     this.traceEnabled = uniform(0);
