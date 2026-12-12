@@ -1,5 +1,5 @@
 import { Vector3 } from 'three/webgpu';
-import { Fn, Loop, int, screenUV, uniform, uniformArray, vec2, vec3 } from 'three/tsl';
+import { Fn, Loop, int, screenUV, uniform, uniformArray, vec2, vec3, vec4 } from 'three/tsl';
 
 // Fraunhofer tail of a regular octagon with unit opening diameter.
 // An opposing pair of edges contributes sinc² across the spike and
@@ -37,7 +37,10 @@ export function apertureTaps(height) {
   return taps;
 }
 
-export function diffraction(source) {
+// The wings can be sampled more sparsely than the focused image. Store
+// incoming radiance and the total outgoing weight separately. Filtering
+// a signed difference would spread the solar disc's loss onto dark leaves.
+export function apertureSpread(source) {
   const taps = Array.from({ length: samples }, () => new Vector3());
   const count = uniform(0, 'int');
   let height;
@@ -50,14 +53,11 @@ export function diffraction(source) {
   });
   return Fn(() => {
     const size = source.size().xy.toVec2().toVar();
-    const scale = size.y.mul(2.8 * coefficient / 20.25);
-    const spectral = vec3(0.00062, 0.00054, 0.00046).mul(scale);
-    const centre = source.rgb.toVar();
-    const change = vec3(0).toVar();
+    const spread = vec4(0).toVar();
     Loop({ start: int(0), end: count, type: 'int' }, ({ i }) => {
       const tap = table.element(i).toVar();
       const r = tap.x, weight = tap.y;
-      const ring = vec3(0).toVar();
+      const ring = vec4(0).toVar();
       for (const direction of blades) {
         const offset = vec2(...direction).mul(r).div(size);
         for (const sign of [-1, 1]) {
@@ -69,11 +69,19 @@ export function diffraction(source) {
           // Cover the radial interval of a pooled tap. A point sample
           // would turn an unresolved sun into a row of separate dots.
           const ray = source.sample(uv).level(source.value.generateMipmaps ? tap.z : 0).rgb;
-          ring.addAssign(ray.sub(centre).mul(coverage.x, coverage.y));
+          ring.addAssign(vec4(ray, 1).mul(coverage.x, coverage.y));
         }
       }
-      change.addAssign(ring.mul(weight));
+      spread.addAssign(ring.mul(weight));
     });
-    return change.mul(spectral);
+    // Eight directions times sum(1/r²) is below 16. Normalize so even
+    // a saturated source fits in the half-float intermediate.
+    return spread.mul(1 / 16);
   })();
+}
+
+export function diffraction(source, spread = apertureSpread(source)) {
+  const scale = source.size().y.toFloat().mul(16 * 2.8 * coefficient / 20.25);
+  const spectral = vec3(0.00062, 0.00054, 0.00046).mul(scale);
+  return spread.rgb.sub(source.rgb.mul(spread.a)).mul(spectral);
 }

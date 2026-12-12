@@ -1,5 +1,5 @@
 import { distantShading } from './distant-shading.js';
-import { diffraction } from './aperture.js';
+import { apertureSpread, diffraction } from './aperture.js';
 import { cameraResponse } from './exposure.js';
 import { RenderPipeline } from 'three/webgpu';
 import { Fn, color, context, float, ivec2, mix, mrt, normalView, output, pass, rtt, screenUV, texture, uniform, velocity, vec2, vec3, vec4 } from 'three/tsl';
@@ -131,8 +131,8 @@ export function cinematicFinish(renderer, camera, landscape, beauty, fogged, mot
     glare.smoothWidth.value = 0.15;
     // The diffraction wings are a low-energy addition to the focused
     // image. Sample the footprint at the lower rate only while driving.
-    star = rtt(vec4(diffraction(traced.source), 1), null, null, { depthBuffer: false });
-    highlight = glare.rgb.add(star.rgb);
+    star = rtt(apertureSpread(traced.source), null, null, { depthBuffer: false });
+    highlight = glare.rgb.add(diffraction(traced.source, star));
   } else {
     const glare = bloom(base, 0.17, 0.40, 1.34).setResolutionScale(0.33);
     highlight = glare.rgb.div(glare.rgb.mul(15).add(1));

@@ -9,7 +9,7 @@ import { cameraPosition, positionWorld, bool, float, Fn, int, ivec2, Loop, scree
 import { accumulateSky } from '../src/sky-radiance.js';
 import { plateLight, addPlateLight } from '../src/plate-light.js';
 import { clampFrameLoads } from '../src/cinematic.js';
-import { diffraction } from '../src/aperture.js';
+import { apertureSpread, diffraction } from '../src/aperture.js';
 import { SOLAR_RADIUS, solarOffset, solarProfile } from '../src/solar-disc.js';
 import { starLight } from '../src/night-sky.js';
 import { cloudLayer } from '../src/clouds.js';
@@ -1488,21 +1488,57 @@ async function checkAperture(renderer) {
       quad.render(renderer);
       const result = await renderer.readRenderTargetPixelsAsync(target, 0, 0, width, width);
       const gain = [0,0,0], loss = [0,0,0];
+      let peak = 0;
       for (let i = 0; i < result.length; i += 4) {
         for (let c = 0; c < 3; c++) {
           const delta = DataUtils.fromHalfFloat(result[i+c]);
           if (!Number.isFinite(delta)) throw new Error('Nonfinite diffraction');
+          peak = Math.max(peak, Math.abs(delta) / 4096);
           if (delta > 0) gain[c] += delta;
           else loss[c] -= delta;
         }
       }
-      if (point === null ? gain[0]+loss[0] > 0.001 :
+      // The two independently accumulated sums can differ by float
+      // roundoff. Bound the unscaled error in every channel at every pixel.
+      if (point === null ? peak > 1e-8 :
           !(gain[0] > gain[1] && gain[1] > gain[2] && gain[2] > 0) ||
           loss.some((v,c) => Math.abs(v-gain[c]) > v*0.005)) {
         throw new Error('Aperture energy ' + JSON.stringify({point, gain, loss}));
       }
     }
     log('Spectral diffraction conserved light at centre, corner and uniform field');
+
+    // Put a bright sun at the centre of a coarse texel with dark neighbours.
+    // Filtering signed energy would subtract light outside the source.
+    const wings = new RenderTarget(33, 33, { depthBuffer: false, type: HalfFloatType });
+    try {
+      pixels.fill(0);
+      const sun = mid*width + mid;
+      pixels.fill(255, sun*4, sun*4+4);
+      map.needsUpdate = true;
+      const source = texture(map, screenUV);
+      material.fragmentNode = apertureSpread(source);
+      material.needsUpdate = true;
+      renderer.setRenderTarget(wings);
+      quad.render(renderer);
+      material.fragmentNode = vec4(diffraction(source, texture(wings.texture, screenUV)).mul(32000), 1);
+      material.needsUpdate = true;
+      renderer.setRenderTarget(target);
+      quad.render(renderer);
+      const result = await renderer.readRenderTargetPixelsAsync(target, 0, 0, width, width);
+      let lit = 0;
+      for (let i = 0; i < result.length; i += 4) {
+        const value = DataUtils.fromHalfFloat(result[i]);
+        if (!Number.isFinite(value) || (i === sun*4 ? value >= 0 : value < -0.001)) {
+          throw new Error('Misplaced solar loss ' + [i/4, value]);
+        }
+        if (value > 0.001) lit++;
+      }
+      if (!lit) throw new Error('Missing diffraction wings');
+      log('Coarse diffraction kept solar loss on the source pixel');
+    } finally {
+      wings.dispose();
+    }
   } finally {
     renderer.setRenderTarget(null);
     target.dispose();
