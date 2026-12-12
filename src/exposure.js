@@ -53,11 +53,15 @@ export function makeExposure(renderer, beauty, night = float(0)) {
 export function cameraResponse(scene, gain, night) {
   return Fn(() => {
     const light = scene.mul(gain).max(0).toVar();
-    const value = luminance(light).max(0.00001).toVar();
+    const gray = luminance(light).toVar();
+    const value = gray.max(0.00001);
     const dark = smoothstep(0.015, 0.19, value).oneMinus().mul(night);
     const contrast = value.div(0.18).clamp(0.02, 8).pow(mix(0.21, 0.015, dark));
     const saturation = mix(1.26, 0.68, dark);
     const tint = mix(vec3(1), vec3(0.76, 0.91, 1.15), dark);
-    return mix(vec3(value), light, saturation).max(0).mul(contrast, tint);
+    // Lift the faintest night reflections smoothly before the AgX toe.
+    // Scale all channels together and keep a zero input exactly black.
+    const toe = float(0.008).div(value).pow2().add(1).pow(night.mul(0.22));
+    return mix(vec3(gray), light, saturation).max(0).mul(contrast, tint, toe);
   })();
 }

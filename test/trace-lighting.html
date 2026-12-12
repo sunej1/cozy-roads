@@ -18,7 +18,7 @@ import { glossyLobe, paneOptics } from '../src/trace-gloss.js';
 import { coatCode, packDiffuse, unpackDiffuse, packResponse, unpackResponse } from '../src/trace-material.js';
 import { makeTracePass } from '../src/trace-pass.js';
 import { connectSun, filteredWave, mirrorProjection, waveNormal } from '../src/trace-water.js';
-import { makeExposure } from '../src/exposure.js';
+import { cameraResponse, makeExposure } from '../src/exposure.js';
 import { makeSoftwareTrace } from '../src/software-trace.js';
 import { sceneQuery } from '../src/trace-lighting.js';
 import { CAR_TRACE_SCALE } from '../src/trace-scene.js';
@@ -885,6 +885,25 @@ async function checkExposure(renderer) {
       throw new Error('Exposure values ' + values);
     }
     log('Exposure passed with gains ' + values.map(x => x.toFixed(2)));
+
+    // Sample the linear signal going into AgX. The darkest asphalt
+    // should retain detail without a black pedestal or a lifted lamp.
+    const ramp = vec3(light);
+    material.fragmentNode = Fn(() => {
+      const night = cameraResponse(ramp, float(1), float(1));
+      const day = cameraResponse(ramp, float(1), float(0));
+      return vec4(night.g, day.g, 0, 1);
+    })();
+    material.needsUpdate = true;
+    for (const input of [0, 0.001, 0.18]) {
+      light.value = input;
+      quad.render(renderer);
+      const [night, day] = await renderer.readRenderTargetPixelsAsync(target, 0, 0, 4, 4);
+      if (input === 0 && (night || day)) throw new Error('Black level shifted');
+      if (input === 0.001 && !(night > day && night <= 2)) throw new Error('Night shadow detail lost');
+      if (input === 0.18 && Math.abs(night-day) > 1) throw new Error('Night midtone drift');
+    }
+    log('Night shadow response passed');
   } finally {
     renderer.setRenderTarget(null);
     material.dispose();
