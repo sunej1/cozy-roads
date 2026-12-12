@@ -18,7 +18,7 @@ import { F_Schlick, Fn, If, Loop, attribute, clearcoat, clearcoatNormalView, cle
 import { bakeTraceScene } from './trace-radiance.js';
 import { makeSoftwareTrace } from './software-trace.js';
 import { makeVoxelTrace } from './voxel-trace.js';
-import { buildTraceScene, nearbyTraceChunks, vehicleTraceTriangles, CAR_TRACE_SCALE } from './trace-scene.js';
+import { acceptTraceCenter, buildTraceScene, nearbyTraceChunks, predictTraceCenter, vehicleTraceTriangles, CAR_TRACE_SCALE } from './trace-scene.js';
 import { cinematicFinish, powderPipeline } from './cinematic.js';
 
 // Octahedral packing leaves two full half-float channels for the material response.
@@ -479,14 +479,14 @@ export function makeTraceLighting(renderer, scene, camera, landscape, requestFra
   let bakedClimate, key = '', pending = null, bakedCar, carLight, entries = [], version = -1;
   let detailedStones = [];
   let worker, completed, vehicleState, buildSeconds = 0, lastTime, cloudTime = -Infinity;
-  const lastEye = new Vector3(), speed = new Vector3(), step = new Vector3();
+  const aim = new Vector3(), lastEye = new Vector3(), speed = new Vector3(), step = new Vector3();
   try {
     worker = new Worker(new URL('./trace-worker.js', import.meta.url), { type: 'module' });
     worker.onmessage = ({ data }) => {
       // A frame can span several submissions. Swap both light caches and
       // the origin together at the start of the next frame.
       completed = data;
-      buildSeconds = Math.min(1.5, (performance.now() - pending.start) / 1000);
+      buildSeconds = Math.min(4.5, (performance.now() - pending.start) / 1000);
       requestFrame();
     };
     worker.onerror = () => {
@@ -497,27 +497,31 @@ export function makeTraceLighting(renderer, scene, camera, landscape, requestFra
 
   function update(model) {
     if (landscape.winter.value) landscape.snow.updateShadowHeights();
+    const climate = [landscape.season, landscape.timeOfDay, landscape.cozy.value, landscape.weather.rain.value].join('/');
     if (completed) {
-      const data = completed;
-      mesh.upload(data.mesh, data.materials);
-      voxels.upload(data.voxels, data.solids);
-      center.value.copy(pending.origin);
-      bakedClimate = pending.climate;
+      if (pending.climate === climate && (bakedClimate !== climate ||
+          acceptTraceCenter(camera.position, center.value, pending.origin))) {
+        const data = completed;
+        mesh.upload(data.mesh, data.materials);
+        voxels.upload(data.voxels, data.solids);
+        center.value.copy(pending.origin);
+        bakedClimate = pending.climate;
+      } else {
+        key = '';
+      }
       completed = pending = null;
     }
     camera.updateMatrixWorld();
-    // Centre the next field near the camera's expected location at upload time.
-    // Keep an abrupt stop or reversal inside full coverage even after grid snapping.
+    // Measure ground covered per second of real time. At low frame
+    // rates the drive advances less than the nominal vehicle speed.
     const now = performance.now(), dt = (now - lastTime) / 1000;
     step.subVectors(camera.position, lastEye);
-    if (dt > 0 && dt < 0.5 && step.lengthSq() < 24 ** 2) {
+    if (dt > 0 && dt < 2 && step.lengthSq() > 1e-8 && step.lengthSq() < 24 ** 2) {
       speed.lerp(step.divideScalar(dt), 1 - Math.exp(-dt * 5));
     } else speed.setScalar(0);
     lastTime = now;
     lastEye.copy(camera.position);
-    step.copy(speed).multiplyScalar(buildSeconds).clampLength(0, 21);
-    snapped.copy(camera.position).add(step).divideScalar(24).round().multiplyScalar(24);
-    const climate = [landscape.season, landscape.timeOfDay, landscape.cozy.value, landscape.weather.rain.value].join('/');
+    predictTraceCenter(camera.position, camera.getWorldDirection(aim), speed, buildSeconds, snapped);
     const next = [snapped.x, snapped.y, snapped.z, landscape.low, climate].join('/');
     // The visible stone batches can change at a chunk crossing before the
     // nearest 24 m cache origin changes. Compare against the recorded flags,

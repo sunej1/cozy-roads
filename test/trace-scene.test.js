@@ -4,7 +4,7 @@ import { Box3, BoxGeometry, Color, DoubleSide, Group, InstancedMesh, Matrix4, Me
 import { intersect } from '../src/trace-radiance.js';
 import { packTraceBVH } from '../src/software-trace.js';
 import { bakeVoxels, solidOpacityBytes } from '../src/voxel-trace.js';
-import { buildTraceScene, CAR_TRACE_SCALE, vehicleTraceTriangles } from '../src/trace-scene.js';
+import { acceptTraceCenter, buildTraceScene, CAR_TRACE_SCALE, predictTraceCenter, vehicleTraceTriangles } from '../src/trace-scene.js';
 
 test('both tracers receive scene-local terrain and seasonal crowns', () => {
   const center = new Vector3(5024, 24, -7010);
@@ -150,4 +150,22 @@ test('river rocks cross the waterline once even when several terrain bands share
   }
   strip.visible = false;
   assert.equal(bake().triangles.length, 0);
+});
+
+test('lighting forecasts the view at upload time and rejects a stale turn or stop', () => {
+  const eye = new Vector3(31, 13, -455), forward = new Vector3(0, 0, -1);
+  const target = new Vector3();
+  const predict = (speed, delay) => predictTraceCenter(eye, forward, forward.clone().multiplyScalar(speed), delay, target).clone();
+  const parked = predict(0, 4);
+  const slow = predict(6, 3);
+  const fast = predict(20, 3);
+  assert.deepEqual(parked.toArray(), [24,24,-480]);
+  assert.deepEqual(slow.toArray(), [24,24,-480]);
+  assert.deepEqual(fast.toArray(), [24,24,-528]);
+  assert.deepEqual(predict(80, 10), fast);
+  assert.ok(!acceptTraceCenter(eye, parked, fast));
+  assert.ok(!acceptTraceCenter(eye.clone().addScaledVector(forward,-16), parked, fast));
+  assert.ok(acceptTraceCenter(eye.clone().addScaledVector(forward,60), parked, fast));
+  assert.ok(acceptTraceCenter(eye.clone().addScaledVector(forward,135), parked, fast));
+  assert.deepEqual(eye.toArray(), [31,13,-455]);
 });

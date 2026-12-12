@@ -14,6 +14,22 @@ const colors = Object.fromEntries(Object.entries({
 
 export const riverStoneAlbedo = colors.rock;
 
+// Centre the light field on what the camera will see when the bake
+// arrives. The 16 m focal offset keeps the eye inside full coverage at
+// rest, even after snapping. Allow up to 46 m of travel beyond the focal offset.
+export function predictTraceCenter(eye, forward, velocity, seconds, target) {
+  return target.copy(velocity).multiplyScalar(seconds).clampLength(0, 46)
+    .addScaledVector(forward, 16).add(eye).divideScalar(24).round().multiplyScalar(24);
+}
+
+// A moving forecast can become obsolete after a stop or a reversal.
+// Compare the same cubical fade used in the shader. Never replace a
+// better field with one that would fade out at the camera.
+export function acceptTraceCenter(eye, current, proposed) {
+  const extent = p => Math.max(Math.abs(p.x - eye.x), Math.abs(p.y - eye.y), Math.abs(p.z - eye.z));
+  return extent(proposed) <= Math.max(44, extent(current));
+}
+
 export function nearbyTraceChunks(landscape, origin) {
   const nearby = [];
   for (const entry of landscape.chunks.values()) {
