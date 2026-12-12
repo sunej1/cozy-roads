@@ -1,3 +1,4 @@
+import { addPlateLight } from './plate-light.js';
 // A camera-local lighting scene. Both tracers receive the same world-aligned triangles and surface colors.
 import { ROAD_LIFT, traceRoad } from './trace-road.js';
 import { Color, DoubleSide, ConeGeometry, CylinderGeometry, IcosahedronGeometry, Matrix3, Matrix4, LinearSRGBColorSpace, SRGBColorSpace, Vector2, Vector3 } from 'three/webgpu';
@@ -259,7 +260,7 @@ function readMap(map, uv, target, space = SRGBColorSpace) {
 // Transform the imported vehicle into the chassis frame. The GPU can move the
 // entire acceleration structure with a single inverse transform between builds.
 export const CAR_TRACE_SCALE = 20;
-export function vehicleTraceTriangles(root, { direction, sun, sky, ground, direct, finish }, rearFaces, panes, front) {
+export function vehicleTraceTriangles(root, { direction, sun, sky, ground, direct, finish, plate }, rearFaces, panes, front) {
   root.updateWorldMatrix(true, true);
   const inverse = root.matrixWorld.clone().invert(), local = new Matrix4();
   const toSun = direction.clone().transformDirection(inverse);
@@ -317,6 +318,11 @@ export function vehicleTraceTriangles(root, { direction, sun, sky, ground, direc
       // The voxel path keeps its complete radiance. Triangle hits can
       // suppress just the direct term without dimming paint fill or lamps.
       if (direct) direct.push(sun.r*cosine*texel.r, sun.g*cosine*texel.g, sun.b*cosine*texel.b);
+      if (plate && material.userData.plate) {
+        const centroid = k => (data[k]+data[k+3]+data[k+6])/(3*CAR_TRACE_SCALE);
+        const p = data.length-9;
+        addPlateLight(light, texel, plate, centroid(p), centroid(p+1), centroid(p+2));
+      }
       const lens = material.userData.lensReference;
       if (front && lens && normal.z < 0) {
         // Match the luminous portion of the lens, rejecting amber turn

@@ -1,3 +1,4 @@
+import { plateLight } from './plate-light.js';
 import { SOLAR_RADIUS, solarOffset } from './solar-disc.js';
 import { throughBead, windowBeads } from './rain-surface.js';
 import { makeFrontLighting } from './trace-front.js';
@@ -16,7 +17,7 @@ import { smooth } from './route.js';
 import { daylight } from './climate.js';
 import { traceFunction } from './trace-function.js';
 import { fxaa } from 'three/addons/tsl/display/FXAANode.js';
-import { AdditiveBlending, AgXToneMapping, Color, Matrix4, NearestFilter, NodeUpdateType, RenderPipeline, Vector3 } from 'three/webgpu';
+import { AdditiveBlending, AgXToneMapping, Color, Matrix4, NearestFilter, NodeUpdateType, RenderPipeline, Vector3, Vector4 } from 'three/webgpu';
 import { F_Schlick, Fn, If, Loop, attribute, clearcoat, clearcoatNormalView, clearcoatRoughness, context, diffuseColor, float, getViewPosition, int, metalness, mix, mrt, normalWorld, normalWorldGeometry, output, pass, positionView, positionViewDirection, positionWorld,
   reflect, roughness, screenUV, smoothstep, uniform, vec2, vec3, vec4, velocity } from 'three/tsl';
 import { bakeTraceScene } from './trace-radiance.js';
@@ -149,7 +150,7 @@ export function makeTraceLighting(renderer, scene, camera, landscape, requestFra
     const edge = smoothstep(44, 62, p.x.max(p.y, p.z)).oneMinus().mul(landscape.traceEnabled);
     return mix(vec3(diffuseColor.a), vec3(pane.z, paneGloss(cosine, pane.x), pane.y.oneMinus()), edge);
   }, 'vec3')();
-  const lensHeight = uniform(0);
+  const lensHeight = uniform(0), plate = uniform(new Vector4());
   const glossWeight = r => smoothstep(0.55, 0.82, r).oneMinus();
   // At high roughness part of the probe remains in the base colour.
   // Share the cosine visibility rays with that broad reflection. Leave
@@ -165,6 +166,11 @@ export function makeTraceLighting(renderer, scene, camera, landscape, requestFra
     const p = positionWorld.sub(center).abs();
     const edge = smoothstep(44, 62, p.x.max(p.y, p.z)).oneMinus().mul(landscape.traceEnabled);
     let radiance = output.rgb.sub(probe.mul(fog, edge)).max(0);
+    if (material.userData.plate) {
+      const local = toCar.mul(vec4(positionWorld.sub(center), 1)).xyz;
+      const lit = plateLight(local, plate).mul(diffuseColor.rgb, landscape.weather.beam);
+      radiance = radiance.add(lit.mul(fog));
+    }
     const lens = material.userData.lensReference;
     if (lens) {
       const local = toCar.mul(vec4(positionWorld.sub(center), 1)).xyz;
@@ -732,6 +738,7 @@ export function makeTraceLighting(renderer, scene, camera, landscape, requestFra
     sunRGB.value.copy(landscape.sun.color).multiplyScalar(power);
     if (landscape.traceEnabled.value) distant.update(renderer, camera.position, climate);
     lensHeight.value = model.lensCenter.y;
+    plate.value.copy(model.plate);
     rearMount.value.copy(model.rearMount);
     rearPower.value = model.rearPower;
     const { rotation } = model.root;
@@ -743,6 +750,7 @@ export function makeTraceLighting(renderer, scene, camera, landscape, requestFra
     if (model !== bakedCar || carLight !== climate || pose !== vehicleState) {
       const lenses = [], panes = [], direct = [], finish = [];
       const triangles = vehicleTraceTriangles(model.root, {
+        plate: landscape.weather.beam.value ? model.plate : null,
         direction: sun.value, sun: sunRGB.value, sky: skyRGB.value, ground: groundRGB.value, direct, finish,
       }, lenses, panes, headlamps);
       rear.update(lenses);

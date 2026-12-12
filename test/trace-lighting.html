@@ -4,8 +4,9 @@
 <title>Cozy Roads lighting checks</title>
 <pre></pre>
 <script type="module">
-import { Data3DTexture, RGFormat, RepeatWrapping, PlaneGeometry, DataUtils, LinearFilter, DataTexture, RedFormat, FloatType, Vector2, PerspectiveCamera, Vector3, WebGLCoordinateSystem, Matrix4, Scene, HalfFloatType, NearestFilter, NodeMaterial, QuadMesh, RenderTarget, WebGPURenderer } from 'three/webgpu';
+import { Color, Vector4, Data3DTexture, RGFormat, RepeatWrapping, PlaneGeometry, DataUtils, LinearFilter, DataTexture, RedFormat, FloatType, Vector2, PerspectiveCamera, Vector3, WebGLCoordinateSystem, Matrix4, Scene, HalfFloatType, NearestFilter, NodeMaterial, QuadMesh, RenderTarget, WebGPURenderer } from 'three/webgpu';
 import { bool, float, Fn, ivec2, Loop, screenUV, texture, uniform, vec2, vec3, vec4 } from 'three/tsl';
+import { plateLight, addPlateLight } from '../src/plate-light.js';
 import { clampFrameLoads } from '../src/cinematic.js';
 import { diffraction } from '../src/aperture.js';
 import { SOLAR_RADIUS, solarOffset, solarProfile } from '../src/solar-disc.js';
@@ -498,6 +499,33 @@ async function checkHorizon(renderer) {
     sky.dome.geometry.dispose();
     sky.texture.dispose();
     geometry.dispose();
+  }
+}
+
+async function checkPlateLight(renderer) {
+  const plate = uniform(new Vector4(-0.48,0.6,0.40,0.16));
+  const local = uniform(new Vector3());
+  const mat = new NodeMaterial();
+  mat.fragmentNode = Fn(() => vec4(plateLight(local,plate),1))();
+  const quad = new QuadMesh(mat);
+  const target = new RenderTarget(4,4,{type:HalfFloatType,depthBuffer:false});
+  renderer.setRenderTarget(target);
+  try {
+    for (const [x,y,z] of [[-0.57,0.59,2],[-0.48,0.51,2],[-0.39,0.45,2],[-0.48,0.59,-2]]) {
+      local.value.set(x,y,z);
+      const expected = new Color(0,0,0);
+      addPlateLight(expected,new Color(1,1,1),plate.value,x,y,z);
+      quad.render(renderer);
+      const pixels = await renderer.readRenderTargetPixelsAsync(target,0,0,4,4);
+      const result = Array.from(pixels.slice(0,3),DataUtils.fromHalfFloat);
+      if (result.some((v,i) => !(Math.abs(v-expected.toArray()[i])<0.0005)) ||
+          (z>0 ? result[0] <= 0 : result[0] !== 0)) throw new Error('Plate response ' + [x,y,z,result]);
+    }
+    log('Rear plate lighting matches secondary hits and excludes front geometry');
+  } finally {
+    renderer.setRenderTarget(null);
+    target.dispose();
+    mat.dispose();
   }
 }
 
@@ -1534,7 +1562,9 @@ async function checkCloudCover(renderer) {
 async function checkMirrors() {
   const mounts = { wagon: 140, retro: 144, trail: 277, 930: 124, gt3rs: 172 };
   const vehicles = await loadVehicles();
-  for (const [id, { root }] of vehicles) {
+  for (const [id, { root, plate }] of vehicles) {
+    if (Math.abs(plate.x - (id==='trail' ? -0.48 : 0))>0.005 || plate.z < 0.39 || plate.z > 0.51 ||
+        plate.w < 0.10 || plate.w > 0.18) throw new Error('Rear plate fit ' + id + ' ' + plate.toArray());
     const pair = root.children.find(m => m.material?.name === 'Wing mirrors');
     if (id === 'hyper' && !pair) continue;
     if (!pair || !mounts[id]) throw new Error('Unexpected mirror layout ' + id);
@@ -1580,6 +1610,7 @@ try {
       await checkHorizon(renderer);
       await checkClosest(renderer);
       await checkRearFog(renderer);
+      await checkPlateLight(renderer);
       await checkReflectionAir(renderer);
       await checkBank(renderer);
       await checkFogBounce(renderer);

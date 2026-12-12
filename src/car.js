@@ -1,3 +1,4 @@
+import { rearPlate } from './plate-light.js';
 import { fitMirrors } from './wing-mirrors.js';
 import * as THREE from 'three/webgpu';
 import { MeshoptDecoder } from 'three/addons/libs/meshopt_decoder.module.js';
@@ -41,8 +42,8 @@ export async function loadVehicles() {
 // Three excludes userData and material names from its program cache key.
 // These flags select distinct shader code, including the lens calibration.
 function vehicleProgramKey() {
-  const { cabinGlass, lensReference } = this.userData;
-  return [this.type, 'vehicle', cabinGlass ? 'window' : 'body', lensReference].join('/');
+  const { cabinGlass, lensReference, plate } = this.userData;
+  return [this.type, 'vehicle', cabinGlass ? 'window' : 'body', lensReference, plate].join('/');
 }
 
 function makeVehicle(root, reference, [lensName, ...center]) {
@@ -95,7 +96,7 @@ function makeVehicle(root, reference, [lensName, ...center]) {
   const shadow = new THREE.Mesh(new THREE.PlaneGeometry(width, length).rotateX(-Math.PI / 2), shadowMaterial);
   root.rotation.order = 'YXZ';
   return {
-    root, bounds, lensCenter,
+    root, bounds, lensCenter, plate: rearPlate(root),
     lampMount: new THREE.Vector3(width * 0.36, bounds.min.y + height * 0.48, bounds.min.z + 0.17),
     rearMount: new THREE.Vector3(rearBounds.max.x * 0.83, (rearBounds.max.y + rearBounds.min.y) * 0.5, rearBounds.max.z),
     get rearPower() { return rearPower; },
