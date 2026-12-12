@@ -63,7 +63,10 @@ export function makeTreeImpostor(species, source, atlas, meshMaterial, autumn, w
   // Seed the depth lookup on the trunk axis; a center-plane guess splits thin stems between views.
   const along = plane.xz.dot(view.xz).negate().div(view.xz.dot(view.xz).max(0.09)).clamp(-0.47, 0.47);
   const seed = plane.add(view.mul(along));
-  const vertexFrames = frames(grid), pixelFrames = frames(varying(grid));
+  // Both stages already have the instance matrix (the fragment needs
+  // it for the world normal). Recompute the view cell instead of spending
+  // another interpolator on a value constant across the whole tree.
+  const vertexFrames = frames(grid), pixelFrames = frames(grid);
   const seedDepth = varying(vec3(...vertexFrames.map(([tile]) => seed.dot(directionAt(tile)).add(0.5))));
   let coverage = float(0), albedo = vec3(0), normal = vec3(0), foliage = float(0);
   for (let i = 0; i < 3; i++) {

@@ -1,15 +1,19 @@
 import { DataUtils, Vector3 } from 'three/webgpu';
-import { CLOUD_BOTTOM, CLOUD_SCALE_X, CLOUD_SCALE_Z, CLOUD_WIDTH } from './cloud-field.js';
+import { CLOUD_BOTTOM, CLOUD_TOP, CLOUD_LAYERS, CLOUD_SCALE_X, CLOUD_SCALE_Z, CLOUD_WIDTH } from './cloud-field.js';
 import { bankDensity, bankSun } from './trace-mist.js';
 import { mix, smooth } from './route.js';
 import { packTraceBVH } from './software-trace.js';
 import { bakeVoxels, solidOpacityBytes } from './voxel-trace.js';
 
 // Sample the same texel-centered, linearly filtered visibility fields as the primary pass.
-function bilinear(map, u, v, width, repeat) {
+function bilinear(map, u, v, width, repeat, layer = -1) {
   const x = Math.floor(u), y = Math.floor(v);
   function sample(i, j) {
-    if (repeat) return map[(i & (width - 1)) + (j & (width - 1)) * width] / 255;
+    if (repeat) {
+      const x = i & (width - 1), z = j & (width - 1);
+      if (layer >= 0) return map[((z*CLOUD_LAYERS + layer)*width + x)*2 + 1] / 255;
+      return map[z*width + x] / 255;
+    }
     return DataUtils.fromHalfFloat(map[i + width * j]);
   }
   return mix(mix(sample(x, y), sample(x+1, y), u-x), mix(sample(x, y+1), sample(x+1, y+1), u-x), v-y);
@@ -27,11 +31,17 @@ export function skyVisibility({ mountain, clouds, direction, origin }, p) {
       visible = mix(1, smooth(-8, 24, y - h), smooth(0.025, 0.09, edge));
     }
   }
-  if (clouds) {
-    const t = (CLOUD_BOTTOM - y) / Math.max(0.10, direction[1]);
+  if (clouds && y < CLOUD_TOP) {
+    const t = Math.max(0,CLOUD_BOTTOM - y) / Math.max(0.10, direction[1]);
     const u = (x + direction[0]*t + clouds.time*3.8) * CLOUD_SCALE_X;
     const v = (z + direction[2]*t + clouds.time*1.3) * CLOUD_SCALE_Z;
-    visible *= bilinear(clouds.mask, u*CLOUD_WIDTH - 0.5, v*CLOUD_WIDTH - 0.5, CLOUD_WIDTH, true);
+    const s = u*CLOUD_WIDTH - 0.5, r = v*CLOUD_WIDTH - 0.5;
+    if (y > CLOUD_BOTTOM && clouds.layers) {
+      const h = (y-CLOUD_BOTTOM)/(CLOUD_TOP-CLOUD_BOTTOM)*(CLOUD_LAYERS-1);
+      const i = Math.floor(h);
+      const at = layer => bilinear(clouds.layers, s, r, CLOUD_WIDTH, true, layer);
+      visible *= mix(at(i),at(i+1),h-i);
+    } else visible *= bilinear(clouds.mask, s, r, CLOUD_WIDTH, true);
   }
   return visible;
 }

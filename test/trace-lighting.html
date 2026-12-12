@@ -10,7 +10,7 @@ import { clampFrameLoads } from '../src/cinematic.js';
 import { diffraction } from '../src/aperture.js';
 import { starLight } from '../src/night-sky.js';
 import { cloudLayer } from '../src/clouds.js';
-import { CLOUD_WIDTH, CLOUD_LAYERS } from '../src/cloud-field.js';
+import { CLOUD_BOTTOM, CLOUD_TOP, CLOUD_WIDTH, CLOUD_LAYERS } from '../src/cloud-field.js';
 import { loadVehicles } from '../src/car.js';
 import { canopyVisibility } from '../src/canopy-shadow.js';
 import { driftNormal, iceGlints, snowVisibility } from '../src/snow-optics.js';
@@ -1428,6 +1428,19 @@ async function checkCloudCover(renderer) {
     const covered = await contrast();
     if (clear < 250 || covered > 4) throw new Error('Cloud transmission ' + [clear,covered]);
     log('Star transmission in clear and overcast skies passed ' + [clear,covered]);
+    async function look(height,slope) {
+      camera.position.y = sky.position.y = height;
+      camera.lookAt(1, height+slope, 0);
+      return contrast();
+    }
+    const middle = (CLOUD_BOTTOM+CLOUD_TOP)/2;
+    const passes = [await look(CLOUD_TOP+500,1), await look(CLOUD_BOTTOM-500,-1)];
+    const blocks = [await look(CLOUD_TOP+500,-0.4), await look(middle,0), await look(middle,-0.25)];
+    if (passes.some(v => v < 250) || blocks.some(v => v > 8)) {
+      throw new Error('Cloud layer crossing ' + [passes,blocks]);
+    }
+    log('Upward, downward and horizontal cloud paths passed');
+
   } finally {
     renderer.setRenderTarget(null);
     target.dispose();

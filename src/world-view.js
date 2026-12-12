@@ -617,9 +617,15 @@ export class WorldView {
     // toward the horizon and sun rather than tinting every reflection orange.
     const upperSky = smoothstep(0.06, 0.58, elevation).mul(this.night.oneMinus(), this.weather.rain.oneMinus());
     const skyTint = mixColor(this.skyTint, vec3(0.81, 0.90, 1.05), upperSky.mul(0.77));
-    this.sky.material.colorNode = mixColor(cloudlight.rgb, cloudlight.rgb.mul(0.46).add(horizonTint.mul(0.75)),
-      this.cozy.mul(0.54, this.weather.rain.oneMinus())).mul(skyTint);
-    this.sky.material.colorNode = mixColor(this.sky.material.colorNode, cloudlight.rgb, clearNight);
+    // Apply the same look to the sky and to cloud light in front of
+    // terrain. Scale the additive horizon colour by the covered fraction.
+    const grade = (rgb, coverage) => {
+      const cozy = rgb.mul(0.46).add(horizonTint.mul(coverage, 0.75));
+      const graded = mixColor(rgb, cozy, this.cozy.mul(0.54, this.weather.rain.oneMinus())).mul(skyTint);
+      return mixColor(graded, rgb, clearNight);
+    };
+    this.sky.material.colorNode = grade(cloudlight.rgb, 1);
+    this.clouds.grade = grade;
     this.skyProbe = skyEnvironment(this.sky);
     scene.environment = this.skyProbe.texture;
     this.mountainLight = mountainLight(world, this.sunDirection.value);
@@ -700,6 +706,7 @@ export class WorldView {
         ? this.mountainLight.visibility.mul(varying(this.clouds.shadow)) : sunlight;
       return mixColor(solidVisibility.min(treeVisibility), detailed, traceRegion).mul(sky);
     })();
+    scene.fogNode = this.clouds.through(scene.fogNode, grade);
     scene.fogNode = this.weather.mist(scene.fogNode, this.airTint, this.clouds.volume);
     this.sky.material.colorNode = this.weather.mist(this.sky.material.colorNode, this.airTint, this.clouds.volume);
     scene.add(this.sky, this.water.anchor, this.skyLight, this.lowSun, this.sun, this.sun.target);

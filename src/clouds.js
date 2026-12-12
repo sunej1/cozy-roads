@@ -12,7 +12,7 @@ import {
   mix,
   positionWorld,
   smoothstep,
-  texture, texture3D, vec2,
+  texture3D, varying,
   uniform,
   vec3,
   vec4,
@@ -78,15 +78,18 @@ export function cloudLayer(sky, sun, field, rain, clearNight, moonlit) {
     const beyond = sampleCloud(point.add(sunlight.mul(t))).g;
     return tau.mul(-CLOUD_EXTINCTION).exp().mul(beyond);
   });
-  const original = sky.material.colorNode;
-  sky.cloudCoverage.value = 0;
-  sky.material.colorNode = Fn(() => {
-    const base = mix(mix(original.rgb, color('#a5aeb7'), rain), moonlit, clearNight).toVar();
-    const direction = positionWorld.sub(cameraPosition).normalize().toVar();
-    const result = base.toVar();
-    If(direction.y.greaterThan(0.022), () => {
-      const entry = float(bottom).sub(cameraPosition.y).div(direction.y).max(0);
-      const exit = float(top).sub(cameraPosition.y).div(direction.y).max(0);
+  // Intersect a horizontal layer from either side. The sky has no near
+  // receiver, but a summit or a moving vehicle can truncate this path.
+  const transit = Fn(([direction, reach]) => {
+    const result = vec4(0,0,0,1).toVar();
+    const rise = direction.y.lessThan(0).select(-1,1).mul(direction.y.abs().max(1e-6));
+    const a = float(bottom).sub(cameraPosition.y).div(rise);
+    const b = float(top).sub(cameraPosition.y).div(rise);
+    const entry = a.min(b).max(0).toVar();
+    const high = smoothstep(bottom-900, bottom, cameraPosition.y);
+    const cover = smoothstep(0.022,0.13,direction.y).max(high);
+    const exit = a.max(b).min(reach, mix(115000,17000,high)).toVar();
+    If(exit.greaterThan(entry).and(cover.greaterThan(0)), () => {
       const step = exit.sub(entry).div(128).toVar();
       const cos = dot(sunlight, direction).clamp(-1, 1);
       const phase = g => float(1-g*g).div(float(1+g*g).sub(cos.mul(2*g)).pow(1.5));
@@ -124,18 +127,33 @@ export function cloudLayer(sky, sun, field, rain, clearNight, moonlit) {
         If(transmission.lessThan(0.009), () => { Break(); });
         p.addAssign(direction.mul(step));
       });
-      result.assign(mix(base, base.mul(transmission).add(light), smoothstep(0.022, 0.13, direction.y)));
+      result.assign(vec4(light.mul(cover), mix(1,transmission,cover)));
     });
-    return vec4(result, 1);
+    return result;
+  });
+  const original = sky.material.colorNode;
+  sky.cloudCoverage.value = 0;
+  sky.material.colorNode = Fn(() => {
+    const base = mix(mix(original.rgb, color('#a5aeb7'), rain), moonlit, clearNight).toVar();
+    const layer = transit(positionWorld.sub(cameraPosition).normalize(), float(115000)).toVar();
+    return vec4(base.mul(layer.a).add(layer.rgb), 1);
   })();
-  const mask = new THREE.DataTexture(field.subarray(length), CLOUD_WIDTH, CLOUD_WIDTH, THREE.RedFormat);
-  mask.minFilter = mask.magFilter = THREE.LinearFilter;
-  mask.wrapS = mask.wrapT = THREE.RepeatWrapping;
-  mask.needsUpdate = true;
+  // Terrain already occupies every fragment texture slot. Carry premultiplied
+  // light and transmission over its mesh, then composite with aerial haze.
+  function through(base, grade) {
+    const ray = positionWorld.sub(cameraPosition);
+    const layer = varying(transit(ray.normalize(), ray.length()));
+    return Fn(() => {
+      const behind = vec4(base).toVar();
+      return vec4(behind.rgb.mul(layer.a).add(grade(layer.rgb, layer.a.oneMinus())), behind.a);
+    })();
+  }
+  // The lowest slice is the same integrated mask used by the worker.
+  // A point inside the layer sees only the remaining optical depth.
+  let mask = field.subarray(length);
   const shadowAt = point => {
-    const projected = point.xz.add(sunlight.xz.mul(float(bottom).sub(point.y).div(sunlight.y.max(0.10))));
-    const uv = projected.add(vec2(elapsed.mul(3.8), elapsed.mul(1.3))).mul(vec2(CLOUD_SCALE_X, CLOUD_SCALE_Z));
-    return texture(mask, uv).level(0).r.mul(rain.oneMinus());
+    const t = float(bottom).sub(point.y).max(0).div(sunlight.y.max(0.10));
+    return sampleCloud(point.add(sunlight.mul(t))).g.mul(rain.oneMinus());
   };
   function setLight(time) {
     // Presets represent different hours of weather. Advance the same wind
@@ -144,10 +162,14 @@ export function cloudLayer(sky, sun, field, rain, clearNight, moonlit) {
     if (!fields.has(time)) fields.set(time, illuminateClouds(field, sun.value));
     const lighting = fields.get(time);
     noise.image.data = lighting.volume;
-    mask.image.data = lighting.mask;
-    noise.needsUpdate = mask.needsUpdate = true;
+    mask = lighting.mask;
+    noise.needsUpdate = true;
   }
-  // Only the projected 2D mask belongs in the local lighting worker.
-  const snapshot = () => ({ mask: mask.image.data.slice(), time: clock.value + drift.value });
-  return { clock, shadow: shadowAt(positionWorld), shadowAt, volume, snapshot, setLight };
+  // A road-level bake needs only the lowest slice. Ship the full
+  // transmission field only for geometry reaching the cloud layer.
+  const snapshot = (ceiling = 0) => ({
+    mask: mask.slice(), time: clock.value + drift.value,
+    layers: ceiling > bottom ? noise.image.data : null,
+  });
+  return { clock, through, shadow: shadowAt(positionWorld), shadowAt, volume, snapshot, setLight };
 }

@@ -3,6 +3,7 @@ import test from 'node:test';
 import { DataUtils, Vector3 } from 'three/webgpu';
 import { CLOUD_BOTTOM, CLOUD_TOP, CLOUD_EXTINCTION, CLOUD_LAYERS, CLOUD_SCALE_X, CLOUD_WIDTH,
   illuminateClouds } from '../src/cloud-field.js';
+import { skyVisibility } from '../src/trace-radiance.js';
 import { mountainLight } from '../src/mountain-light.js';
 
 test('a low sun along either valley axis casts the same finite mountain shadow', () => {
@@ -48,4 +49,16 @@ test('the cloud shadow and inner illumination follow the same wrapped ray to the
     assert.equal(mask[2], 255);
     assert.equal(mask[(x+1)%w], 255);
   }
+});
+
+test('a peak only receives shadow from cloud above its elevation', () => {
+  const layers = new Uint8Array(CLOUD_WIDTH**2*CLOUD_LAYERS*2);
+  for (let i=1; i<layers.length; i+=2) layers[i] = Math.floor(i/2/CLOUD_WIDTH)%CLOUD_LAYERS >= 16 ? 255 : 0;
+  const clouds = { mask: new Uint8Array(CLOUD_WIDTH**2), layers, time: 1.5 };
+  const scene = { clouds, origin: [0,0,0], direction: [0,1,0] };
+  const sun = y => skyVisibility(scene,new Vector3(0,y,0));
+  assert.equal(sun(0),0);
+  assert.equal(sun((CLOUD_BOTTOM+CLOUD_TOP)/2),0.5);
+  assert.equal(sun(CLOUD_TOP-10),1);
+  assert.equal(sun(CLOUD_TOP+10),1);
 });

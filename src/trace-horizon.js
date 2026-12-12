@@ -27,6 +27,7 @@ export function terrainReflections(landscape, sunRGB, skyRGB, groundRGB, air) {
   const ambient = mix(groundRGB, skyRGB, n.y.mul(0.5).add(0.5)).mul(terrainMaterial.aoNode);
   material.colorNode = terrainMaterial.colorNode.rgb.mul(direct.add(ambient));
   atmosphere(capture, mountainLight.visibilityAt, skyProbe.sample, landscape.haze);
+  if (clouds.through) capture.fogNode = clouds.through(capture.fogNode, clouds.grade);
   // Borrow only geometry. Reparenting the live chunks would also pull in
   // local objects, mirrors, shadow passes and the car itself.
   const copies = new WeakMap();
