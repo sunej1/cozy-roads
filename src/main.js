@@ -68,6 +68,7 @@ let recoveryMessageUntil = 0;
 let accumulator = 0;
 let wheelTurn = 0;
 let needsRender = true;
+let refinementFrames = 0;
 let renderer;
 let rendererName;
 let cinematic = null;
@@ -636,6 +637,7 @@ function frame(now) {
   }
 
   if (isMoving() || needsRender) {
+    refinementFrames = 0;
     poseScene(1 - Math.exp(-11 * Math.min(delta / 1000, 0.13)));
     const groundEffects = landscape.seasonalGround;
     const grounded = !freecam && isMoving() && car.clearance < 0.025;
@@ -659,9 +661,16 @@ function frame(now) {
       cinematic.render();
     } else if (ui.lighting.value !== 'current') {
       traceLighting ??= makeTraceLighting(renderer, scene, camera, landscape, () => { needsRender = true; });
-      traceLighting.render(ui.lighting.value, model, ui.quality.value === 'cinematic');
+      const cinematicTrace = ui.quality.value === 'cinematic';
+      traceLighting.render(ui.lighting.value, model, cinematicTrace);
+      if (!isMoving() && cinematicTrace && landscape.traceEnabled.value) refinementFrames = 15;
     } else renderStandard();
     needsRender = false;
+  } else if (refinementFrames > 0 && !document.hidden) {
+    // Finish one sequence on the start and pause screens. Keep the simulation,
+    // wind, camera and weather fixed while the light paths and lens jitter vary.
+    traceLighting.render(ui.lighting.value, model, true);
+    refinementFrames--;
   }
 
   if (now >= nextUi) {

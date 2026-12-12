@@ -1,5 +1,5 @@
 import * as THREE from 'three/webgpu';
-import { cameraPosition, diffuseColor, dot, float, Fn, If, interleavedGradientNoise, materialReference, materialColor, modelWorldMatrix, normalLocal, normalViewGeometry, positionGeometry, positionLocal, positionPrevious, positionWorld, referenceAttribute, screenCoordinate, smoothstep, time, uniform, uv, varying, varyingProperty, vec2, vec3, vec4 } from 'three/tsl';
+import { cameraPosition, diffuseColor, dot, float, Fn, If, interleavedGradientNoise, materialReference, materialColor, modelWorldMatrix, normalLocal, normalViewGeometry, positionGeometry, positionLocal, positionPrevious, positionWorld, referenceAttribute, screenCoordinate, smoothstep, uniform, uv, varying, varyingProperty, vec2, vec3, vec4 } from 'three/tsl';
 import { mergeGeometries } from 'three/addons/utils/BufferGeometryUtils.js';
 import { randomFor } from './route.js';
 
@@ -25,6 +25,8 @@ export const flowerMaterial = new THREE.MeshStandardNodeMaterial({
   roughness: 0.93, side: THREE.DoubleSide, vertexColors: true,
 });
 flowerMaterial.normalNode = aspenMaterial.normalNode = normalViewGeometry;
+// Keep vegetation in step with the world clock during static lighting samples.
+export const windTime = uniform(0);
 export const driverEye = uniform(new THREE.Vector3());
 // xy is the gust source in world XZ. zw is its downwind vector, scaled by current strength.
 export const woodsWind = uniform(new THREE.Vector4(0, 0, 0, 0));
@@ -73,7 +75,7 @@ const windLean = vec3(windDirection.x, -0.12, windDirection.y);
 function woodsGust(lag) {
   const point = modelWorldMatrix.mul(plantRoot).xz.toVar();
   const across = dot(point, vec2(0.54, 0.84)).toVar();
-  const clock = time.sub(lag);
+  const clock = windTime.sub(lag);
   // Crest lines travel through the woods at roughly 8 m/s.
   const phase = dot(point, windDirection).mul(0.11).sub(clock.mul(0.88))
     .add(across.mul(0.08).sin().mul(0.58));
@@ -86,12 +88,12 @@ export function meadowGust(point = modelWorldMatrix.mul(vec4(positionLocal, 1)).
   // Sample the undeformed vertex so neighbouring blades share a front even across cell and LOD boundaries.
   const along = dot(point, windDirection).toVar();
   const across = dot(point, vec2(0.54, 0.84)).toVar();
-  const pocket = across.mul(0.19).add(along.mul(0.06), time.mul(0.61)).sin().toVar();
-  const surge = along.mul(0.073).sub(time.mul(0.83)).sin();
-  const phase = along.mul(0.29).sub(time.mul(2.03)).add(surge.mul(1.24), pocket.mul(0.92));
+  const pocket = across.mul(0.19).add(along.mul(0.06), windTime.mul(0.61)).sin().toVar();
+  const surge = along.mul(0.073).sub(windTime.mul(0.83)).sin();
+  const phase = along.mul(0.29).sub(windTime.mul(2.03)).add(surge.mul(1.24), pocket.mul(0.92));
   const front = smoothstep(-0.12, 0.94, phase.cos());
   // Short ripples flex individual blades and different parts of the wider grass cards.
-  const ripple = along.mul(4.8).add(across.mul(3.1), pocket).sub(time.mul(4.3)).sin();
+  const ripple = along.mul(4.8).add(across.mul(3.1), pocket).sub(windTime.mul(4.3)).sin();
   return front.mul(pocket.mul(0.16).add(0.69)).add(ripple.mul(0.095), 0.06);
 }
 
@@ -111,7 +113,7 @@ coniferMaterial.positionNode = positionLocal;
 aspenMaterial.positionNode = Fn(() => {
   const foliage = uv().x.lessThan(0.73).select(smoothstep(0, 0.8, uv().y), 0);
   const crown = smoothstep(0, 3, positionGeometry.y).mul(foliage);
-  const flutter = time.mul(7).add(positionGeometry.y.mul(1.8)).sin().mul(0.17).add(0.83);
+  const flutter = windTime.mul(7).add(positionGeometry.y.mul(1.8)).sin().mul(0.17).add(0.83);
   const shake = woodsWind.zw.mul(crown, CROWN_SWAY, flutter);
   return rootedPosition(positionLocal.add(windBend(6.6, foliage.mul(0.51), woodsGust(0.6)), vec3(shake.x, 0, shake.y)));
 })();

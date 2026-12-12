@@ -106,6 +106,7 @@ export function makeTraceLighting(renderer, scene, camera, landscape, requestFra
   const sun = landscape.sunDirection;
   const sunRGB = uniform(new Color()), skyRGB = uniform(new Color()), groundRGB = uniform(new Color());
   const rayCount = uniform(4, 'int'), diskCount = uniform(1, 'int'), glossCount = uniform(2, 'int'), phase = uniform(0);
+  const radial = uniform(0.5);
   const method = uniform(0, 'int'); // 0 software, 1 voxel, 2 combined
   const query = traceFunction(([p, normal, direction, aperture, distance, useCones]) => {
     const hit = vec4(0).toVar();
@@ -184,7 +185,7 @@ export function makeTraceLighting(renderer, scene, camera, landscape, requestFra
       // part of the sky and hemisphere lights, including when the hit is black.
       const bounce = vec3(0).toVar(), open = vec3(0).toVar(), occluded = vec3(0).toVar();
       Loop({ start: int(0), end: rayCount, type: 'int' }, ({ i }) => {
-        const r2 = float(i).add(0.5).div(float(rayCount)).toVar();
+        const r2 = float(i).add(radial).div(float(rayCount)).toVar();
         const angle = float(i).mul(2.39996323).add(phase).toVar();
         const dir = facing.mul(r2.oneMinus().sqrt()).add(
           tangent.mul(angle.cos()).add(bitangent.mul(angle.sin())).mul(r2.sqrt())).normalize().toVar();
@@ -214,7 +215,7 @@ export function makeTraceLighting(renderer, scene, camera, landscape, requestFra
         const blocked = float(0).toVar();
         Loop({ start: int(0), end: diskCount, type: 'int' }, ({ i }) => {
           // The sun subtends about 0.53 degrees. Blocker separation sets the penumbra.
-          const radius = float(i).div(float(diskCount)).sqrt().mul(0.00465);
+          const radius = float(i).add(radial.mul(diskCount.greaterThan(1))).div(float(diskCount)).sqrt().mul(0.00465);
           const angle = float(i).mul(2.39996323).add(phase);
           const direction = sun.add(landscape.shadowRight.mul(angle.cos(), radius),
             landscape.shadowUp.mul(angle.sin(), radius)).normalize().toVar();
@@ -238,7 +239,7 @@ export function makeTraceLighting(renderer, scene, camera, landscape, requestFra
         const masking = cosine => alpha.pow2().mul(cosine.pow2().oneMinus()).add(cosine.pow2()).sqrt();
         const gloss = vec3(0).toVar();
         Loop({ start: int(0), end: glossCount, type: 'int' }, ({ i }) => {
-          const z = float(i).add(0.5).div(float(glossCount)).mul(height).oneMinus().toVar();
+          const z = float(i).add(radial).div(float(glossCount)).mul(height).oneMinus().toVar();
           const angle = float(i).mul(2.39996323).add(phase, 1.618034);
           const cap = tangent.mul(angle.cos()).add(bitangent.mul(angle.sin()))
             .mul(z.pow2().oneMinus().max(0).sqrt()).add(facing.mul(z));
@@ -313,6 +314,9 @@ export function makeTraceLighting(renderer, scene, camera, landscape, requestFra
     rayCount.value = useCinematic ? 12 : 4;
     diskCount.value = useCinematic ? 5 : 1;
     glossCount.value = useCinematic ? 6 : 2;
+    // Shift radial strata independently of the golden-angle rotation to
+    // reach the spaces between sample rings in still views.
+    radial.value = useCinematic ? (0.5 + sampleIndex * Math.SQRT2) % 1 : 0.5;
     phase.value = useCinematic ? (sampleIndex++ * 2.39996323) % (2 * Math.PI) : 0;
     if (useCinematic && temporal) {
       if (!cinematic) {
@@ -419,7 +423,8 @@ export function makeTraceLighting(renderer, scene, camera, landscape, requestFra
     render(mode, model, useCinematic = false) {
       method.value = mode === 'software' ? 0 : mode === 'voxel' ? 1 : 2;
       update(model);
-      const next = mode + useCinematic + carLight + landscape.traceEnabled.value;
+      const next = [mode, useCinematic, carLight, model.root.id, landscape.traceEnabled.value,
+        landscape.weather.fog.value, landscape.haze.value, landscape.low].join('/');
       // Streaks scatter light along a transparent path. Keep the opaque scene's
       // contribution under them and restore the ordinary pass's blend state.
       const rain = landscape.weather.shower.material;
