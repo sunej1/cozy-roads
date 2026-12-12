@@ -2,6 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { Box3, Frustum, Matrix4, Mesh, PerspectiveCamera, WebGPUCoordinateSystem, Vector2, Vector3 } from 'three/webgpu';
 import { traceOffset } from '../src/trace-lighting.js';
+import { followTraceBounds } from '../src/trace-range.js';
 import { followPlane } from '../src/landscape.js';
 import { limitTerrainDraw, terrainScreen } from '../src/terrain-screen.js';
 import { readFileSync } from 'node:fs';
@@ -116,4 +117,46 @@ test('terrain draws keep every triangle touching the view and restore the full r
       }
     }
   }
+});
+
+test('a pending cache retreats on one side and waits for upload to expand on the other', () => {
+  const lo = new Vector3(), hi = new Vector3(), eye = new Vector3();
+  const next = new Vector3(16, 0, -16);
+  followTraceBounds(lo, hi, eye, eye, eye, NaN, true);
+  assert.deepEqual(lo, new Vector3(-62, -62, -62));
+  assert.deepEqual(hi, new Vector3(62, 62, 62));
+  for (let i = 0; i < 9; i++) followTraceBounds(lo, hi, eye, next, eye, 1/30, true);
+  assert.deepEqual(lo, new Vector3(-46, -62, -62));
+  assert.deepEqual(hi, new Vector3(62, 62, 46));
+  followTraceBounds(lo, hi, next, next, eye, 1/30, true);
+  assert.deepEqual(lo, new Vector3(-46, -62, -64.5));
+  assert.deepEqual(hi, new Vector3(64.5, 62, 46));
+});
+
+test('cache transitions follow elapsed time and protect the camera during a reversal', () => {
+  const eye = new Vector3(), next = new Vector3(-64, 0, 64);
+  const follow = rate => {
+    const lo = new Vector3(), hi = new Vector3();
+    followTraceBounds(lo, hi, eye, eye, eye, 0, false);
+    for (let i = 0; i < rate / 5; i++) followTraceBounds(lo, hi, eye, next, eye, 1/rate, true);
+    return { lo, hi };
+  };
+  const { lo, hi } = follow(30);
+  assert.deepEqual({ lo, hi }, follow(60));
+  assert.equal(lo.z, -47);
+  assert.equal(hi.x, 47);
+  followTraceBounds(lo, hi, eye, next, eye, 0, true);
+  assert.equal(lo.z, -47);
+  followTraceBounds(lo, hi, eye, next, eye, 1.5, true);
+  assert.equal(lo.z, -43.25);
+  for (let i = 0; i < 10; i++) followTraceBounds(lo, hi, eye, next, eye, 1/30, true);
+  assert.equal(lo.z, -38);
+  assert.equal(hi.x, 38);
+  // The forecast was discarded. Restore coverage gradually.
+  followTraceBounds(lo, hi, eye, eye, eye, 1/30, true);
+  assert.equal(lo.z, -40.5);
+  const cut = new Vector3(0, 0, -160);
+  followTraceBounds(lo, hi, cut, cut, cut, 1/30, true);
+  assert.equal(lo.z, -222);
+  assert.equal(hi.z, -98);
 });

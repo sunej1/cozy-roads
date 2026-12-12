@@ -1,5 +1,5 @@
 import { captureVehicle } from './trace-vehicle.js';
-import { traceCoverage } from './trace-range.js';
+import { followTraceBounds, traceCoverage } from './trace-range.js';
 import { beamDepths } from './beam-depth.js';
 import { distantShading } from './distant-shading.js';
 import { plateLight } from './plate-light.js';
@@ -965,6 +965,8 @@ export function makeTraceLighting(renderer, scene, camera, landscape, requestFra
       key = next; entries = nearby; version = landscape.terrainRevision;
     }
     landscape.traceEnabled.value = Number(bakedClimate === climate);
+    followTraceBounds(landscape.traceMin.value, landscape.traceMax.value, center.value,
+      pending?.origin ?? center.value, camera.position, dt, driving);
     const power = landscape.sun.intensity * (1 - landscape.weather.rain.value) / Math.PI;
     skyRGB.value.copy(landscape.skyLight.color).multiplyScalar(landscape.skyLight.intensity / Math.PI);
     groundRGB.value.copy(landscape.skyLight.groundColor).multiplyScalar(landscape.skyLight.intensity / Math.PI);

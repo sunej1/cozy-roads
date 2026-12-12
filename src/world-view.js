@@ -658,7 +658,8 @@ export class WorldView {
     this.traceEnabled = uniform(0);
     this.traceMotion = uniform(0);
     this.canopyPhase = uniform(-1);
-    this.traceEye = uniform(camera.position);
+    this.traceMin = uniform(new THREE.Vector3());
+    this.traceMax = uniform(new THREE.Vector3());
     const traceRegion = traceCoverage(positionWorld.sub(this.traceCenter), this).mul(this.traceEnabled);
     this.water = makeWater(sunlight, assets.gravel, assets.bedrock, this.skyProbe.sample, this.sunDirection, this.airTint);
     // The half-resolution lake keeps the meadow clumps. Individual blades only resolve in the main view.
