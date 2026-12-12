@@ -8,10 +8,10 @@ export const seasons = {
 };
 
 export const daylight = {
-  dawn: { direction: [0.92, 0.2, 0.32], sun: '#ffa67f', sky: '#efb2ad', air: '#e5c0c6', power: 2.65, ambient: 0.78 },
+  dawn: { direction: [0.18, 0.20, 0.98], sun: '#ffa67f', sky: '#efb2ad', air: '#e5c0c6', power: 2.65, ambient: 0.78 },
   day: { direction: SUN_DIRECTION, sun: '#ffdfb0', sky: '#ffffff', air: '#ffffff', power: 5.9, ambient: 0.88 },
   dusk: {
-    direction: [-0.95, 0.115, 0.19],
+    direction: [-0.24, 0.205, -0.95],
     sun: '#ff875b',
     sky: '#ed9b89',
     air: '#d5a1b3',

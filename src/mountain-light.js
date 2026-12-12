@@ -40,18 +40,25 @@ export function mountainLight(world, sun) {
       };
     }
     const { rows } = pending;
-    const drift = sun.z / Math.abs(sun.x),
-      drop = (STEP * sun.y) / Math.abs(sun.x);
+    // Map S increases toward negative world Z. Sweep along the dominant
+    // component so the upstream sample always lies between adjacent cells.
+    const along = Math.abs(sun.z) > Math.abs(sun.x);
+    const major = along ? -sun.z : sun.x;
+    const minor = along ? sun.x : -sun.z;
+    const stride = Math.max(0.00001, Math.abs(major));
+    const drift = minor / stride, drop = (STEP * sun.y) / stride;
     const end = eager || activeX === undefined ? SIZE : Math.min(SIZE, pending.column + 4);
     for (let i = pending.column; i < end; i++) {
       const { previous, next } = pending;
-      const column = sun.x < 0 ? i : SIZE - 1 - i;
-      const wx = x + (column + 0.5) * STEP;
+      const line = major < 0 ? i : SIZE - 1 - i;
       for (let j = 0; j < SIZE; j++) {
-        const height = world.sampleTerrain(rows[j], wx - rows[j].x);
-        const source = Math.max(0, Math.min(SIZE - 1, j - Math.sign(drift)));
+        const column = along ? j : line;
+        const row = along ? line : j;
+        const wx = x + (column + 0.5) * STEP;
+        const height = world.sampleTerrain(rows[row], wx - rows[row].x);
+        const source = Math.max(0, Math.min(SIZE - 1, j + Math.sign(drift)));
         const upstream = previous[j] + (previous[source] - previous[j]) * Math.abs(drift) - drop;
-        back[j * SIZE + column] = THREE.DataUtils.toHalfFloat(upstream);
+        back[row * SIZE + column] = THREE.DataUtils.toHalfFloat(upstream);
         next[j] = Math.max(height, upstream);
       }
       pending.previous = next;
