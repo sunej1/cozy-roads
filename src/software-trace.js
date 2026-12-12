@@ -84,23 +84,36 @@ export function packTraceBVH(triangles, treeStart = Infinity, addresses, staticS
   }
 
   const packed = new Float32Array((count * 3 + (2 * count - 1) * 2) * 4);
-  // Only the streamed scenery has millions of
-  // secondary rays per update. Retain cheap midpoint splits for the car.
+  // Scenery uses surface area splits. Vehicles rebuild as the wheels
+  // move, so collect face centres during the existing bounds pass.
   const partition = staticScene && surfacePartition(order, bounds, packed);
   let next = 0;
   function build(start, end) {
     const header = next;
     next += 8;
-    for (let axis = 0; axis < 3; axis++) {
-      let lo = Infinity, hi = -Infinity;
+    let axis = 0, split = 0, width = 0;
+    for (let dim = 0; dim < 3; dim++) {
+      let lo = Infinity, hi = -Infinity, lowCenter = Infinity, highCenter = -Infinity;
       for (let i = start; i < end; i++) {
-        const p = order[i] * 6 + axis;
+        const p = order[i] * 6 + dim;
         lo = Math.min(lo, bounds[p]);
         hi = Math.max(hi, bounds[p + 3]);
+        if (!staticScene) {
+          const twiceCenter = bounds[p] + bounds[p + 3];
+          lowCenter = Math.min(lowCenter, twiceCenter);
+          highCenter = Math.max(highCenter, twiceCenter);
+        }
+      }
+      // Long panels can span the entire box while all their centres
+      // coincide on that axis. Split across the centres' widest span.
+      if (highCenter - lowCenter > width) {
+        width = highCenter - lowCenter;
+        axis = dim;
+        split = (lowCenter + highCenter) * 0.5;
       }
       // Keep a parallel ray lying on a box face inside the slab.
-      packed[header + axis] = lo - 0.0001;
-      packed[header + 4 + axis] = hi + 0.0001;
+      packed[header + dim] = lo - 0.0001;
+      packed[header + 4 + dim] = hi + 0.0001;
     }
 
     if (end - start <= LEAF_SIZE) {
@@ -120,15 +133,7 @@ export function packTraceBVH(triangles, treeStart = Infinity, addresses, staticS
         next += 12;
       }
     } else {
-      let axis = 0, split;
-      if (partition) {
-        ({ axis, split } = partition(start, end, header));
-      } else {
-        for (let j = 1; j < 3; j++) {
-          if (packed[header + 4 + j] - packed[header + j] > packed[header + 4 + axis] - packed[header + axis]) axis = j;
-        }
-        split = packed[header + axis] + packed[header + 4 + axis];
-      }
+      if (partition) ({ axis, split } = partition(start, end, header));
       let middle = start;
       for (let i = start; i < end; i++) {
         const id = order[i], p = id * 6 + axis;
@@ -138,8 +143,15 @@ export function packTraceBVH(triangles, treeStart = Infinity, addresses, staticS
         }
       }
       if (Math.min(end - middle, middle - start) < (end - start) / 16) middle = (end + start) >>> 1;
-      build(start, middle);
-      build(middle, end);
+      // In vehicle coordinates most rays arrive from outside the car.
+      // Visit the outboard child first so a nearby hit can prune the rest.
+      if (!staticScene && split > 0) {
+        build(middle, end);
+        build(start, middle);
+      } else {
+        build(start, middle);
+        build(middle, end);
+      }
     }
     packed[header + 3] = next / 4;
   }

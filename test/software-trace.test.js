@@ -50,3 +50,25 @@ for (const kind of ['vehicle', 'scenery']) test(kind + ' BVH has enclosing bound
   assert.equal(seen.size, 47);
   assert.equal(packTraceBVH(new Float32Array()).length, 0);
 });
+
+test('long vehicle panels split along their centres and visit the exterior first', () => {
+  // Alternating near and far panels have identical X spans. Splitting
+  // on the longest edge gives both children the full depth of the car.
+  const depths = [2, 9, 3, 8, 4, 7, 5, 6];
+  const panels = new Float32Array(depths.flatMap(z =>
+    [-20, 0, z, 20, 0, z, 0, 1, z, z, 0, 0]));
+  for (const sign of [1, -1]) {
+    for (let i = 0; i < depths.length; i++) {
+      for (const j of [2, 5, 8]) panels[i * 12 + j] = sign * depths[i];
+    }
+    const addresses = new Uint32Array(depths.length);
+    const tree = packTraceBVH(panels, Infinity, addresses);
+    const first = 8, second = tree[first + 3] * 4;
+    assert.equal(tree[first + 7], 4);
+    assert.equal(tree[second + 7], 4);
+    const faces = node => Array.from({ length: 4 }, (_, i) => tree[node + 8 + 12*i + 3]).sort();
+    assert.deepEqual(faces(first), [6, 7, 8, 9]);
+    assert.deepEqual(faces(second), [2, 3, 4, 5]);
+    depths.forEach((z, i) => assert.equal(tree[addresses[i] + 2], sign * z));
+  }
+});
