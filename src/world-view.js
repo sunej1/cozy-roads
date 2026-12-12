@@ -580,8 +580,12 @@ export class WorldView {
     const elevation = positionWorld.sub(cameraPosition).normalize().y;
     const horizonTint = mixColor(color('#f2bda3'), color('#acbfdc'), smoothstep(0.01, 0.54, elevation));
     const cloudlight = this.sky.material.colorNode;
+    // Preserve the blue upper sky at golden hour. Warm light is concentrated
+    // toward the horizon and sun rather than tinting every reflection orange.
+    const upperSky = smoothstep(0.06, 0.58, elevation).mul(this.night.oneMinus(), this.weather.rain.oneMinus());
+    const skyTint = mixColor(this.skyTint, vec3(0.81, 0.90, 1.05), upperSky.mul(0.77));
     this.sky.material.colorNode = mixColor(cloudlight.rgb, cloudlight.rgb.mul(0.46).add(horizonTint.mul(0.75)),
-      this.cozy.mul(0.78, this.weather.rain.oneMinus())).mul(this.skyTint);
+      this.cozy.mul(0.54, this.weather.rain.oneMinus())).mul(skyTint);
     const sight = positionWorld.sub(cameraPosition).normalize();
     const moon = smoothstep(0.99988, 0.99997, dot(sight, this.sunDirection));
     const starUV = sight.xz.div(sight.y.max(0).add(1)).mul(235);
@@ -868,6 +872,7 @@ export class WorldView {
     const light = daylight[time], plants = seasons[season];
     if (time !== this.timeOfDay) {
       this.sunDirection.value.fromArray(light.direction).normalize();
+      this.clouds.setLight(time);
       this.sky.sunPosition.value.copy(this.sunDirection.value).multiplyScalar(8000);
       this.skyTint.value.set(light.sky);
       this.airTint.value.set(light.air);

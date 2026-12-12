@@ -1,6 +1,8 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import { DataUtils, Vector3 } from 'three/webgpu';
+import { CLOUD_BOTTOM, CLOUD_TOP, CLOUD_EXTINCTION, CLOUD_LAYERS, CLOUD_SCALE_X, CLOUD_WIDTH,
+  illuminateClouds } from '../src/cloud-field.js';
 import { mountainLight } from '../src/mountain-light.js';
 
 test('a low sun along either valley axis casts the same finite mountain shadow', () => {
@@ -23,5 +25,27 @@ test('a low sun along either valley axis casts the same finite mountain shadow',
       assert.ok(value(-1) < 0);
       assert.ok(value(18) < 0);
     }
+  }
+});
+
+test('the cloud shadow and inner illumination follow the same wrapped ray to the sun', () => {
+  const w = CLOUD_WIDTH, h = CLOUD_LAYERS;
+  const field = new Uint8Array(w * w * h * 2);
+  const offset = (x, y, z) => ((z*h + y)*w + x) * 2;
+  const dy = (CLOUD_TOP - CLOUD_BOTTOM) / (h - 1);
+  // A single dense sample. The light travels exactly one horizontal cell
+  // per layer, crossing the wrapped western edge when viewed from below.
+  field[offset(2, 6, 0)] = 255;
+  for (const side of [-1, 1]) {
+    const sun = new Vector3(side / (w * CLOUD_SCALE_X), dy, 0).normalize();
+    const { mask, volume } = illuminateClouds(field, sun);
+    const x = (2 - side*6 + w) % w;
+    const expected = Math.round(255 * Math.exp(-2 * dy / sun.y * CLOUD_EXTINCTION));
+    assert.equal(mask[x], expected);
+    assert.equal(volume[offset(x, 0, 0)+1], expected);
+    assert.equal(volume[offset(2, 6, 0)], 255);
+    assert.equal(volume[offset(2, 7, 0)+1], 255);
+    assert.equal(mask[2], 255);
+    assert.equal(mask[(x+1)%w], 255);
   }
 });

@@ -16,17 +16,25 @@ import {
   vec3,
   vec4,
 } from 'three/tsl';
-import { CLOUD_WIDTH, CLOUD_LAYERS, CLOUD_BOTTOM, CLOUD_TOP, CLOUD_SCALE_X, CLOUD_SCALE_Z, SUN_DIRECTION } from './cloud-field.js';
+import { CLOUD_WIDTH, CLOUD_LAYERS, CLOUD_BOTTOM, CLOUD_TOP, CLOUD_SCALE_X, CLOUD_SCALE_Z, CLOUD_EXTINCTION, illuminateClouds } from './cloud-field.js';
 
 export function cloudLayer(sky, sun, field, rain) {
   const length = CLOUD_WIDTH * CLOUD_WIDTH * CLOUD_LAYERS * 2;
   if (field.length !== length + CLOUD_WIDTH ** 2) throw new Error('Incomplete cloud density and shadow field');
-  const noise = new THREE.Data3DTexture(field.subarray(0, length), CLOUD_WIDTH, CLOUD_LAYERS, CLOUD_WIDTH);
-  noise.format = THREE.RGFormat;
-  noise.minFilter = noise.magFilter = THREE.LinearFilter;
-  noise.wrapS = noise.wrapR = THREE.RepeatWrapping;
-  noise.needsUpdate = true;
-  const clock = uniform(0);
+  function cloudTexture() {
+    const map = new THREE.Data3DTexture(field.subarray(0, length), CLOUD_WIDTH, CLOUD_LAYERS, CLOUD_WIDTH);
+    map.format = THREE.RGFormat;
+    map.minFilter = map.magFilter = THREE.LinearFilter;
+    map.wrapS = map.wrapR = THREE.RepeatWrapping;
+    map.needsUpdate = true;
+    return map;
+  }
+  // Fog billows use the original noise. Their shape must not change when
+  // the sun moves and the sky receives a new optical depth field.
+  const volume = cloudTexture(), noise = cloudTexture();
+  const clock = uniform(0), drift = uniform(0);
+  const elapsed = clock.add(drift);
+  const fields = new Map();
   const sunlight = sun;
   const bottom = CLOUD_BOTTOM,
     top = CLOUD_TOP;
@@ -36,7 +44,7 @@ export function cloudLayer(sky, sun, field, rain) {
       .div(top - bottom)
       .mul((CLOUD_LAYERS - 1) / CLOUD_LAYERS)
       .add(0.5 / CLOUD_LAYERS);
-    const uvw = vec3(p.x.add(clock.mul(3.8)).mul(CLOUD_SCALE_X), h, p.z.add(clock.mul(1.3)).mul(CLOUD_SCALE_Z));
+    const uvw = vec3(p.x.add(elapsed.mul(3.8)).mul(CLOUD_SCALE_X), h, p.z.add(elapsed.mul(1.3)).mul(CLOUD_SCALE_Z));
     return texture3D(noise, uvw).level(0).rg;
   });
   const original = sky.material.colorNode;
@@ -56,11 +64,12 @@ export function cloudLayer(sky, sun, field, rain) {
         const cloud = sampleCloud(p).toVar();
         // A continuous deck fills the gaps in the moving cloud field during rain.
         const d = cloud.r.mul(2).add(rain.mul(0.30));
-        const opacity = d.mul(step).mul(-0.0054).max(-10).exp().oneMinus();
-        const direct = mix(float(1).sub(sampleCloud(p.add(sunlight.mul(130))).r).clamp(0,1), cloud.g,
-          dot(sunlight, vec3(...SUN_DIRECTION).normalize()).max(0).pow(5));
-        const silver = dot(sunlight, direction).max(0).pow(12).mul(0.72);
-        const litCloud = mix(color('#879ab3'), vec3(1.26, 1.2, 1.09), direct).add(silver.mul(direct));
+        const opacity = d.mul(step).mul(-CLOUD_EXTINCTION).max(-10).exp().oneMinus();
+        const direct = cloud.g;
+        const lowSun = smoothstep(0.15, 0.38, sunlight.y).oneMinus();
+        const silver = dot(sunlight, direction).max(0).pow(16).mul(1.75);
+        const litCloud = mix(color('#7489a6'), vec3(1.26, 1.2, 1.09), direct.sqrt())
+          .add(silver.mul(direct)).mul(mix(vec3(1), vec3(1.05, 0.79, 0.57), lowSun.mul(direct)));
         const rainCloud = mix(color('#abb6bd'), color('#536276'), smoothstep(0.02, 0.55, cloud.r));
         const source = mix(litCloud, rainCloud, rain);
         light.addAssign(source.mul(opacity).mul(transmission));
@@ -68,7 +77,7 @@ export function cloudLayer(sky, sun, field, rain) {
         If(transmission.lessThan(0.009), () => { Break(); });
         p.addAssign(direction.mul(step));
       });
-      result.assign(mix(base, base.mul(transmission).add(light), smoothstep(0.022, 0.13, direction.y).mul(0.9)));
+      result.assign(mix(base, base.mul(transmission).add(light), smoothstep(0.022, 0.13, direction.y)));
     });
     return vec4(result, 1);
   })();
@@ -78,10 +87,20 @@ export function cloudLayer(sky, sun, field, rain) {
   mask.needsUpdate = true;
   const shadowAt = point => {
     const projected = point.xz.add(sunlight.xz.mul(float(bottom).sub(point.y).div(sunlight.y.max(0.10))));
-    const uv = projected.add(vec2(clock.mul(3.8), clock.mul(1.3))).mul(vec2(CLOUD_SCALE_X, CLOUD_SCALE_Z));
+    const uv = projected.add(vec2(elapsed.mul(3.8), elapsed.mul(1.3))).mul(vec2(CLOUD_SCALE_X, CLOUD_SCALE_Z));
     return texture(mask, uv).level(0).r.mul(rain.oneMinus());
   };
+  function setLight(time) {
+    // Presets represent different hours of weather. Advance the same wind
+    // field for the sky, ground and worker so clearings stay aligned.
+    drift.value = time === 'dawn' ? 4510 : time === 'dusk' ? 1030 : 0;
+    if (!fields.has(time)) fields.set(time, illuminateClouds(field, sun.value));
+    const lighting = fields.get(time);
+    noise.image.data = lighting.volume;
+    mask.image.data = lighting.mask;
+    noise.needsUpdate = mask.needsUpdate = true;
+  }
   // Only the projected 2D mask belongs in the local lighting worker.
-  const snapshot = () => ({ mask: mask.image.data.slice(), time: clock.value });
-  return { clock, shadow: shadowAt(positionWorld), shadowAt, volume: noise, snapshot };
+  const snapshot = () => ({ mask: mask.image.data.slice(), time: clock.value + drift.value });
+  return { clock, shadow: shadowAt(positionWorld), shadowAt, volume, snapshot, setLight };
 }
