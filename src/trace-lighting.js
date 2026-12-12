@@ -1,6 +1,6 @@
 import { traceFunction } from './trace-function.js';
 import { fxaa } from 'three/addons/tsl/display/FXAANode.js';
-import { Color, Matrix4, NearestFilter, RenderPipeline, Vector3 } from 'three/webgpu';
+import { AdditiveBlending, Color, Matrix4, NearestFilter, RenderPipeline, Vector3 } from 'three/webgpu';
 import { Fn, If, Loop, context, diffuseColor, float, getViewPosition, int, metalness, mix, mrt, normalWorld, output, pass, positionView,
   reflect, roughness, rtt, screenUV, smoothstep, uniform, vec2, vec3, vec4, velocity } from 'three/tsl';
 import { bakeTraceScene } from './trace-radiance.js';
@@ -72,9 +72,9 @@ export function makeTraceLighting(renderer, scene, camera, landscape, requestFra
   }, 'vec2');
   const fog = landscape.weather.transmission;
   // A windscreen writes its normal but leaves the opaque depth behind it. Store the
-  // glass fragment's own negative view Z in the same lane that tags rain with +1.
+  // glass fragment's own negative view Z in the same lane as positive rain coverage.
   const layer = Fn((_, { material }) => {
-    if (material.userData.rainStreak) return float(1);
+    if (material.userData.rainStreak) return diffuseColor.a.mul(2).min(1);
     if (material.transparent && !material.depthWrite && material.isMeshStandardMaterial) return positionView.z;
     return float(0);
   }, 'float');
@@ -130,6 +130,17 @@ export function makeTraceLighting(renderer, scene, camera, landscape, requestFra
   }, { beam: 'float', source: 'vec3', offset: 'vec3', return: 'float' });
   beauty.contextNode = context({
     traceBeam: (beam, origin, offset) => beamQuery(beam, origin, offset),
+    traceRain: (p, toEye) => {
+      // Broad sky reflection plus the nearby rear lenses, in linear HDR.
+      const sky = landscape.skyProbe.sample(vec3(toEye.x, toEye.y.abs().add(0.32), toEye.z).normalize());
+      const local = toCar.mul(vec4(p.sub(center), 1)).xyz.toVar();
+      const rear = vec3(local.x.abs(), local.yz).sub(rearMount).toVar();
+      const red = rearPower.mul(smoothstep(-0.15, 0.35, rear.z), 0.12).div(rear.dot(rear).add(0.12));
+      // A narrow highlight from the upper sky survives the exposure even when
+      // the lens resolves only a fraction of a drop. Compress the daylight peak.
+      const incident = sky.mul(1.45).add(skyRGB.mul(2.6));
+      return incident.div(incident.mul(0.65).add(1)).add(vec3(1, 0.012, 0.004).mul(red));
+    },
     getShadow(light) {
       if (light.light === landscape.sun || light.light === landscape.lowSun) solar.assign(light.shadowNode.x);
       return light.shadowColorNode;
@@ -377,7 +388,13 @@ export function makeTraceLighting(renderer, scene, camera, landscape, requestFra
       method.value = mode === 'software' ? 0 : mode === 'voxel' ? 1 : 2;
       update(model);
       const next = mode + useCinematic + carLight + landscape.traceEnabled.value;
-      draw(useCinematic, next !== previousMode);
+      // Streaks scatter light along a transparent path. Keep the opaque scene's
+      // contribution under them and restore the ordinary pass's blend state.
+      const rain = landscape.weather.shower.material;
+      const blending = rain.blending;
+      rain.blending = AdditiveBlending;
+      try { draw(useCinematic, next !== previousMode); }
+      finally { rain.blending = blending; }
       previousMode = next;
     },
   };

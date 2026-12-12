@@ -1,5 +1,5 @@
 import * as THREE from 'three/webgpu';
-import { Break, cameraPosition, color, dot, float, Fn, If, Loop, positionWorld, smoothstep, texture, texture3D, uniform, vec3, vec4 } from 'three/tsl';
+import { Break, cameraPosition, color, dot, float, Fn, If, Loop, positionWorld, smoothstep, texture, texture3D, uniform, varying, vec3, vec4, vertexIndex } from 'three/tsl';
 import { randomFor } from './route.js';
 
 const SIZE = 32;
@@ -46,6 +46,32 @@ export class Weather {
     geometry.setAttribute('position', this.drops);
     const material = new THREE.LineBasicNodeMaterial({ color: '#c5d5e0', transparent: true, opacity: 0.45, depthWrite: false, fog: false });
     material.userData.rainStreak = true;
+    // A shutter integrates each drop across a short path. Taper the exposure
+    // at both ends and fade out subpixel streaks instead of drawing bright bars.
+    const progress = varying(float(vertexIndex.bitAnd(1)));
+    material.opacityNode = Fn((_, { context }) => {
+      if (!context.traceRain) return float(0.45);
+      const distance = positionWorld.distance(cameraPosition);
+      const envelope = progress.mul(progress.oneMinus()).mul(4);
+      return envelope.mul(0.46, smoothstep(0.45, 2.5, distance), smoothstep(9, 42, distance).oneMinus());
+    })();
+    material.colorNode = Fn((_, { context }) => {
+      if (!context.traceRain) return color('#c5d5e0');
+      const p = positionWorld.toVar();
+      const toEye = cameraPosition.sub(p).normalize().toVar();
+      const radiance = context.traceRain(p, toEye).toVar();
+      If(this.beam.greaterThan(0), () => {
+        for (const { origin } of this.headlights) {
+          const offset = p.sub(origin).toVar();
+          const lit = visibleBeam(this.lowBeam(offset), origin, offset);
+          const forward = dot(offset.normalize(), toEye).clamp(-1, 1);
+          const phase = float(0.64).div(float(1.36).sub(forward.mul(1.2)).pow(1.5));
+          const glint = lit.mul(phase, 26).div(offset.dot(offset).add(1));
+          radiance.addAssign(color('#ffe6bd').mul(glint));
+        }
+      });
+      return radiance;
+    })();
     this.shower = new THREE.LineSegments(geometry, material);
     this.shower.renderOrder = 1;
     this.shower.frustumCulled = false;
