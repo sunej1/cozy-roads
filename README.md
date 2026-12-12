@@ -47,7 +47,20 @@ Select a vehicle on the start or pause screen. The **Wayfarer** family wagon fee
 
 Use **Performance → Lighting** to compare local secondary lighting on the same drive. **L** cycles **Software rays**, **Voxel cones**, and **Combined** while driving or flying. **Current** restores the usual renderer. The selection is included in the URL (`?lighting=software`, `voxel`, or `hybrid`) and benchmark JSON.
 
-Software rays intersect triangles for local sun shadows, one diffuse bounce, and glossy reflections. Voxel cones query filtered lighting and opacity in a 3D grid for the same three effects. On Standard and Cinematic, all three modes use the sunlit gaps in the nearby tree meshes for dappled shadows. Low uses the simpler traced crowns. Combined uses voxel cones for the bounce and mesh rays for shadows and reflections. The modes share the terrain mesh, simplified trees, rocks, guardrails, and a moving vehicle proxy. Each uses the same camera-centered 128 m lighting region, half-resolution tracing pass, and fixed render scale. The regular sky, weather, and distant lighting continue beyond that region. WebGL 2 comparison requires floating-point render targets.
+For the highest sampling quality, select **Cinematic** and **Combined** on WebGPU. Try the autumn woods at `/?seed=83472&start=465&season=autumn&lighting=hybrid` and wet pavement at `/?seed=83472&start=3426&time=night&rain=on&lighting=hybrid`. Brake on a wet stretch to see the reflected tail lamps respond. Large windows can take seconds per frame. Standard and Low trace at half resolution. WebGL 2 needs floating-point render targets.
+
+| Traced preset | Diffuse samples | Sun samples | Glossy samples | Resolve |
+| --- | ---: | ---: | ---: | --- |
+| Cinematic | 12 | 5 | 6 | Full internal resolution with motion history |
+| Standard and Low | 4 | 1 | 2 | Half resolution with depth-aware reconstruction |
+
+**Software rays** intersect triangles. **Voxel cones** sample a filtered grid. **Combined** traces the first five metres of a diffuse path against triangles, then gathers broader light from voxels on a miss. It uses triangles for the sun and glossy reflections. All three share mesh-based headlight visibility, detailed canopy shadows on Standard and Cinematic, and a 128 m local lighting volume that follows the camera. Low uses simplified tree shadows.
+
+A worker samples sunlight, cloud and mountain visibility, and open sky at triangle centres. It reuses eight cosine-weighted ray intersections per face for two rounds of diffuse color transfer. Both the triangle hierarchy and voxel grid receive the resulting radiance. The moving car has a separate hierarchy built from the imported meshes and lamp maps. Outside the local volume, the regular sky and distant lighting take over.
+
+These are approximations. Local scenery includes simplified tree crowns and rocks. The radiance cache updates in steps as terrain streams and cloud shadows move. It cannot follow individual moving leaves. Short-lived mismatches can occur when a new region loads. The software traversal runs in shaders and requires no hardware ray tracing API.
+
+The split between local intersections and distant filtered radiance draws on [Split Radiance Cascades](https://arxiv.org/abs/2607.20384). This implementation uses a voxel grid for the far interval. Glossy rays use the spherical-cap construction from [Dupuy and Benyoub](https://ggx-research.github.io/publication/2023/06/09/publication-ggx.html).
 
 The measurements are elapsed time between browser animation callbacks. They include display pacing and browser overhead. The panel shows rolling FPS, median frame time, and p95 while driving. The benchmark also reports p99 and the count of frames longer than 33.3 ms. A tab switch or viewport resize cancels an in-progress run.
 
