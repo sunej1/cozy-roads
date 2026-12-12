@@ -8,20 +8,25 @@ function pair(a, b) {
   return unpackHalf2x16(bits).x;
 }
 
-export function packDiffuse(paint, indirect) {
+export function packDiffuse(paint, indirect, reference = null) {
   // Quantize in square-root space to retain the dark end of the scale.
   const a = paint.clamp(0, 1).sqrt().mul(127).round().toVar();
-  const b = indirect.div(2).clamp(0, 1).sqrt().mul(127).round().toVar();
+  // With a stable HDR reference even a near-black surface gets the full
+  // 7 bits. Transparent layers need absolute values because they blend.
+  const sky = reference ? indirect.div(reference.max(1e-6)).clamp(0, 1)
+    : indirect.div(2).clamp(0, 1).sqrt();
+  const b = sky.mul(127).round().toVar();
   return vec3(pair(a.x, b.x), pair(a.y, b.y), pair(a.z, b.z));
 }
 
 const channel = x => float(packHalf2x16(vec2(x, 0))).sub(7 * 1024).max(0);
 
-export function unpackDiffuse(data) {
+export function unpackDiffuse(data, reference, layered) {
   const bits = vec3(channel(data.x), channel(data.y), channel(data.z)).toVar();
+  const sky = bits.mod(128).div(127);
   return {
     paint: bits.div(128).floor().div(127).pow2(),
-    indirect: bits.mod(128).div(127).pow2().mul(2),
+    indirect: layered.select(sky.pow2().mul(2), sky.mul(reference)),
   };
 }
 

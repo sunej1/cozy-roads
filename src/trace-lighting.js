@@ -191,7 +191,13 @@ export function makeTraceLighting(renderer, scene, camera, landscape, requestFra
   // Preserve the actual cloud, mountain and canopy attenuation seen by this fragment.
   // The fourth buffer also carries weather on WebGL, which has no motion history.
   const diffuseSky = vec3(0).toVar('traceDiffuseSky');
-  const materialLight = Fn(() => packDiffuse(diffuseColor.rgb, diffuseSky), 'vec3');
+  // Account for coating and fog before taking the ratio, so even
+  // a grazing glint on dark paint has a bounded skylight fraction.
+  const materialLight = Fn((_, { material }) => {
+    if (transparent(material) || !physical(material)) return packDiffuse(diffuseColor.rgb, diffuseSky);
+    const sky = material.clearcoat > 0 ? diffuseSky.mul(coatTransmission()) : diffuseSky;
+    return packDiffuse(diffuseColor.rgb, sky.mul(fog), withoutProbe.rgb);
+  }, 'vec3');
   const targets = {
     output: withoutProbe, surface: vec4(encodeNormal(traceNormal()), materialResponse.xy),
     pigment: vec4(materialLight(), materialResponse.z),
@@ -330,7 +336,8 @@ export function makeTraceLighting(renderer, scene, camera, landscape, requestFra
       const a = sign.add(facing.z).reciprocal().negate();
       const tangent = vec3(sign.mul(facing.x.pow2(), a).add(1), sign.mul(facing.x, facing.y, a), sign.mul(facing.x).negate());
       const bitangent = facing.cross(tangent);
-      const { paint, indirect } = unpackDiffuse(pigment.rgb);
+      const layered = motion.w.lessThan(0);
+      const { paint, indirect } = unpackDiffuse(pigment.rgb, base.rgb, layered);
       const response = unpackResponse(vec3(surface.zw, pigment.a.abs()));
       const albedo = paint.mul(response.metalness.oneMinus()).toVar();
       // Integrate a cosine-weighted hemisphere. A hit replaces the corresponding
@@ -371,8 +378,8 @@ export function makeTraceLighting(renderer, scene, camera, landscape, requestFra
       });
       // Weight the fraction of blocked sky per channel. Only the diffuse
       // environment term can be removed, even on glowing or directly lit paint.
-      const lost = indirect.mul(occluded.div(open.max(0.00001))).toVar();
-      delta.addAssign(bounce.mul(albedo, 0.96).div(float(rayCount)).sub(lost));
+      const lost = indirect.mul(occluded.div(open.max(0.00001)).min(1)).toVar();
+      delta.addAssign(bounce.mul(albedo, 0.96).div(float(rayCount)));
       If(response.leaf, () => {
         // Integrate the reverse hemisphere separately. An occluding twig can
         // block the skylight behind a leaf while its camera side stays open.
@@ -417,7 +424,6 @@ export function makeTraceLighting(renderer, scene, camera, landscape, requestFra
       // Reuse the cosine integral for light redistributed between facets.
       // The hemisphere fill does not belong to the specular environment.
       const irradiance = bounce.add(reflectedSky).div(float(rayCount)).toVar();
-      const layered = motion.w.lessThan(0);
       const glass = motion.z.lessThan(0).and(layered);
       const fresnel = mix(vec3(0.04), paint, glass.select(0, response.metalness));
       const visibility = layered.select(response.opacity, 1).toVar();
@@ -445,7 +451,12 @@ export function makeTraceLighting(renderer, scene, camera, landscape, requestFra
         specular.assign(glossy.mul(glossWeight(response.roughness), glossLayer));
       });
       delta.addAssign(rear.shade(pos, facing, eye.negate(), albedo, fresnel, response.roughness));
-      delta.assign(delta.mul(visibility).add(specular).mul(transmission).add(top).mul(motion.z.abs()).sub(shadowed).mul(edge));
+      // Rounding a fully occluded surface must never erase independent
+      // glossy paths or double-subtract the part shadowed by the sun.
+      const attenuation = visibility.mul(transmission, motion.z.abs()).toVar();
+      const removed = lost.mul(layered.select(attenuation, 1)).min(base.rgb.sub(shadowed).max(0));
+      delta.assign(delta.mul(attenuation).sub(removed).add(
+        specular.mul(transmission).add(top).mul(motion.z.abs())).sub(shadowed).mul(edge));
     });
     if (fullResolution) {
       const air = traceAir(landscape, view, viewToWorld, sunRGB, sunOcclusion, phase, beamQuery, skyRGB).toVar();

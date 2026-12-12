@@ -5,7 +5,7 @@
 <pre></pre>
 <script type="module">
 import { PlaneGeometry, DataTexture, RedFormat, FloatType, Vector2, PerspectiveCamera, Vector3, WebGLCoordinateSystem, Matrix4, Scene, HalfFloatType, NearestFilter, NodeMaterial, QuadMesh, RenderTarget, WebGPURenderer } from 'three/webgpu';
-import { float, Fn, screenUV, texture, uniform, vec2, vec3, vec4 } from 'three/tsl';
+import { bool, float, Fn, screenUV, texture, uniform, vec2, vec3, vec4 } from 'three/tsl';
 import { canopyVisibility } from '../src/canopy-shadow.js';
 import { driftNormal, iceGlints, snowVisibility } from '../src/snow-optics.js';
 import { detailQuery } from '../src/trace-detail.js';
@@ -786,7 +786,7 @@ async function checkDiffuse(renderer) {
   const input = screenUV.mul(128).floor().div(127).pow2();
   pack.fragmentNode = Fn(() => vec4(packDiffuse(vec3(input.x), vec3(input.y.mul(2))), 1))();
   unpack.fragmentNode = Fn(() => {
-    const { paint, indirect } = unpackDiffuse(texture(field.texture, screenUV).rgb);
+    const { paint, indirect } = unpackDiffuse(texture(field.texture, screenUV).rgb, vec3(0), bool(true));
     return vec4(paint.sub(input.x).abs().mul(100), indirect.x.sub(input.y.mul(2)).abs().mul(100));
   })();
   try {
@@ -798,6 +798,21 @@ async function checkDiffuse(renderer) {
     if (error.some(e => e > 1)) throw new Error('Diffuse attachment lost data');
     log('All 16384 paint and indirect light pairs passed');
     const v = input.sqrt();
+    // Measured wet asphalt under the rear axle, through 14 stops of exposure.
+    const base = vec3(0.00065, 0.00060, 0.00086).mul(v.x.mul(14).exp2());
+    pack.fragmentNode = Fn(() => vec4(packDiffuse(vec3(input.x), base.mul(v.y), base), 1))();
+    unpack.fragmentNode = Fn(() => {
+      const { indirect } = unpackDiffuse(texture(field.texture, screenUV).rgb, base, bool(false));
+      return vec4(indirect.div(base).sub(v.y).abs().mul(100), 0);
+    })();
+    pack.needsUpdate = unpack.needsUpdate = true;
+    renderer.setRenderTarget(field);
+    new QuadMesh(pack).render(renderer);
+    renderer.setRenderTarget(target);
+    new QuadMesh(unpack).render(renderer);
+    const skyError = await renderer.readRenderTargetPixelsAsync(target, 0, 0, 128, 128);
+    if (skyError.some(e => e > 1)) throw new Error('Lost skylight on dark materials');
+    log('Relative skylight passed across 14 stops');
     pack.fragmentNode = Fn(() => vec4(packResponse(v.x, v.y, vec3(v.y, v.x, 1), v.x.greaterThan(0.5)), 1))();
     unpack.fragmentNode = Fn(() => {
       const { roughness, metalness, sun, leaf } = unpackResponse(texture(field.texture, screenUV).rgb);
