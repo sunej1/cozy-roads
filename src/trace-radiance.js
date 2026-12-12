@@ -84,7 +84,7 @@ const samples = Array.from({ length: RAYS }, (_, i) => {
   return [Math.sqrt(r2)*Math.cos(angle), Math.sqrt(r2)*Math.sin(angle), Math.sqrt(1-r2)];
 });
 
-export function bakeTraceScene({ triangles, treeStart = triangles.length / 12, leafStart = Infinity, riverStart = Infinity, porousStart = treeStart, grassStart = treeStart, light }) {
+export function bakeTraceScene({ triangles, treeStart = triangles.length / 12, leafStart = Infinity, roadStart, riverStart = Infinity, porousStart = treeStart, grassStart = treeStart, light }) {
   const count = triangles.length / 12;
   const addresses = new Uint32Array(count);
   const mesh = packTraceBVH(triangles, treeStart, addresses, true);
@@ -93,7 +93,10 @@ export function bakeTraceScene({ triangles, treeStart = triangles.length / 12, l
   const slots = Math.ceil(mesh.length / 12);
   const blades = treeStart - grassStart, leaves = Math.max(0, count - leafStart);
   const sides = new Uint32Array(2 * slots);
-  const materials = new Float32Array(4 * (slots + blades + leaves));
+  const corners = slots + blades + leaves;
+  const roads = roadStart === undefined ? 0 : riverStart - roadStart;
+  const directRoad = new Float32Array(roads);
+  const materials = new Float32Array(4 * (corners + 6*roads));
   let size = count;
   for (let i = 0; i < count; i++) {
     const leaf = i >= leafStart || (i >= grassStart && i < treeStart);
@@ -102,7 +105,7 @@ export function bakeTraceScene({ triangles, treeStart = triangles.length / 12, l
     sides[2*slot+1] = leaf ? size++ : i;
     for (let c = 0; c < 3; c++) materials[4*slot+c] = triangles[i*12+9+c];
     // A positive tag addresses the reverse radiance at the end of this
-    // same material table. Negative tags identify submerged stone.
+    // same material table. -1 identifies submerged stone.
     materials[4*slot+3] = leaf ? slots + sides[2*slot+1] - count : i >= riverStart && i < porousStart ? -1 : 0;
   }
   const sun = new Vector3().fromArray(light.direction);
@@ -121,6 +124,7 @@ export function bakeTraceScene({ triangles, treeStart = triangles.length / 12, l
       direct *= skyVisibility(light, point);
       if (direct && intersect(mesh, point, sun, 100, true) >= 0) direct = 0;
     }
+    if (side >= roadStart && side < riverStart) directRoad[side-roadStart] = direct;
     let sky = 0, ground = 0;
     for (let j = 0; j < RAYS; j++) {
       const [u, v, w] = samples[j];
@@ -178,6 +182,35 @@ export function bakeTraceScene({ triangles, treeStart = triangles.length / 12, l
         radiance[a] = albedo * (incident[a] + transfer);
         if (other !== i) radiance[b] = albedo * (incident[b] - transfer);
       }
+    }
+  }
+  if (roads) {
+    // Reconstruct the slowly varying part at shared vertices. The
+    // sharp solar term is evaluated at the hit instead of interpolated.
+    const shared = new Map(), vertices = [];
+    for (let i = roadStart; i < riverStart; i++) {
+      const slot = Math.floor(addresses[i]/12);
+      materials[4*slot+3] = -2 - (corners + 6*(i-roadStart));
+      for (let j = 12*i; j < 12*i+9; j += 3) {
+        const key = triangles[j] + '/' + triangles[j+1] + '/' + triangles[j+2];
+        if (!shared.has(key)) shared.set(key, [0,0,0,0,0,0,0]);
+        const sum = shared.get(key);
+        for (let c = 0; c < 3; c++) {
+          const paint = triangles[12*i+9+c];
+          sum[c] += paint;
+          sum[c+3] += paint * Math.max(0, incident[3*i+c] - light.sun[c]*directRoad[i-roadStart]);
+        }
+        sum[6]++;
+        vertices.push(sum);
+      }
+    }
+    let k = corners*4;
+    for (const sum of vertices) {
+      for (let c = 0; c < 3; c++) {
+        materials[k+c] = sum[c] / sum[6];
+        materials[k+4+c] = sum[c+3] / sum[6];
+      }
+      k += 8;
     }
   }
   for (let i = 0; i < count; i++) {

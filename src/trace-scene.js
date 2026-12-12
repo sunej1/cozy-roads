@@ -130,7 +130,7 @@ export function buildTraceScene(landscape, origin, chunks) {
   }
   const layer = ({ image }) => ({ width: image.width, height: image.height, data: imagePixels(image) });
   const roadEdge = Math.fround(ROAD_EDGE);
-  for (const { tile, road, lines, rocks, nearStones, scanned, outcrops } of chunks) {
+  for (const { tile, road, rocks, nearStones, scanned, outcrops } of chunks) {
     const { index, position, normal, groundOffsets } = tile;
     for (let i = 0; i < index.length; i += 3) {
       const k = index[i];
@@ -158,6 +158,11 @@ export function buildTraceScene(landscape, origin, chunks) {
       }
     }
     for (const patch of outcrops.values()) if (patch) instances(patch.mesh, patch.mesh.geometry, colors.rock);
+  }
+  // Keep the road ribbons contiguous for shared-vertex lighting. Paint
+  // remains a separate surface even at a coplanar chunk boundary.
+  const roadStart = data.length / 12;
+  for (const { road, lines } of chunks) {
     if (road) {
       const pavement = layer(road.material.map), rough = layer(road.material.roughnessMap);
       for (const mesh of [road, lines]) {
@@ -220,7 +225,7 @@ export function buildTraceScene(landscape, origin, chunks) {
     ground: (skyLight.groundColor ?? skyLight.color).clone().multiplyScalar(skyLight.intensity * 0.32).toArray(),
     mountain: landscape.mountainLight?.snapshot(), clouds: landscape.clouds?.snapshot(),
   };
-  return { triangles: new Float32Array(data), riverStart, porousStart, grassStart, treeStart, leafStart, light };
+  return { triangles: new Float32Array(data), roadStart, riverStart, porousStart, grassStart, treeStart, leafStart, light };
 }
 
 // Sample imported paint and lamp maps in linear light. Keep pixels only as long as

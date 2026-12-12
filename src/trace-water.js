@@ -120,7 +120,7 @@ export function waterLighting(landscape, mesh, sunRGB, skyRGB, shadow) {
       const drop = path.mul(ray.y.negate()).max(0).toVar();
       const floor = position.add(ray.mul(path)).toVar();
       const bed = gravel.sample(floor.xz.mul(0.5)).level(lod).rgb.mul(0.87).toVar();
-      If(material.a.lessThan(0), () => {
+      If(material.a.equal(-1), () => {
         const tint = material.rgb.div(vec3(...riverStoneAlbedo.toArray()));
         bed.assign(rockAt(floor, surface, footprint).mul(tint));
       });

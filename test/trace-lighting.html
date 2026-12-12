@@ -525,6 +525,31 @@ async function checkClosest(renderer) {
       throw new Error('Two-sided diffuse transport failed ' + [top, bottom, leak]);
     }
     log('Two-sided foliage passed');
+    // Two triangles share the diagonal. The common edge is yellow,
+    // with red and green at the two opposite corners. Replacing the
+    // unit sun with a quarter-power sun should leave half-power fill.
+    const half = [0.5,0.5,0.5];
+    const ribbon = bakeTraceScene({
+      triangles: new Float32Array([
+        0,0,0, 0,0,1, 1,0,0, 1,0,0,
+        1,0,1, 1,0,0, 0,0,1, 0,1,0,
+      ]),
+      roadStart: 0, riverStart: 2, light: { ...light, sun: [1,1,1], sky: half, ground: half },
+    });
+    scenery.upload(ribbon.mesh, ribbon.materials);
+    const road = scenery.relitTrace((p, n, pigment) => pigment.rgb.mul(0.25));
+    const along = uniform(0);
+    material.fragmentNode = road(vec3(along,1,along), vec3(0,-1,0), 0, 2, false);
+    material.needsUpdate = true;
+    for (const s of [0.2, 0.499, 0.501, 0.8]) {
+      along.value = s;
+      quad.render(renderer);
+      const [r,g,b,a] = await renderer.readRenderTargetPixelsAsync(target, 0, 0, 4, 4);
+      if (Math.abs(r-255*0.75*(1-s)) > 1 || Math.abs(g-255*0.75*s) > 1 || b || a !== 255) {
+        throw new Error('Reflected road seam or duplicate direct light ' + [s,r,g,b,a]);
+      }
+    }
+    log('Reflected road continuity and direct replacement passed');
   } finally {
     renderer.setRenderTarget(null);
     material.dispose();

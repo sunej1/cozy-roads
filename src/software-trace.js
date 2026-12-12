@@ -218,7 +218,21 @@ export function makeSoftwareTrace() {
           If(material.w.greaterThan(0).and(normal.dot(direction).greaterThan(0)), () => {
             light.assign(load(end.add(int(material.w))).rgb);
           });
-          const position = origin.add(direction.mul(result.y));
+          const position = origin.add(direction.mul(result.y)).toVar();
+          If(material.w.lessThan(-1), () => {
+            // Reconstruct barycentrics in the plane of the hit. Use the
+            // existing material atlas, including on sampler-limited GPUs.
+            const offset = position.sub(load(p).xyz);
+            const area = e1.xyz.cross(e2.xyz).length().max(1e-9);
+            const u = offset.cross(e2.xyz).dot(normal).div(area).toVar();
+            const v = e1.xyz.cross(offset).dot(normal).div(area).toVar();
+            const w = u.add(v).oneMinus();
+            const start = end.add(int(material.w.negate()).sub(2)).toVar();
+            const interpolate = i => load(start.add(i)).rgb.mul(w)
+              .add(load(start.add(i+2)).rgb.mul(u), load(start.add(i+4)).rgb.mul(v));
+            material.rgb.assign(interpolate(0));
+            light.assign(interpolate(1));
+          });
           light.addAssign(relight(position, normal, material, direction));
         }
         hit.assign(vec4(light, result.y));

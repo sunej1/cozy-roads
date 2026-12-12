@@ -262,19 +262,27 @@ export function makeTraceLighting(renderer, scene, camera, landscape, requestFra
   }, { beam: 'float', source: 'vec3', offset: 'vec3', return: 'float' });
   const front = makeFrontLighting(landscape.weather, beamQuery);
   const lampReturn = headlightBounce(landscape.weather, center, beamQuery);
-  const illuminated = mesh.relitHit(lampReturn);
-  // Secondary hits move with the car. Trace from the actual hit to
-  // the sun, including any glass between the cabin and the sky. Use
-  // the original visibility query here to avoid recursive relighting.
-  const shadowLoss = traceFunction(([point, direct]) => {
-    const local = fromCar.mul(vec4(point.div(CAR_TRACE_SCALE), 1)).xyz.toVar();
+  // Sharp solar visibility for reflected pavement and the moving car.
+  // Use the original visibility query to avoid recursive relighting.
+  const secondarySun = traceFunction(([local]) => {
     const world = local.add(center);
     const visible = landscape.mountainLight.visibilityAt(world).mul(landscape.clouds.shadowAt(world)).toVar();
     If(visible.greaterThan(0.001), () => {
       const blocked = meshShadow(local, sun, sun, 0, 84, false).a;
       visible.mulAssign(blocked.oneMinus());
     });
-    return direct.mul(visible.clamp(0, 1).oneMinus());
+    return visible.clamp(0, 1);
+  }, { local: 'vec3', return: 'float' });
+  const illuminated = mesh.relitHit((point, normal, material, direction) => {
+    const light = lampReturn(point, normal, material, direction).toVar();
+    If(material.w.lessThan(-1), () => {
+      light.addAssign(material.rgb.mul(sunRGB, normal.dot(sun).max(0), secondarySun(point)));
+    });
+    return light;
+  });
+  const shadowLoss = traceFunction(([point, direct]) => {
+    const local = fromCar.mul(vec4(point.div(CAR_TRACE_SCALE), 1)).xyz;
+    return direct.mul(secondarySun(local).oneMinus());
   }, { point: 'vec3', direct: 'vec3', return: 'vec3' });
   const vehicle = { cabin: carMesh.relitCabin(shadowLoss) };
   const meshQuery = sceneQuery(illuminated, vehicle, toCar, min, max, 0.025, 0.025);
