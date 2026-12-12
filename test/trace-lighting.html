@@ -30,7 +30,7 @@ import { makeTracePass } from '../src/trace-pass.js';
 import { connectSun, filteredWave, mirrorProjection, waveNormal } from '../src/trace-water.js';
 import { cameraResponse, makeExposure } from '../src/exposure.js';
 import { makeSoftwareTrace, packTraceBVH } from '../src/software-trace.js';
-import { pavementNormal, sceneQuery } from '../src/trace-lighting.js';
+import { groundSkyShare, pavementNormal, sceneQuery } from '../src/trace-lighting.js';
 import { CAR_TRACE_SCALE } from '../src/trace-scene.js';
 import { Weather } from '../src/weather.js';
 import { frontEmission, headlightBounce } from '../src/trace-lamps.js';
@@ -67,6 +67,21 @@ async function checkFrameEdges(renderer) {
     if (toward !== 255 || above !== 255 || behind < 50 || behind > 60) {
       throw new Error('Pavement hemisphere ' + [toward,behind,above]);
     }
+    const retained = overrides => groundSkyShare({
+      sunY: float(0.205), rain: float(0), moving: float(1), up: float(1), roughness: float(0.9),
+      albedo: vec3(0.05), gap: float(2), excluded: bool(false), ...overrides,
+    });
+    material.fragmentNode = vec4(retained({}), retained({ moving: float(0) }),
+      retained({ albedo: vec3(0.5) }),
+      retained({ gap: float(0.1) }).add(retained({ excluded: bool(true) }), retained({ up: float(0) }),
+        retained({ rain: float(1) }), retained({ sunY: float(0.4) }), retained({ roughness: float(0.3) })));
+    material.needsUpdate = true;
+    new QuadMesh(material).render(renderer);
+    const [driving, still, light, excluded] = await renderer.readRenderTargetPixelsAsync(target,0,0,4,4);
+    if (Math.abs(driving-140)>1 || Math.abs(still-70)>1 || Math.abs(light-82)>1 || excluded) {
+      throw new Error('Low sun skylight ' + [driving, still, light, excluded]);
+    }
+    log('Ground retains skylight at dusk without lifting leaves or vehicle contact');
     log('Pavement relief and grazing hemisphere passed');
   } finally {
     renderer.setRenderTarget(null);
