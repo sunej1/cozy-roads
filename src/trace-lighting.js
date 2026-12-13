@@ -132,6 +132,55 @@ export function applyLightingStops(base, stops, moving) {
   return base.add(offset).mul(stops.exp2()).sub(offset).clamp(0, 65504);
 }
 
+// A single ray-grid sample can cover a whole clump of grass. Estimate its
+// lighting from compatible neighbours before magnifying it. Filter only
+// the change in exposure, leaving the scene colour and view depth intact.
+export function filterLightingStops(input, surface, motion, enabled) {
+  return Fn(() => {
+    const size = input.size().xy.toVec2().toVar();
+    const point = screenUV.mul(size).floor().toVar();
+    const center = input.load(point.toIVec2()).toVar();
+    const result = center.toVar();
+    If(enabled.and(validLightingTap(center)), () => {
+      const meta = motion.sample(screenUV).toVar();
+      const material = surface.sample(screenUV).toVar();
+      const normal = decodeNormal(material.xy).toVar();
+      const sum = vec3(0).toVar(), support = float(0).toVar();
+      const range = center.w.abs().mul(0.04).add(0.055).toVar();
+      for (let x = -1; x <= 1; x++) for (let y = -1; y <= 1; y++) {
+        if (!x && !y) continue;
+        const p = point.add(vec2(x, y)).clamp(0, size.sub(1)).toVar();
+        const tap = input.load(p.toIVec2()).toVar();
+        const uv = p.add(0.5).div(size).toVar();
+        const peer = motion.sample(uv).toVar();
+        const neighbor = surface.sample(uv).toVar();
+        const same = meta.z.lessThan(0).equal(peer.z.lessThan(0))
+          .and(meta.w.lessThan(0).equal(peer.w.lessThan(0)))
+          .and(material.z.lessThan(0).equal(neighbor.z.lessThan(0)));
+        const valid = same.and(validLightingTap(tap));
+        const separation = tap.w.sub(center.w).div(range);
+        const alignment = normal.dot(decodeNormal(neighbor.xy)).max(0).pow4();
+        const w = alignment.mul(x && y ? 0.5 : 1).div(separation.pow2().add(1)).toVar();
+        sum.addAssign(valid.select(tap.rgb.mul(w), vec3(0)));
+        support.addAssign(valid.select(w, 0));
+      }
+      // Keep small gradients and isolated surfaces. Even a large outlier
+      // retains a third of its original correction to preserve narrow highlights.
+      const mean = sum.div(support.max(0.001)).toVar();
+      const delta = mean.sub(center.rgb).abs().toVar();
+      const contrast = delta.x.max(delta.y, delta.z);
+      const blend = smoothstep(0.09, 0.8, contrast).mul(0.67, smoothstep(0.25, 2.5, support));
+      result.assign(vec4(mix(center.rgb, mean, blend), center.w));
+    });
+    return result;
+  })();
+}
+
+function validLightingTap(tap) {
+  return tap.w.lessThan(0).and(tap.w.greaterThanEqual(-65504))
+    .and(tap.rgb.abs().lessThanEqual(vec3(65504)).all());
+}
+
 // Visit every eighth of both axes exactly once per cycle. Keep each
 // sample strictly inside its stratum, including along the viewport edge.
 export function traceOffset(frame, target) {
@@ -218,6 +267,11 @@ export function makeTraceLighting(renderer, scene, camera, landscape, requestFra
     });
     return light;
   };
+  // A side window can be narrower than one ray cell. Keep part of its
+  // filtered sky reflection at grazing angles, removing the same share
+  // from the traced reflection so a missing cell never doubles the light.
+  const paneSkyShare = cosine => drivingCombined.select(
+    smoothstep(0.05, 0.26, cosine.abs()).oneMinus().mul(0.45), 0);
   const withoutProbe = Fn((_, { material }) => {
     if (!physical(material)) return output;
     let probe = specularSky.mul(glossWeight(roughness));
@@ -257,9 +311,10 @@ export function makeTraceLighting(renderer, scene, camera, landscape, requestFra
       // pick up the tint. Keep the direct glint independent of opacity.
       const weights = paneWeights.toVar();
       const glint = sunSpecular.mul(fog, weights.y.sub(weights.x));
-      const light = radiance.mul(weights.x).add(glint).toVar();
-      const alpha = weights.z.toVar();
       const eye = viewToWorld.mul(vec4(positionViewDirection, 0)).xyz;
+      const sky = specularSky.mul(glossWeight(roughness), weights.y, edge, fog, paneSkyShare(normalWorld.dot(eye)));
+      const light = radiance.mul(weights.x).add(glint, sky).toVar();
+      const alpha = weights.z.toVar();
       const local = positionWorld.sub(center);
       // Replace the straight-through contribution only over a resolved
       // drop. Keep the dry pane at total internal reflection or on a miss.
@@ -678,18 +733,18 @@ export function makeTraceLighting(renderer, scene, camera, landscape, requestFra
         const c = facing.dot(eye.negate()).clamp(0, 1);
         const pane = paneOptics(c, response.opacity).toVar();
         visibility.assign(pane.z);
-        glossLayer.assign(paneGloss(c, pane.x));
+        glossLayer.assign(paneGloss(c, pane.x).mul(paneSkyShare(c).oneMinus()));
       });
       const coating = layered.select(0, response.coat).toVar();
       const v = eye.negate();
-      // The pane lobe is narrow. Spend a second sample on the broader
-      // paint and clearcoat reflections that otherwise flash on bends.
+      // Spend a second sample on paint and clearcoat reflections.
       const painted = drivingCombined.and(sampleMotion.z.lessThan(0)).and(layered.not());
       const wetRoad = contact.and(layered.not()).and(landscape.weather.rain.greaterThan(0))
         .and(response.layer.equal(PAVEMENT_LAYER));
-      // Keep the full angular sample set on roadside metal. A single
-      // sky hit can otherwise flash white along a dark guardrail.
-      const glossySamples = painted.select(int(2), contact.and(metal).select(int(6), glossCount));
+      // Narrow panes and guardrails can flash when one sky hit replaces
+      // a dark reflection. Keep the full angular sample set on both.
+      const reflective = contact.and(metal).or(drivingCombined.and(glass));
+      const glossySamples = painted.select(int(2), reflective.select(int(6), glossCount));
       const top = vec3(0).toVar();
       const transmission = float(1).toVar();
       If(coating.greaterThan(0), () => {
@@ -754,6 +809,8 @@ export function makeTraceLighting(renderer, scene, camera, landscape, requestFra
   // Night views can be dominated by foreground scatter absent from the
   // opaque pass. Meter that same lit image after all trace bands finish.
   const full = temporal ? makeTracePass(compute(true)) : null;
+  const filtered = full && rtt(filterLightingStops(full.output, surface, motion, drivingCombined),
+    null, null, { depthBuffer: false });
   // A ray sample belongs to one surface. Resolve depth and normal edges
   // from the current camera before accumulating with motion vectors.
   const resolved = full && rtt(Fn(() => {
@@ -771,15 +828,18 @@ export function makeTraceLighting(renderer, scene, camera, landscape, requestFra
       const f = p.fract();
       for (const [x,y] of [[0,0],[0,1],[1,0],[1,1]]) {
         const at = p.floor().add(vec2(x,y)).clamp(0, size.sub(1));
-        const tap = full.output.load(at.toIVec2()).toVar();
-        // A cleared or non-finite sample contributes no correction.
-        const valid = tap.w.lessThan(0).and(tap.w.greaterThanEqual(-65504))
-          .and(tap.rgb.abs().lessThanEqual(vec3(65504)).all());
+        const tap = filtered.load(at.toIVec2()).toVar();
+        const valid = validLightingTap(tap);
         const uv = at.add(0.5, shift).div(size);
-        const peer = decodeNormal(surface.sample(uv).xy);
+        const neighbor = surface.sample(uv).toVar();
+        const peer = decodeNormal(neighbor.xy);
         const slope = tap.w.max(limit).sub(z).abs().div(z.abs().mul(0.025).add(0.035));
         const normalWeight = n.dot(peer).max(0).pow4().mul(0.96).add(0.04);
-        const sameLayer = motion.z.mul(motion.sample(uv).z).greaterThanEqual(0);
+        const neighborMotion = motion.sample(uv).toVar();
+        const sameLeaf = surface.z.lessThan(0).equal(neighbor.z.lessThan(0));
+        const samePane = motion.z.greaterThanEqual(0).or(motion.w.lessThan(0).equal(neighborMotion.w.lessThan(0)));
+        const sameLayer = motion.z.mul(neighborMotion.z).greaterThanEqual(0)
+          .and(drivingCombined.not().or(sameLeaf.and(samePane)));
         const w = (x ? f.x : f.x.oneMinus()).mul(y ? f.y : f.y.oneMinus(), normalWeight, sameLayer.select(1, 0))
           .div(slope.pow2().add(1)).toVar();
         sum.addAssign(valid.select(tap.rgb.mul(w), vec3(0)));
@@ -818,6 +878,7 @@ export function makeTraceLighting(renderer, scene, camera, landscape, requestFra
       if (reset) cinematic.resetHistory();
       cinematic.setScale(sceneScale);
       resolved.setResolutionScale(sceneScale);
+      filtered.setResolutionScale(lightingScale);
       reconstruct.value = Number(lightingScale < 1);
       if (reconstruct.value && !driving) traceOffset(sampleIndex - 1, shift.value);
       else shift.value.set(0, 0);
