@@ -15,14 +15,14 @@ import { waterLighting } from './trace-water.js';
 import { makeRearLighting } from './trace-rear.js';
 import { frontEmission, headlightBounce } from './trace-lamps.js';
 import { SCATTER_RANGE, fogTransmission, reflectionAir, solarDepth, traceAir } from './trace-air.js';
-import { PAVEMENT_LAYER, SNOW_LAYER, STONE_LAYER, coatCode, packDiffuse, unpackDiffuse, packResponse, unpackResponse } from './trace-material.js';
+import { PAVEMENT_LAYER, SNOW_LAYER, STONE_LAYER, coatCode, packDiffuse, unpackDiffuse, packResponse, unpackResponse, railFoldCode, railOcclusion, remainingSkyLoss } from './trace-material.js';
 import { cameraResponse, makeExposure } from './exposure.js';
 import { smooth } from './route.js';
 import { daylight } from './climate.js';
 import { traceFunction } from './trace-function.js';
 import { fxaa } from 'three/addons/tsl/display/FXAANode.js';
 import { AdditiveBlending, AgXToneMapping, Color, LinearMipmapLinearFilter, Matrix4, NearestFilter, NodeUpdateType, RenderPipeline, Vector2, Vector3, Vector4 } from 'three/webgpu';
-import { F_Schlick, Fn, If, Loop, attribute, clearcoat, clearcoatNormalView, clearcoatRoughness, context, diffuseColor, float, getViewPosition, int, metalness, mix, mrt, normalWorld, normalWorldGeometry, output, pass, positionView, positionViewDirection, positionWorld,
+import { F_Schlick, Fn, If, Loop, attribute, clearcoat, clearcoatNormalView, clearcoatRoughness, context, diffuseColor, float, getViewPosition, int, metalness, mix, mrt, normalGeometry, normalWorld, normalWorldGeometry, output, pass, positionGeometry, positionView, positionViewDirection, positionWorld,
   reflect, roughness, rtt, screenSize, screenUV, smoothstep, uniform, vec2, vec3, vec4, velocity } from 'three/tsl';
 import { bakeTraceScene } from './trace-radiance.js';
 import { makeSoftwareTrace } from './software-trace.js';
@@ -280,6 +280,17 @@ export function makeTraceLighting(renderer, scene, camera, landscape, requestFra
   // from the traced reflection so a missing cell never doubles the light.
   const paneSkyShare = cosine => drivingCombined.select(
     smoothstep(0.05, 0.26, cosine.abs()).oneMinus().mul(0.45), 0);
+  // The two inner faces of a guardrail can fit in one ray cell. Keep
+  // their local occlusion at scene resolution, even between ray hits.
+  const foldLayer = Fn((_, { material }) => {
+    const fold = material.userData.railFold;
+    if (!fold) return float(0);
+    // The material is shared with the flat posts and the back of the beam.
+    const slope = fold.run / Math.hypot(fold.run, fold.rise);
+    const inside = normalGeometry.z.lessThan(0).and(normalGeometry.y.abs().sub(slope).abs().lessThan(0.001));
+    const code = railFoldCode(positionGeometry.y.abs().div(fold.rise), fold);
+    return drivingCombined.and(inside).select(code, 0);
+  }, 'float')();
   const withoutProbe = Fn((_, { material }) => {
     if (!physical(material)) return output;
     let probe = specularSky.mul(glossWeight(roughness));
@@ -287,6 +298,10 @@ export function makeTraceLighting(renderer, scene, camera, landscape, requestFra
     const edge = traceCoverage(positionWorld.sub(center), landscape).mul(landscape.traceEnabled);
     if (material.userData.vehicle) probe = probe.mul(localGloss);
     let radiance = output.rgb.sub(probe.mul(fog, edge)).max(0);
+    if (material.userData.railFold) {
+      const ambient = diffuseSky.add(specularSky.mul(broadWeight(roughness)));
+      radiance = radiance.sub(ambient.mul(fog, railOcclusion(foldLayer), edge)).max(0);
+    }
     if (material.userData.plate) {
       const local = toCar.mul(vec4(positionWorld.sub(center), 1)).xyz;
       const lit = plateLight(local, plate).mul(diffuseColor.rgb, landscape.weather.beam);
@@ -343,7 +358,7 @@ export function makeTraceLighting(renderer, scene, camera, landscape, requestFra
     if (physical(material)) {
       let sunlight = sunDiffuse.add(sunSpecular).sub(lamps).max(0);
       const groundLayer = material.userData.snow ? SNOW_LAYER : material.userData.pavement ? PAVEMENT_LAYER : 0;
-      let code = float(material === landscape.rockMaterial ? STONE_LAYER : groundLayer);
+      let code = material.userData.railFold ? foldLayer : float(material === landscape.rockMaterial ? STONE_LAYER : groundLayer);
       if (material.clearcoat > 0) {
         sunlight = sunlight.mul(coatTransmission()).add(coat.sub(priorCoat).mul(clearcoat));
         code = coatCode(clearcoat, clearcoatRoughness);
@@ -382,6 +397,11 @@ export function makeTraceLighting(renderer, scene, camera, landscape, requestFra
     const broad = broadWeight(roughness, material.leafCoverage?.greaterThan(0.5));
     const ambient = diffuseSky.add(specularSky.mul(broad));
     const sky = material.clearcoat > 0 ? ambient.mul(coatTransmission()) : ambient;
+    if (material.userData.railFold) {
+      const edge = traceCoverage(positionWorld.sub(center), landscape).mul(landscape.traceEnabled);
+      const open = railOcclusion(foldLayer).mul(edge).oneMinus();
+      return packDiffuse(diffuseColor.rgb, sky.mul(fog, open), withoutProbe.rgb);
+    }
     return packDiffuse(diffuseColor.rgb, sky.mul(fog), withoutProbe.rgb);
   }, 'vec3');
   const targets = {
@@ -681,7 +701,7 @@ export function makeTraceLighting(renderer, scene, camera, landscape, requestFra
       });
       // Weight the fraction of blocked sky per channel. Only the diffuse
       // environment term can be removed, even on glowing or directly lit paint.
-      const lost = indirect.mul(occluded.div(open.max(0.00001)).min(1)).toVar();
+      const blockedSky = occluded.div(open.max(0.00001)).min(1).toVar();
       // Contact rays contribute to every lobe that shares this hemisphere.
       // Normalize once so the rough reflection cannot gain energy as the
       // four extra samples fade in beside the car.
@@ -787,7 +807,9 @@ export function makeTraceLighting(renderer, scene, camera, landscape, requestFra
       // Rounding a fully occluded surface must never erase independent
       // glossy paths or double-subtract the part shadowed by the sun.
       const attenuation = visibility.mul(transmission, sampleMotion.z.abs()).toVar();
-      const removed = lost.mul(confidence, layered.select(attenuation, 1)).min(sampleBase.rgb.sub(shadowed).max(0));
+      const fold = contact.and(metal).and(layered.not()).select(railOcclusion(response.layer), 0).toVar();
+      const lost = remainingSkyLoss(indirect, blockedSky.mul(confidence), fold, edge);
+      const removed = lost.mul(layered.select(attenuation, 1)).min(sampleBase.rgb.sub(shadowed).max(0));
       delta.assign(delta.mul(attenuation).sub(removed).add(
         specular.mul(transmission).add(top).mul(sampleMotion.z.abs(), sampleMotion.z.lessThan(0).select(localGloss, 1))).sub(shadowed).mul(edge));
     });
@@ -831,6 +853,9 @@ export function makeTraceLighting(renderer, scene, camera, landscape, requestFra
       const p = screenUV.mul(size).sub(0.5, shift).toVar();
       const sum = vec3(0).toVar(), weight = float(0).toVar();
       const n = decodeNormal(surface.xy).toVar();
+      // Packed metalness codes 64–127 start at half-float 1.0. Keep
+      // exposure on the same metal face instead of crossing the fold.
+      const metal = drivingCombined.and(surface.w.greaterThanEqual(1)).and(motion.z.greaterThan(0)).toVar();
       // Beyond the fog march the correction describes the same column
       // of air, even if the next pixel hits a much farther mountain.
       // Bound the filter distance only. Keep the real depth for TAA.
@@ -845,7 +870,9 @@ export function makeTraceLighting(renderer, scene, camera, landscape, requestFra
         const neighbor = surface.sample(uv).toVar();
         const peer = decodeNormal(neighbor.xy);
         const slope = tap.w.max(limit).sub(z).abs().div(z.abs().mul(0.025).add(0.035));
-        const normalWeight = n.dot(peer).max(0).pow4().mul(0.96).add(0.04);
+        const alignment = n.dot(peer).max(0).pow4().toVar();
+        const normalWeight = metal.select(neighbor.w.greaterThanEqual(1).select(alignment.pow4(), 0),
+          alignment.mul(0.96).add(0.04));
         const neighborMotion = motion.sample(uv).toVar();
         const sameLeaf = surface.z.lessThan(0).equal(neighbor.z.lessThan(0));
         const samePane = motion.z.greaterThanEqual(0).or(motion.w.lessThan(0).equal(neighborMotion.w.lessThan(0)));
@@ -859,7 +886,7 @@ export function makeTraceLighting(renderer, scene, camera, landscape, requestFra
         sum.addAssign(valid.select(tap.rgb.mul(w), vec3(0)));
         weight.addAssign(valid.select(w, 0));
       }
-      const stops = sum.div(weight.max(0.008)).toVar();
+      const stops = sum.div(weight.max(metal.select(0.15, 0.008))).toVar();
       result.assign(applyLightingStops(base.rgb, stops, landscape.traceMotion));
     });
     return vec4(result, 1);

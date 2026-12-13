@@ -69,8 +69,29 @@ export function coatCode(strength, rough) {
   return coat.greaterThan(0).select(coat.mul(16).add(rough.clamp(0,1).sqrt().mul(15).round()), float(0));
 }
 
-// Zero-strength coatings have no roughness response. Reserve one of their
-// unused codes each for snow, pavement and stone. Glass still uses all 128 codes.
+// With no coating the low four bits are free. Glass still uses all 128
+// codes, so the layer is only interpreted on opaque objects.
 export const SNOW_LAYER = 1;
 export const PAVEMENT_LAYER = 2;
 export const STONE_LAYER = 3;
+
+// Diffuse view factor from one long flat strip to its opposite fold.
+// u runs from the crease to the lip. Integrating over the length leaves
+// just the two endpoint directions in the cross section.
+export function railFoldCode(u, { rise, run }) {
+  const cosine = (run * run - rise * rise) / (run * run + rise * rise);
+  const offset = float(cosine).sub(u.clamp(0, 1));
+  const projection = offset.div(offset.pow2().add(1 - cosine * cosine).sqrt());
+  // Round the blocked fraction (1 + projection) / 2 in steps of 5%.
+  return projection.add(1).mul(10).round().clamp(4, 15);
+}
+
+export function railOcclusion(layer) {
+  return layer.greaterThanEqual(4).and(layer.lessThan(16)).select(layer.mul(0.05), 0);
+}
+
+// A ray measures total occlusion, including the fold already shaded in
+// the base pass. Restore the original sky term and apply only the difference.
+export function remainingSkyLoss(sky, blocked, fold, edge) {
+  return sky.mul(blocked.sub(fold)).div(fold.mul(edge).oneMinus());
+}

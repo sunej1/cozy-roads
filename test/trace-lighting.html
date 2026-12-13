@@ -25,7 +25,7 @@ import { fogSunResponse, fogTransmission, reflectionAir, scatteredBeam, scattere
 import { makeSky, skyEnvironment } from '../src/landscape.js';
 import { terrainReflections } from '../src/trace-horizon.js';
 import { glossyLobe, paneOptics, vehicleReflection } from '../src/trace-gloss.js';
-import { PAVEMENT_LAYER, SNOW_LAYER, STONE_LAYER, coatCode, packDiffuse, unpackDiffuse, packResponse, unpackResponse } from '../src/trace-material.js';
+import { PAVEMENT_LAYER, SNOW_LAYER, STONE_LAYER, coatCode, packDiffuse, unpackDiffuse, packResponse, unpackResponse, railFoldCode, railOcclusion, remainingSkyLoss } from '../src/trace-material.js';
 import { makeTracePass } from '../src/trace-pass.js';
 import { connectSun, filteredWave, mirrorProjection, waveNormal } from '../src/trace-water.js';
 import { cameraResponse, makeExposure } from '../src/exposure.js';
@@ -1551,6 +1551,25 @@ async function checkDiffuse(renderer) {
     const layerError = await renderer.readRenderTargetPixelsAsync(target, 0, 0, 128, 128);
     if (layerError.some(e => e > 1)) throw new Error('Lost the coating or glass response');
     log('All coating, glass and solar blue pairs passed');
+
+    // Sweep the fold and local-field fade independently. Recover the
+    // traced result even if the precomputed shadow was too strong.
+    unpack.fragmentNode = Fn(() => {
+      const shape = { rise: 0.06, run: 0.085 };
+      const fold = railOcclusion(railFoldCode(v.x, shape));
+      const blocked = vec3(0, 0.55, 1), edge = v.y;
+      const base = vec3(fold.mul(edge).oneMinus());
+      const loss = remainingSkyLoss(base, blocked, fold, edge);
+      const error = base.sub(loss.mul(edge)).sub(blocked.mul(edge).oneMinus()).abs();
+      const endpoints = railFoldCode(float(0), shape).sub(13).abs()
+        .add(railFoldCode(float(1), shape).sub(4).abs(), railOcclusion(float(STONE_LAYER)), railOcclusion(float(16)));
+      return vec4(error, endpoints).mul(100);
+    })();
+    unpack.needsUpdate = true;
+    new QuadMesh(unpack).render(renderer);
+    const foldError = await renderer.readRenderTargetPixelsAsync(target, 0, 0, 128, 128);
+    if (foldError.some(e => e > 1)) throw new Error('Guardrail occlusion counted twice');
+    log('Guardrail occlusion matched traced energy across the field fade');
   } finally {
     renderer.setRenderTarget(null);
     pack.dispose();

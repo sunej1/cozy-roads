@@ -175,8 +175,10 @@ function postPart(width, height, depth, y, tint, lens = false) {
 
 function makeBeam() {
   const profile = new THREE.Shape();
-  const folds = [[-0.06, 0.13], [0.061, 0.108], [0.067, 0.06], [-0.018, 0.0],
-    [0.067, -0.06], [0.061, -0.108], [-0.06, -0.13]];
+  const lip = 0.067, crease = -0.018, rise = 0.06;
+  railMaterial.userData.railFold = { rise, run: lip - crease };
+  const folds = [[-0.06, 0.13], [0.061, 0.108], [lip, rise], [crease, 0],
+    [lip, -rise], [0.061, -0.108], [-0.06, -0.13]];
   profile.moveTo(...folds[0]);
   for (const point of folds.slice(1)) profile.lineTo(...point);
   for (const [x, y] of [...folds].reverse()) profile.lineTo(x - 0.017, y);
