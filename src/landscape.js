@@ -276,6 +276,20 @@ export function makeWater(sunVisibility, gravelMap, bedrock, skyRadiance, sunlig
     const horizon = mix(banks.x, banks.y, smoothstep(-0.12, 0.12, ray.x)).mul(ray.x.abs());
     return mix(bankTint, skyRadiance(ray), smoothstep(-0.08, 0.11, ray.y.sub(horizon)));
   };
+  // Outside the triangle field, the reflected bank misses the stone
+  // sitting in front of it. Approximate that silhouette with the same
+  // obstacle used by the wake. Undo the bend in the channel coordinates
+  // and work in radii, with the rock centre 0.32 radii below the water.
+  const dz = obstacle.x.sub(cellStation);
+  const dx = cross.add(dz.mul(flow.x, downstream).div(flow.y.abs().max(0.1)));
+  const offset = vec3(dx.div(radius), 0.32, dz.div(radius));
+  const ray = direction.normalize();
+  const alongRay = dot(offset, ray).negate().max(0);
+  const miss = offset.add(ray.mul(alongRay)).length();
+  // Soften the irregular rim and bound the approximation to the local
+  // reach. At grazing angles the far bank can still show through a wave.
+  const stoneCover = smoothstep(0.65, 1.25, miss).oneMinus().mul(stoneInfluence,
+    smoothstep(1.05, 3.2, alongRay).oneMinus(), smoothstep(0.32, 0.65, view.y).oneMinus(), 0.76);
   const cheapReflection = environment(direction);
   // The reflected sky contains an HDR solar disc. Resolve its highlight once through the wave normal.
   const limitDisc = light => light.div(light.r.max(light.g).max(light.b).sub(0.9).max(0).mul(0.62).add(1));
@@ -291,7 +305,9 @@ export function makeWater(sunVisibility, gravelMap, bedrock, skyRadiance, sunlig
     const fallback = mix(mix(body.mul(airTint), surfaceReflection(reflection, waterNormal, direction), reflectionWeight), color('#cfdbcf').mul(airTint), currentFoam)
       .add(color('#ffdfb4').mul(glint, airTint));
     surface.colorNode = Fn((_, { context }) => context.traceWater?.({
-      fallback, position: positionWorld, view, depth, clock, flow, current, wind,
+      // The water solver fades out this fallback as live hits take over.
+      fallback: fallback.mul(stoneCover.mul(context.traceMotion).oneMinus()),
+      position: positionWorld, view, depth, clock, flow, current, wind,
       normal: waterNormal, gravelMap, foam: currentFoam,
       rockAt: (p, n, footprint) => boulderColor(p, n, bedrock, footprint.mul(0.57 * bedrock.image.width).max(1).log2()),
       reflection: (n, width) => {
