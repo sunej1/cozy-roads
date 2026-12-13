@@ -15,7 +15,7 @@ import { waterLighting } from './trace-water.js';
 import { makeRearLighting } from './trace-rear.js';
 import { frontEmission, headlightBounce } from './trace-lamps.js';
 import { SCATTER_RANGE, fogTransmission, reflectionAir, solarDepth, traceAir } from './trace-air.js';
-import { PAVEMENT_LAYER, SNOW_LAYER, coatCode, packDiffuse, unpackDiffuse, packResponse, unpackResponse } from './trace-material.js';
+import { PAVEMENT_LAYER, SNOW_LAYER, STONE_LAYER, coatCode, packDiffuse, unpackDiffuse, packResponse, unpackResponse } from './trace-material.js';
 import { cameraResponse, makeExposure } from './exposure.js';
 import { smooth } from './route.js';
 import { daylight } from './climate.js';
@@ -334,7 +334,8 @@ export function makeTraceLighting(renderer, scene, camera, landscape, requestFra
   const materialResponse = Fn((_, { material }) => {
     if (physical(material)) {
       let sunlight = sunDiffuse.add(sunSpecular).sub(lamps).max(0);
-      let code = float(material.userData.snow ? SNOW_LAYER : material.userData.pavement ? PAVEMENT_LAYER : 0);
+      const groundLayer = material.userData.snow ? SNOW_LAYER : material.userData.pavement ? PAVEMENT_LAYER : 0;
+      let code = float(material === landscape.rockMaterial ? STONE_LAYER : groundLayer);
       if (material.clearcoat > 0) {
         sunlight = sunlight.mul(coatTransmission()).add(coat.sub(priorCoat).mul(clearcoat));
         code = coatCode(clearcoat, clearcoatRoughness);
@@ -621,10 +622,11 @@ export function makeTraceLighting(renderer, scene, camera, landscape, requestFra
       const contact = drivingCombined.and(sampleMotion.z.greaterThan(0));
       const detailLevel = contact.select(smoothstep(0.45, 1.8, gap).oneMinus()
         .mul(smoothstep(0.25, 0.65, facing.y)), float(0)).toVar();
-      // Two directions can both land under a guardrail and leave a
-      // dark stripe on the snow. Keep the extra cones on that layer.
-      const snow = contact.and(landscape.winter.greaterThan(0)).and(layered.not()).and(response.layer.equal(SNOW_LAYER));
-      const diffuseCount = snow.select(int(4), rayCount).toVar();
+      // A small stone can occupy just one cell with no compatible neighbours.
+      // Both directions can hit the ground beside it, or a rail above snow.
+      const snow = landscape.winter.greaterThan(0).and(response.layer.equal(SNOW_LAYER));
+      const extra = contact.and(layered.not()).and(snow.or(response.layer.equal(STONE_LAYER)));
+      const diffuseCount = extra.select(int(4), rayCount).toVar();
       const sampleCount = diffuseCount.add(detailLevel.greaterThan(0).select(int(contactRays), int(0))).toVar();
       const totalWeight = float(diffuseCount).add(detailLevel.mul(contactRays)).toVar();
       // Integrate a cosine-weighted hemisphere. A hit replaces the corresponding
