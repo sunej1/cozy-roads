@@ -25,7 +25,7 @@ import { fogSunResponse, fogTransmission, reflectionAir, scatteredBeam, scattere
 import { makeSky, skyEnvironment } from '../src/landscape.js';
 import { terrainReflections } from '../src/trace-horizon.js';
 import { glossyLobe, paneOptics, vehicleReflection } from '../src/trace-gloss.js';
-import { PAVEMENT_LAYER, SNOW_LAYER, SMALL_PROP_LAYER, coatCode, packDiffuse, unpackDiffuse, packResponse, unpackResponse, railFoldCode, railOcclusion, remainingSkyLoss } from '../src/trace-material.js';
+import { PAVEMENT_LAYER, SNOW_LAYER, SMALL_PROP_LAYER, bladeHeightCode, bladeStops, coatCode, packDiffuse, unpackDiffuse, packResponse, unpackResponse, railFoldCode, railOcclusion, remainingSkyLoss } from '../src/trace-material.js';
 import { makeTracePass } from '../src/trace-pass.js';
 import { connectSun, filteredWave, mirrorProjection, waveNormal } from '../src/trace-water.js';
 import { cameraResponse, makeExposure } from '../src/exposure.js';
@@ -181,29 +181,32 @@ async function checkSparseLighting(renderer) {
     // Their weights test exposure rejection and the two foliage ranges.
     const guide = map();
     try {
-      const wide = filterLightingStops(texture(light), texture(surface), texture(motion),
-        enabled.greaterThan(0), texture(guide));
-      material.fragmentNode = vec4(wide.rgb, wide.w.mul(-0.125));
-      material.needsUpdate = true;
-      for (const mode of ['flat', 'grass', 'canopy', 'vehicle', 'glass', 'rail', 'stripe', 'gloss', 'invalid', 'off']) {
-        for (let i = 0; i < 9; i++) {
-          const center = i === 4;
-          const value = center || mode === 'flat' ? 0.7 : i % 2 ? 0.95 : 0.3;
-          light.image.data.set([value, value, !center && mode === 'invalid' ? NaN : value, i % 2 ? -20 : -4], i * 4);
-          const green = mode === 'rail' ? 1 : mode === 'stripe' ? -0.5 : 0.5;
-          surface.image.data.set([0, 0, mode === 'gloss' ? 1 : mode === 'stripe' ? 3 : -3, green], i * 4);
-          motion.image.data.set([0, 0, mode === 'vehicle' ? -1 : 1, mode === 'glass' ? -4 : 0], i * 4);
-          guide.image.data.set([0, 0, 0, mode === 'grass' ? -1 : 1], i * 4);
-        }
-        for (const map of [light, surface, motion, guide]) map.needsUpdate = true;
-        enabled.value = Number(mode !== 'off');
-        quad.render(renderer);
-        const pixels = await renderer.readRenderTargetPixelsAsync(target, 0, 0, 3, 3);
-        const width = mode === 'grass' ? 0.5 : 0.095;
-        const corners = ['grass', 'canopy'].includes(mode) ? 2 / (1 + (0.4 / width) ** 2) : 0;
-        const expected = 255 * (0.7 + 0.3 * corners) / (1 + corners);
-        if (pixels.slice(16, 19).some(v => Math.abs(v - expected) > 1) || Math.abs(pixels[19] - 128) > 1) {
-          throw new Error('Wide lighting ' + mode + ' ' + pixels.slice(16, 20));
+      for (const stride of [2, 4]) {
+        const wide = filterLightingStops(texture(light), texture(surface), texture(motion),
+          enabled.greaterThan(0), texture(guide), stride);
+        material.fragmentNode = vec4(wide.rgb, wide.w.mul(-0.125));
+        material.needsUpdate = true;
+        for (const mode of ['flat', 'grass', 'canopy', 'vehicle', 'glass', 'rail', 'stripe', 'gloss', 'invalid', 'off']) {
+          for (let i = 0; i < 9; i++) {
+            const center = i === 4;
+            const value = center || mode === 'flat' ? 0.7 : i % 2 ? 0.95 : 0.3;
+            light.image.data.set([value, value, !center && mode === 'invalid' ? NaN : value, i % 2 ? -20 : -4], i * 4);
+            const green = mode === 'rail' ? 1 : mode === 'stripe' ? -0.5 : 0.5;
+            surface.image.data.set([0, 0, mode === 'gloss' ? 1 : mode === 'stripe' ? 3 : -3, green], i * 4);
+            motion.image.data.set([0, 0, mode === 'vehicle' ? -1 : 1, mode === 'glass' ? -4 : 0], i * 4);
+            guide.image.data.set([0, 0, 0, mode === 'grass' ? -1 : 1], i * 4);
+          }
+          for (const map of [light, surface, motion, guide]) map.needsUpdate = true;
+          enabled.value = Number(mode !== 'off');
+          quad.render(renderer);
+          const pixels = await renderer.readRenderTargetPixelsAsync(target, 0, 0, 3, 3);
+          const width = stride === 4 ? 0.22 : mode === 'grass' ? 0.5 : 0.095;
+          const active = mode === 'grass' || (stride === 2 && mode === 'canopy');
+          const corners = active ? 2 / (1 + (0.4 / width) ** 2) : 0;
+          const expected = 255 * (0.7 + 0.3 * corners) / (1 + corners);
+          if (pixels.slice(16, 19).some(v => Math.abs(v - expected) > 1) || Math.abs(pixels[19] - 128) > 1) {
+            throw new Error('Wide lighting ' + stride + ' ' + mode + ' ' + pixels.slice(16, 20));
+          }
         }
       }
       log('Wide lighting preserved canopy contrast, reflection layers and view depth');
@@ -1603,6 +1606,27 @@ async function checkDiffuse(renderer) {
     const sunError = await renderer.readRenderTargetPixelsAsync(target, 0, 0, 128, 128);
     if (sunError.some(e => e > 1)) throw new Error('Solar attachment lost data');
     log('All 16384 response and solar light pairs passed');
+    // Cover all twelve grass heights and every blue sunlight code. Height
+    // must never enable a coating or darken an untagged flower.
+    const level = v.x.mul(11).round().div(11);
+    pack.fragmentNode = Fn(() => vec4(packResponse(float(0.95), float(0), vec3(v.y),
+      bool(true), bladeHeightCode(level.mul(0.64))), 1))();
+    unpack.fragmentNode = Fn(() => {
+      const sample = texture(field.texture, screenUV).rgb;
+      const data = unpackResponse(sample);
+      const stops = bladeStops(sample.z.negate());
+      const flower = packResponse(float(0.93), float(0), vec3(v.y), bool(true));
+      return vec4(stops.sub(level.sub(0.5).mul(0.48)), data.sun.b.sub(v.y),
+        data.coat, bladeStops(flower.z.negate())).abs().mul(100);
+    })();
+    pack.needsUpdate = unpack.needsUpdate = true;
+    renderer.setRenderTarget(field);
+    new QuadMesh(pack).render(renderer);
+    renderer.setRenderTarget(target);
+    new QuadMesh(unpack).render(renderer);
+    const bladeError = await renderer.readRenderTargetPixelsAsync(target, 0, 0, 128, 128);
+    if (bladeError.some(e => e > 1)) throw new Error('Blade lighting changed material response');
+    log('Grass height preserved sunlight, coating and flower lighting');
     // Sweep every roughness and green sun value on retroreflective paint.
     pack.fragmentNode = Fn(() => vec4(packResponse(v.x, float(0), vec3(v.y), null, float(PAVEMENT_LAYER), true), 1))();
     unpack.fragmentNode = Fn(() => {

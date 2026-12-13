@@ -647,6 +647,8 @@ export class WorldView {
       this.seasonalGround.material, this.seasonalGround.flightMaterial]) {
       material.userData.traceDetail = true;
     }
+    // Only the clumps and individual blades share the same local height scale.
+    grassMaterial.userData.traceBlade = bladeMaterial.userData.traceBlade = true;
     aspenMaterial.leafCoverage = bark.select(0, 1);
     const backlight = dot(positionWorld.sub(cameraPosition).normalize(), this.sunDirection).max(0).pow(3);
     for (const material of [grassMaterial, grassImpostor.material, bladeMaterial, flowerMaterial, aspenMaterial, ...broadleafSpecies.map(species => this.treeImpostors[species].material)]) {

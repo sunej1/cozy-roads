@@ -75,6 +75,18 @@ export const SNOW_LAYER = 1;
 export const PAVEMENT_LAYER = 2;
 export const SMALL_PROP_LAYER = 3; // Loose stones and reflective roadside markers.
 
+// On uncoated grass, codes 4–15 hold the height above the root. The
+// renderer distinguishes these from rail folds by the cutout and leaf flags.
+export function bladeHeightCode(height) {
+  return height.div(0.64).clamp(0, 1).mul(11).round().add(4);
+}
+
+export function bladeStops(alpha) {
+  const code = channel(alpha.abs()).mod(128);
+  const tip = code.sub(4).div(11);
+  return code.greaterThanEqual(4).and(code.lessThan(16)).select(tip.sub(0.5).mul(0.48), 0);
+}
+
 // Diffuse view factor from one long flat strip to its opposite fold.
 // u runs from the crease to the lip. Integrating over the length leaves
 // just the two endpoint directions in the cross section.

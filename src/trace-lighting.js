@@ -15,7 +15,7 @@ import { waterLighting } from './trace-water.js';
 import { makeRearLighting } from './trace-rear.js';
 import { frontEmission, headlightBounce } from './trace-lamps.js';
 import { SCATTER_RANGE, fogTransmission, reflectionAir, solarDepth, traceAir } from './trace-air.js';
-import { PAVEMENT_LAYER, SNOW_LAYER, SMALL_PROP_LAYER, coatCode, packDiffuse, unpackDiffuse, packResponse, unpackResponse, railFoldCode, railOcclusion, remainingSkyLoss } from './trace-material.js';
+import { PAVEMENT_LAYER, SNOW_LAYER, SMALL_PROP_LAYER, bladeHeightCode, bladeStops, coatCode, packDiffuse, unpackDiffuse, packResponse, unpackResponse, railFoldCode, railOcclusion, remainingSkyLoss } from './trace-material.js';
 import { cameraResponse, makeExposure } from './exposure.js';
 import { smooth } from './route.js';
 import { daylight } from './climate.js';
@@ -152,9 +152,8 @@ export function applyLightingStops(base, stops, moving) {
 // A single ray-grid sample can cover a whole clump of grass. Estimate its
 // lighting from compatible neighbours before magnifying it. Filter only
 // the change in exposure, leaving the scene colour and view depth intact.
-export function filterLightingStops(input, surface, motion, enabled, wideGuide = null) {
-  // The pigment guide is only needed for the second scale.
-  const stride = wideGuide ? 2 : 1;
+export function filterLightingStops(input, surface, motion, enabled, wideGuide = null, stride = wideGuide ? 2 : 1) {
+  const coarse = stride === 4;
   return Fn(() => {
     const size = input.size().xy.toVec2().toVar();
     const point = screenUV.mul(size).floor().toVar();
@@ -171,7 +170,9 @@ export function filterLightingStops(input, surface, motion, enabled, wideGuide =
     const matte = vehicle.not().and(meta.w.equal(0)).and(metal.not())
       .and(material.w.greaterThan(0)).and(leaf.or(material.z.greaterThanEqual(3))).toVar();
     // Keep glossy roads, lane markings and reflections on the near pass.
-    const active = wideGuide ? enabled.and(matte).and(meta.z.greaterThan(0)) : enabled;
+    const grass = wideGuide && leaf.and(wideGuide.sample(screenUV).a.lessThan(0));
+    const diffuse = enabled.and(matte).and(meta.z.greaterThan(0));
+    const active = coarse ? diffuse.and(grass) : wideGuide ? diffuse : enabled;
     If(active.and(validLightingTap(center)), () => {
       const normal = decodeNormal(material.xy).toVar();
       // Count the center once. A contrast threshold leaves weak outliers
@@ -180,8 +181,7 @@ export function filterLightingStops(input, surface, motion, enabled, wideGuide =
       // Compare neighbouring exposure changes, with a tighter
       // range on tree crowns so sunlit leaves do not fill their shadows.
       // Negative pigment alpha tags the moving ground cutouts.
-      const width = wideGuide ? leaf.and(wideGuide.sample(screenUV).a.greaterThanEqual(0))
-        .select(0.095, 0.5).toVar() : null;
+      const width = coarse ? float(0.22) : wideGuide ? leaf.and(grass.not()).select(0.095, 0.5).toVar() : null;
       const range = center.w.abs().mul(matte.select(0.10, vehicle.select(0.025, 0.04))).add(0.055).toVar();
       for (let x = -1; x <= 1; x++) for (let y = -1; y <= 1; y++) {
         if (!x && !y) continue;
@@ -472,6 +472,7 @@ export function makeTraceLighting(renderer, scene, camera, landscape, requestFra
       const groundLayer = material.userData.snow ? SNOW_LAYER : material.userData.pavement ? PAVEMENT_LAYER : 0;
       const small = material === landscape.rockMaterial || material.userData.retro === 'sheet';
       let code = material.userData.railFold ? foldLayer : float(small ? SMALL_PROP_LAYER : groundLayer);
+      if (material.userData.traceBlade) code = drivingCombined.select(bladeHeightCode(positionGeometry.y), code);
       if (material.clearcoat > 0) {
         sunlight = sunlight.mul(coatTransmission()).add(coat.sub(priorCoat).mul(clearcoat));
         code = coatCode(clearcoat, clearcoatRoughness);
@@ -724,6 +725,18 @@ export function makeTraceLighting(renderer, scene, camera, landscape, requestFra
   const integrateGloss = glossyLobe(glossy, distant, method, radial, broadCones);
   const detail = detailQuery(base, pigment, depth, clip, projection, viewToWorld);
   const shift = uniform(new Vector2());
+  // A ray cell spans many blades. Remove the estimated root-to-tip
+  // gradient before filtering and restore it on the actual blade. A
+  // matching sample then reconstructs the original exposure exactly.
+  const bladeDetail = (face, alpha, meta, z) => {
+    const detail = float(0).toVar();
+    If(drivingCombined.and(face.z.lessThan(0)).and(alpha.lessThan(0))
+      .and(meta.z.greaterThan(0)).and(meta.w.equal(0)), () => {
+      detail.assign(bladeStops(alpha).mul(meta.z, smoothstep(18, 30, z.negate()).oneMinus()));
+    });
+    return detail;
+  };
+
   const compute = fullResolution => Fn(() => {
     // Select one actual G-buffer pixel per stratum. A filtered HDR
     // colour paired with another surface's packed material produces
@@ -770,9 +783,12 @@ export function makeTraceLighting(renderer, scene, camera, landscape, requestFra
       const snow = landscape.winter.greaterThan(0).and(response.layer.equal(SNOW_LAYER));
       const extra = contact.and(layered.not()).and(snow.or(response.layer.equal(SMALL_PROP_LAYER)).or(metal));
       const foliage = contact.and(response.leaf);
+      const tuft = foliage.and(samplePigment.a.lessThan(0));
       const crown = foliage.and(samplePigment.a.greaterThanEqual(0));
       const coneShare = crown.select(canopyConeShare(sun.y, eye.dot(sun), landscape.weather.rain), 0).toVar();
-      const diffuseCount = extra.or(foliage).select(int(4), rayCount).toVar();
+      // Cover two sets of four directions on grass and flowers. A single
+      // post can hide much of the sky over one side of a clump.
+      const diffuseCount = tuft.select(int(8), extra.or(foliage).select(int(4), rayCount)).toVar();
       const sampleCount = diffuseCount.add(detailLevel.greaterThan(0).select(int(contactRays), int(0))).toVar();
       const totalWeight = float(diffuseCount).add(detailLevel.mul(contactRays)).toVar();
       // Integrate a cosine-weighted hemisphere. A hit replaces the corresponding
@@ -789,9 +805,9 @@ export function makeTraceLighting(renderer, scene, camera, landscape, requestFra
           tangent.mul(angle.cos()).add(bitangent.mul(angle.sin())).mul(r2.sqrt())).normalize().toVar();
         const hit = vec4(0).toVar();
         // A broad cone alone misses nearby blockers. Using only mesh hits
-        // treats the simplified crown as solid. Alternate across the four
-        // radial strata and keep a third near ray for thin grass cutouts.
-        const nearLeaf = foliage.and(i.mod(2).equal(1).or(samplePigment.a.lessThan(0).and(i.equal(2))));
+        // treats the simplified crown as solid. Trace nearby geometry for
+        // three of each four grass directions and every other crown ray.
+        const nearLeaf = tuft.select(i.mod(4).greaterThan(0), crown.and(i.mod(2).equal(1)));
         If(method.equal(2).and(landscape.traceMotion.equal(0).or(additional).or(metal).or(nearLeaf.and(coneShare.lessThan(1)))), () => {
           // Split the path: triangle detail for nearby contacts, filtered radiance further away.
           hit.assign(meshQuery(pos, facing, dir, 0, 5, false));
@@ -941,7 +957,8 @@ export function makeTraceLighting(renderer, scene, camera, landscape, requestFra
     if (fullResolution) {
       const air = traceAir(landscape, sampleView, viewToWorld, sunRGB, sunOcclusion, phase, beamQuery, skyRGB, voxels.trace, sunDepth, rear, fromCar, airSteps).toVar();
       const lit = sampleBase.rgb.add(delta).mul(air.a).add(air.rgb).clamp(0, 65504).toVar();
-      const relative = lightingStops(sampleBase.rgb, lit, landscape.traceMotion);
+      const relative = lightingStops(sampleBase.rgb, lit, landscape.traceMotion)
+        .sub(bladeDetail(sampleSurface, samplePigment.a, sampleMotion, sampleView.z));
       return reconstruct.greaterThan(0).select(vec4(relative, sampleView.z), vec4(lit, 1));
     }
     // Upsample the relative change in lighting. A bright leaf must not dye an adjacent dark pixel.
@@ -967,11 +984,13 @@ export function makeTraceLighting(renderer, scene, camera, landscape, requestFra
   // Night views can be dominated by foreground scatter absent from the
   // opaque pass. Meter that same lit image after all trace bands finish.
   const full = temporal ? makeTracePass(compute(true)) : null;
-  // Two à-trous scales on the small ray grid. The second reads
-  // the already filtered estimates at two-cell intervals.
+  // À-trous filtering on the ray grid. The final, four-cell pass only
+  // smooths the residual lighting on moving ground cutouts.
   const near = full && rtt(filterLightingStops(full.output, surface, motion, drivingCombined),
     null, null, { depthBuffer: false });
-  const filtered = full && rtt(filterLightingStops(near, surface, motion, drivingCombined, pigment),
+  const wide = full && rtt(filterLightingStops(near, surface, motion, drivingCombined, pigment),
+    null, null, { depthBuffer: false });
+  const filtered = full && rtt(filterLightingStops(wide, surface, motion, drivingCombined, pigment, 4),
     null, null, { depthBuffer: false });
   // A ray sample belongs to one surface. Resolve depth and normal edges
   // from the current camera before accumulating with motion vectors.
@@ -980,7 +999,8 @@ export function makeTraceLighting(renderer, scene, camera, landscape, requestFra
     If(reconstruct.greaterThan(0), () => {
       const stops = resolveLightingStops(filtered, surface, motion, shift, view.z,
         drivingCombined, landscape.weather, pigment.a.lessThan(0));
-      result.assign(applyLightingStops(base.rgb, stops, landscape.traceMotion));
+      const detail = bladeDetail(surface, pigment.a, motion, view.z);
+      result.assign(applyLightingStops(base.rgb, stops.add(detail), landscape.traceMotion));
     });
     return vec4(result, 1);
   })(), null, null, { depthBuffer: false, generateMipmaps: true, minFilter: LinearMipmapLinearFilter });
@@ -1013,6 +1033,7 @@ export function makeTraceLighting(renderer, scene, camera, landscape, requestFra
       cinematic.setScale(sceneScale);
       resolved.setResolutionScale(sceneScale);
       near.setResolutionScale(lightingScale);
+      wide.setResolutionScale(lightingScale);
       filtered.setResolutionScale(lightingScale);
       reconstruct.value = Number(lightingScale < 1);
       if (reconstruct.value && !driving) traceOffset(sampleIndex - 1, shift.value);
