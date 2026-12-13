@@ -74,6 +74,9 @@ export function coatCode(strength, rough) {
 export const SNOW_LAYER = 1;
 export const PAVEMENT_LAYER = 2;
 export const SMALL_PROP_LAYER = 3; // Loose stones and reflective roadside markers.
+// Only on opaque, nonmetallic scenery without leaf transmission.
+// Grass and rail folds reuse this value in different material classes.
+export const CONIFER_LAYER = 4;
 
 // On uncoated grass, codes 4–15 hold the height above the root. The
 // renderer distinguishes these from rail folds by the cutout and leaf flags.

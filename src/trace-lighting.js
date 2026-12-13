@@ -15,7 +15,7 @@ import { waterLighting } from './trace-water.js';
 import { makeRearLighting } from './trace-rear.js';
 import { frontEmission, headlightBounce } from './trace-lamps.js';
 import { SCATTER_RANGE, fogTransmission, reflectionAir, solarDepth, traceAir } from './trace-air.js';
-import { PAVEMENT_LAYER, SNOW_LAYER, SMALL_PROP_LAYER, bladeHeightCode, bladeLayer, bladeStops, coatCode, packDiffuse, unpackDiffuse, packResponse, unpackResponse, railFoldCode, railOcclusion, remainingSkyLoss } from './trace-material.js';
+import { PAVEMENT_LAYER, SNOW_LAYER, SMALL_PROP_LAYER, CONIFER_LAYER, bladeHeightCode, bladeLayer, bladeStops, coatCode, packDiffuse, unpackDiffuse, packResponse, unpackResponse, railFoldCode, railOcclusion, remainingSkyLoss } from './trace-material.js';
 import { cameraResponse, makeExposure } from './exposure.js';
 import { smooth } from './route.js';
 import { daylight } from './climate.js';
@@ -503,6 +503,8 @@ export function makeTraceLighting(renderer, scene, camera, landscape, requestFra
       const groundLayer = material.userData.snow ? SNOW_LAYER : material.userData.pavement ? PAVEMENT_LAYER : 0;
       const small = material === landscape.rockMaterial || material.userData.retro === 'sheet';
       let code = material.userData.railFold ? foldLayer : float(small ? SMALL_PROP_LAYER : groundLayer);
+      const fir = landscape.treeImpostors.fir;
+      if (material === fir.material || material === fir.meshMaterial) code = drivingCombined.select(CONIFER_LAYER, code);
       if (material.userData.traceBlade) code = drivingCombined.select(bladeHeightCode(positionGeometry.y), code);
       if (material.clearcoat > 0) {
         sunlight = sunlight.mul(coatTransmission()).add(coat.sub(priorCoat).mul(clearcoat));
@@ -833,7 +835,10 @@ export function makeTraceLighting(renderer, scene, camera, landscape, requestFra
       // Against the daytime sky, one missed canopy opening can change
       // the light on a whole cluster. Keep the low-sun sequence intact.
       const highSun = sun.y.greaterThan(0.35).and(landscape.night.equal(0));
-      const dense = tuft.or(crown.and(highSun));
+      // Fir cards use opaque shading. Two pavement-style directions
+      // can both miss the gaps in a cluster of needles.
+      const fir = ground.and(response.layer.equal(CONIFER_LAYER)).toVar();
+      const dense = tuft.or(crown.and(highSun)).or(fir);
       const diffuseCount = dense.select(int(8), extra.or(foliage).select(int(4), rayCount)).toVar();
       const sampleCount = diffuseCount.add(detailLevel.greaterThan(0).select(int(contactRays), int(0))).toVar();
       const totalWeight = float(diffuseCount).add(detailLevel.mul(contactRays)).toVar();
@@ -852,8 +857,11 @@ export function makeTraceLighting(renderer, scene, camera, landscape, requestFra
         const hit = vec4(0).toVar();
         // A broad cone alone misses nearby blockers. Using only mesh hits
         // treats the simplified crown as solid. Trace nearby geometry for
-        // three of each four grass directions and every other crown ray.
-        const nearLeaf = tuft.select(i.mod(4).greaterThan(0), crown.and(i.mod(2).equal(1)));
+        // three of four grass directions and every other broadleaf ray.
+        // The fir proxy is a solid cone. Limit it to one intermediate
+        // direction so it cannot black out the interior of the tree.
+        const nearLeaf = tuft.select(i.mod(4).greaterThan(0), crown.and(i.mod(2).equal(1)))
+          .or(fir.and(i.equal(2)));
         If(method.equal(2).and(landscape.traceMotion.equal(0).or(additional).or(metal).or(nearLeaf.and(coneShare.lessThan(1)))), () => {
           // Split the path: triangle detail for nearby contacts, filtered radiance further away.
           hit.assign(meshQuery(pos, facing, dir, 0, 5, false));
