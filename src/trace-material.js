@@ -32,18 +32,21 @@ export function unpackDiffuse(data, reference, layered) {
 
 // Each channel stores the fraction of HDR output contributed by the sun,
 // including specular highlights. Ratios stay bounded even on a mirror.
-export function packResponse(roughness, metalness, share, leaf, layer = float(0)) {
+export function packResponse(roughness, metalness, share, leaf, layer = float(0), stripe = false) {
   const response = vec2(roughness, metalness).clamp(0, 1).mul(127).round().toVar();
   const sun = share.clamp(0, 1).toVar();
   // Packed values are always positive, nonzero and finite. The sign bit
   // distinguishes thin foliage without giving up a roughness level.
   const red = pair(response.x, sun.r.mul(127).round());
-  return vec3(leaf ? leaf.select(red.negate(), red) : red, pair(response.y, sun.g.mul(127).round()),
+  // Nonmetallic road paint encodes green in (0, 1). Its sign marks the
+  // stripe without taking a bit from sunlight or using the unlit code -1.
+  const green = pair(response.y, sun.g.mul(127).round());
+  return vec3(leaf ? leaf.select(red.negate(), red) : red, stripe ? green.negate() : green,
     pair(sun.b.mul(127).round(), layer));
 }
 
 export function unpackResponse(data) {
-  const bits = vec2(channel(data.x.abs()), channel(data.y)).toVar();
+  const bits = vec2(channel(data.x.abs()), channel(data.y.abs())).toVar();
   const blue = channel(data.z).toVar();
   const layer = blue.mod(128);
   const response = bits.div(128).floor().div(127);

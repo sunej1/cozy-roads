@@ -346,7 +346,8 @@ export function makeTraceLighting(renderer, scene, camera, landscape, requestFra
         sunlight = sunlight.mul(paneWeights.x).add(sunSpecular.mul(paneWeights.y.sub(paneWeights.x)));
       } else if (!material.userData.snow) sunlight = sunlight.mul(diffuseColor.a);
       const share = sunlight.mul(fog).div(withoutProbe.rgb.max(0.00001));
-      const packed = packResponse(roughness, metalness, share, material.leafCoverage?.greaterThan(0.5), code);
+      const stripe = material.userData.retro === 'stripe';
+      const packed = packResponse(roughness, metalness, share, material.leafCoverage?.greaterThan(0.5), code, stripe);
       return material.userData.traceDetail ? vec3(packed.xy, packed.z.negate()) : packed;
     }
     // Unlit layers such as puddles and the contact decal have already been composited.
@@ -599,7 +600,7 @@ export function makeTraceLighting(renderer, scene, camera, landscape, requestFra
     const delta = vec3(0).toVar();
     const pos = viewToWorld.mul(vec4(sampleView, 1)).xyz.sub(center).toVar();
     const edge = traceCoverage(pos, landscape).mul(landscape.traceEnabled);
-    If(edge.greaterThan(0).and(sampleMotion.z.abs().greaterThan(0.01)).and(sampleMotion.w.lessThan(0.5)).and(sampleSurface.w.greaterThanEqual(0)), () => {
+    If(edge.greaterThan(0).and(sampleMotion.z.abs().greaterThan(0.01)).and(sampleMotion.w.lessThan(0.5)).and(sampleSurface.w.greaterThan(-1)), () => {
       const n = decodeNormal(sampleSurface.xy).toVar();
       const eye = viewToWorld.mul(vec4(sampleView, 0)).xyz.normalize().toVar();
       const facing = n.dot(eye).greaterThan(0).select(n.negate(), n).toVar();
@@ -625,7 +626,8 @@ export function makeTraceLighting(renderer, scene, camera, landscape, requestFra
       // A small stone can occupy just one cell with no compatible neighbours.
       // Both directions can hit the ground beside it, or a rail above snow.
       const snow = landscape.winter.greaterThan(0).and(response.layer.equal(SNOW_LAYER));
-      const extra = contact.and(layered.not()).and(snow.or(response.layer.equal(STONE_LAYER)));
+      // Two directions can also hit the folded faces of the same guardrail.
+      const extra = contact.and(layered.not()).and(snow.or(response.layer.equal(STONE_LAYER)).or(metal));
       const diffuseCount = extra.select(int(4), rayCount).toVar();
       const sampleCount = diffuseCount.add(detailLevel.greaterThan(0).select(int(contactRays), int(0))).toVar();
       const totalWeight = float(diffuseCount).add(detailLevel.mul(contactRays)).toVar();
@@ -840,8 +842,11 @@ export function makeTraceLighting(renderer, scene, camera, landscape, requestFra
         const neighborMotion = motion.sample(uv).toVar();
         const sameLeaf = surface.z.lessThan(0).equal(neighbor.z.lessThan(0));
         const samePane = motion.z.greaterThanEqual(0).or(motion.w.lessThan(0).equal(neighborMotion.w.lessThan(0)));
+        // The wet stripe and road share a depth and normal, but can need
+        // opposite exposure changes. Never spread one across the other.
+        const samePaint = landscape.weather.rain.equal(0).or(surface.w.lessThan(0).equal(neighbor.w.lessThan(0)));
         const sameLayer = motion.z.mul(neighborMotion.z).greaterThanEqual(0)
-          .and(drivingCombined.not().or(sameLeaf.and(samePane)));
+          .and(drivingCombined.not().or(sameLeaf.and(samePane).and(samePaint)));
         const w = (x ? f.x : f.x.oneMinus()).mul(y ? f.y : f.y.oneMinus(), normalWeight, sameLayer.select(1, 0))
           .div(slope.pow2().add(1)).toVar();
         sum.addAssign(valid.select(tap.rgb.mul(w), vec3(0)));

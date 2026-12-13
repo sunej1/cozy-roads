@@ -1479,6 +1479,22 @@ async function checkDiffuse(renderer) {
     const sunError = await renderer.readRenderTargetPixelsAsync(target, 0, 0, 128, 128);
     if (sunError.some(e => e > 1)) throw new Error('Solar attachment lost data');
     log('All 16384 response and solar light pairs passed');
+    // Sweep every roughness and green sun value on retroreflective paint.
+    pack.fragmentNode = Fn(() => vec4(packResponse(v.x, float(0), vec3(v.y), null, float(PAVEMENT_LAYER), true), 1))();
+    unpack.fragmentNode = Fn(() => {
+      const sample = texture(field.texture, screenUV).rgb;
+      const data = unpackResponse(sample);
+      const valid = sample.y.lessThan(0).and(sample.y.greaterThan(-1)).and(data.layer.equal(PAVEMENT_LAYER));
+      return vec4(data.roughness.sub(v.x), data.metalness, data.sun.g.sub(v.y), valid.select(0, 1)).abs().mul(100);
+    })();
+    pack.needsUpdate = unpack.needsUpdate = true;
+    renderer.setRenderTarget(field);
+    new QuadMesh(pack).render(renderer);
+    renderer.setRenderTarget(target);
+    new QuadMesh(unpack).render(renderer);
+    const paintError = await renderer.readRenderTargetPixelsAsync(target, 0, 0, 128, 128);
+    if (paintError.some(e => e > 1)) throw new Error('Road stripe tag changed the material response');
+    log('Road stripe sign preserved pavement, sunlight and roughness');
     const layer = v.x.mul(127).round();
     const strength = layer.div(16).floor().div(7), rough = layer.mod(16).div(15).pow2();
     // Exercise every glass code, including reserved snow, pavement and stone values.
