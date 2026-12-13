@@ -15,7 +15,7 @@ import { waterLighting } from './trace-water.js';
 import { makeRearLighting } from './trace-rear.js';
 import { frontEmission, headlightBounce } from './trace-lamps.js';
 import { SCATTER_RANGE, fogTransmission, reflectionAir, solarDepth, traceAir } from './trace-air.js';
-import { PAVEMENT_LAYER, SNOW_LAYER, STONE_LAYER, coatCode, packDiffuse, unpackDiffuse, packResponse, unpackResponse, railFoldCode, railOcclusion, remainingSkyLoss } from './trace-material.js';
+import { PAVEMENT_LAYER, SNOW_LAYER, SMALL_PROP_LAYER, coatCode, packDiffuse, unpackDiffuse, packResponse, unpackResponse, railFoldCode, railOcclusion, remainingSkyLoss } from './trace-material.js';
 import { cameraResponse, makeExposure } from './exposure.js';
 import { smooth } from './route.js';
 import { daylight } from './climate.js';
@@ -367,7 +367,8 @@ export function makeTraceLighting(renderer, scene, camera, landscape, requestFra
     if (physical(material)) {
       let sunlight = sunDiffuse.add(sunSpecular).sub(lamps).max(0);
       const groundLayer = material.userData.snow ? SNOW_LAYER : material.userData.pavement ? PAVEMENT_LAYER : 0;
-      let code = material.userData.railFold ? foldLayer : float(material === landscape.rockMaterial ? STONE_LAYER : groundLayer);
+      const small = material === landscape.rockMaterial || material.userData.retro === 'sheet';
+      let code = material.userData.railFold ? foldLayer : float(small ? SMALL_PROP_LAYER : groundLayer);
       if (material.clearcoat > 0) {
         sunlight = sunlight.mul(coatTransmission()).add(coat.sub(priorCoat).mul(clearcoat));
         code = coatCode(clearcoat, clearcoatRoughness);
@@ -661,12 +662,12 @@ export function makeTraceLighting(renderer, scene, camera, landscape, requestFra
       const contact = drivingCombined.and(sampleMotion.z.greaterThan(0));
       const detailLevel = contact.select(smoothstep(0.45, 1.8, gap).oneMinus()
         .mul(smoothstep(0.25, 0.65, facing.y)), float(0)).toVar();
-      // A small stone can occupy just one cell with no compatible neighbours.
-      // Both directions can hit the ground beside it, or a rail above snow.
+      // Stones and reflector posts may have no compatible neighbors. Two
+      // directions can both hit the ground, or the same fold of a rail.
       const snow = landscape.winter.greaterThan(0).and(response.layer.equal(SNOW_LAYER));
-      // Two directions can also hit the folded faces of the same guardrail.
-      const extra = contact.and(layered.not()).and(snow.or(response.layer.equal(STONE_LAYER)).or(metal));
-      const diffuseCount = extra.select(int(4), rayCount).toVar();
+      const extra = contact.and(layered.not()).and(snow.or(response.layer.equal(SMALL_PROP_LAYER)).or(metal));
+      const foliage = contact.and(response.leaf);
+      const diffuseCount = extra.or(foliage).select(int(4), rayCount).toVar();
       const sampleCount = diffuseCount.add(detailLevel.greaterThan(0).select(int(contactRays), int(0))).toVar();
       const totalWeight = float(diffuseCount).add(detailLevel.mul(contactRays)).toVar();
       // Integrate a cosine-weighted hemisphere. A hit replaces the corresponding
@@ -682,7 +683,11 @@ export function makeTraceLighting(renderer, scene, camera, landscape, requestFra
         const dir = facing.mul(r2.oneMinus().sqrt()).add(
           tangent.mul(angle.cos()).add(bitangent.mul(angle.sin())).mul(r2.sqrt())).normalize().toVar();
         const hit = vec4(0).toVar();
-        If(method.equal(2).and(landscape.traceMotion.equal(0).or(additional).or(metal)), () => {
+        // A broad cone alone misses nearby blockers. Using only mesh hits
+        // treats the simplified crown as solid. Alternate across the four
+        // radial strata and keep a third near ray for thin grass cutouts.
+        const nearLeaf = foliage.and(i.mod(2).equal(1).or(samplePigment.a.lessThan(0).and(i.equal(2))));
+        If(method.equal(2).and(landscape.traceMotion.equal(0).or(additional).or(metal).or(nearLeaf)), () => {
           // Split the path: triangle detail for nearby contacts, filtered radiance further away.
           hit.assign(meshQuery(pos, facing, dir, 0, 5, false));
           If(hit.a.lessThan(0.001), () => {

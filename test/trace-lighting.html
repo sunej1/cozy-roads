@@ -25,7 +25,7 @@ import { fogSunResponse, fogTransmission, reflectionAir, scatteredBeam, scattere
 import { makeSky, skyEnvironment } from '../src/landscape.js';
 import { terrainReflections } from '../src/trace-horizon.js';
 import { glossyLobe, paneOptics, vehicleReflection } from '../src/trace-gloss.js';
-import { PAVEMENT_LAYER, SNOW_LAYER, STONE_LAYER, coatCode, packDiffuse, unpackDiffuse, packResponse, unpackResponse, railFoldCode, railOcclusion, remainingSkyLoss } from '../src/trace-material.js';
+import { PAVEMENT_LAYER, SNOW_LAYER, SMALL_PROP_LAYER, coatCode, packDiffuse, unpackDiffuse, packResponse, unpackResponse, railFoldCode, railOcclusion, remainingSkyLoss } from '../src/trace-material.js';
 import { makeTracePass } from '../src/trace-pass.js';
 import { connectSun, filteredWave, mirrorProjection, waveNormal } from '../src/trace-water.js';
 import { cameraResponse, makeExposure } from '../src/exposure.js';
@@ -1534,12 +1534,12 @@ async function checkDiffuse(renderer) {
     log('Road stripe sign preserved pavement, sunlight and roughness');
     const layer = v.x.mul(127).round();
     const strength = layer.div(16).floor().div(7), rough = layer.mod(16).div(15).pow2();
-    // Exercise every glass code, including reserved snow, pavement and stone values.
+    // Exercise every glass code, including reserved snow, pavement and small prop values.
     // Check that weak coatings cannot claim it when strength rounds to zero.
     pack.fragmentNode = Fn(() => {
       const glass = strength.equal(0);
       const code = coatCode(glass.select(float(0.04), strength), rough);
-      const invalid = code.equal(SNOW_LAYER).or(code.equal(PAVEMENT_LAYER)).or(code.equal(STONE_LAYER))
+      const invalid = code.equal(SNOW_LAYER).or(code.equal(PAVEMENT_LAYER)).or(code.equal(SMALL_PROP_LAYER))
         .or(glass.and(code.notEqual(0)));
       return vec4(packResponse(invalid.select(1, 0), v.y, vec3(v.y), null, glass.select(layer, code)), 1);
     })();
@@ -1567,7 +1567,7 @@ async function checkDiffuse(renderer) {
       const loss = remainingSkyLoss(base, blocked, fold, edge);
       const error = base.sub(loss.mul(edge)).sub(blocked.mul(edge).oneMinus()).abs();
       const endpoints = railFoldCode(float(0), shape).sub(13).abs()
-        .add(railFoldCode(float(1), shape).sub(4).abs(), railOcclusion(float(STONE_LAYER)), railOcclusion(float(16)));
+        .add(railFoldCode(float(1), shape).sub(4).abs(), railOcclusion(float(SMALL_PROP_LAYER)), railOcclusion(float(16)));
       return vec4(error, endpoints).mul(100);
     })();
     unpack.needsUpdate = true;

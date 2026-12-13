@@ -73,7 +73,7 @@ export function coatCode(strength, rough) {
 // codes, so the layer is only interpreted on opaque objects.
 export const SNOW_LAYER = 1;
 export const PAVEMENT_LAYER = 2;
-export const STONE_LAYER = 3;
+export const SMALL_PROP_LAYER = 3; // Loose stones and reflective roadside markers.
 
 // Diffuse view factor from one long flat strip to its opposite fold.
 // u runs from the crease to the lip. Integrating over the length leaves
