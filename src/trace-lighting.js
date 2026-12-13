@@ -153,8 +153,18 @@ export function filterLightingStops(input, surface, motion, enabled) {
       const meta = motion.sample(screenUV).toVar();
       const material = surface.sample(screenUV).toVar();
       const normal = decodeNormal(material.xy).toVar();
-      const sum = vec3(0).toVar(), support = float(0).toVar();
-      const range = center.w.abs().mul(0.04).add(0.055).toVar();
+      const leaf = material.z.lessThan(0);
+      const metal = material.w.greaterThanEqual(1);
+      const vehicle = meta.z.lessThan(0);
+      // In the packed response, 1 is metalness code 64 and 3 starts
+      // roughness code 76. A patch of blades has a broad range of normals
+      // even where all the blades receive the same indirect light.
+      const matte = vehicle.not().and(meta.w.equal(0)).and(metal.not())
+        .and(material.w.greaterThan(0)).and(leaf.or(material.z.greaterThanEqual(3))).toVar();
+      // Count the center once. A contrast threshold leaves weak outliers
+      // at every ray center, and rejecting the center loses isolated hits.
+      const sum = center.rgb.toVar(), support = float(1).toVar();
+      const range = center.w.abs().mul(matte.select(0.10, vehicle.select(0.025, 0.04))).add(0.055).toVar();
       for (let x = -1; x <= 1; x++) for (let y = -1; y <= 1; y++) {
         if (!x && !y) continue;
         const p = point.add(vec2(x, y)).clamp(0, size.sub(1)).toVar();
@@ -162,23 +172,22 @@ export function filterLightingStops(input, surface, motion, enabled) {
         const uv = p.add(0.5).div(size).toVar();
         const peer = motion.sample(uv).toVar();
         const neighbor = surface.sample(uv).toVar();
-        const same = meta.z.lessThan(0).equal(peer.z.lessThan(0))
+        const same = vehicle.equal(peer.z.lessThan(0))
           .and(meta.w.lessThan(0).equal(peer.w.lessThan(0)))
-          .and(material.z.lessThan(0).equal(neighbor.z.lessThan(0)));
+          .and(leaf.equal(neighbor.z.lessThan(0)))
+          .and(metal.equal(neighbor.w.greaterThanEqual(1)))
+          .and(material.w.lessThan(0).equal(neighbor.w.lessThan(0)));
         const valid = same.and(validLightingTap(tap));
         const separation = tap.w.sub(center.w).div(range);
         const alignment = normal.dot(decodeNormal(neighbor.xy)).max(0).pow4();
-        const w = alignment.mul(x && y ? 0.5 : 1).div(separation.pow2().add(1)).toVar();
+        const affinity = matte.select(alignment.mul(0.36).add(0.64),
+          vehicle.or(metal).select(alignment.pow4(), alignment));
+        const w = affinity.mul(x && y ? 0.5 : 1, smoothstep(1, 3, separation.abs()).oneMinus())
+          .div(separation.pow2().add(1)).toVar();
         sum.addAssign(valid.select(tap.rgb.mul(w), vec3(0)));
         support.addAssign(valid.select(w, 0));
       }
-      // Keep small gradients and isolated surfaces. Even a large outlier
-      // retains a third of its original correction to preserve narrow highlights.
-      const mean = sum.div(support.max(0.001)).toVar();
-      const delta = mean.sub(center.rgb).abs().toVar();
-      const contrast = delta.x.max(delta.y, delta.z);
-      const blend = smoothstep(0.09, 0.8, contrast).mul(0.67, smoothstep(0.25, 2.5, support));
-      result.assign(vec4(mix(center.rgb, mean, blend), center.w));
+      result.assign(vec4(sum.div(support), center.w));
     });
     return result;
   })();

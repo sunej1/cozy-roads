@@ -128,28 +128,33 @@ async function checkSparseLighting(renderer) {
   const quad = new QuadMesh(material), target = new RenderTarget(3, 3, { depthBuffer: false });
   try {
     renderer.setRenderTarget(target);
-    // Blend all channels together on a spike. A weak gradient by itself,
-    // an isolated surface and the original depth must all survive.
-    for (const mode of ['spike', 'gradient', 'leaf', 'window', 'depth', 'invalid', 'disabled']) {
+    // A weak outlier is still a spot. A linear ramp, an isolated hit and
+    // the original view depth must survive the same reconstruction.
+    for (const mode of ['spike', 'faint', 'gradient', 'leaf', 'window', 'metal', 'stripe', 'depth', 'invalid', 'disabled']) {
       for (let i = 0; i < 9; i++) {
         const center = i === 4;
         const depth = !center && mode === 'depth' ? -20 : -4;
-        light.image.data.set(center ? [mode === 'gradient' ? 0 : 1, 0.04, 0, depth] : [0, 0, mode === 'invalid' ? NaN : 0, depth], i*4);
-        surface.image.data.set([0, 0, center && mode === 'leaf' ? -1 : 1, 1], i*4);
-        motion.image.data.set([0, 0, -1, center && mode === 'window' ? -4 : 0], i*4);
+        const peak = mode === 'faint' ? 0.04 : 1;
+        const red = mode === 'gradient' ? 0.5 + (i % 3 - 1) * 0.04 : center ? peak : 0;
+        light.image.data.set([red, center ? 0.04 : 0, !center && mode === 'invalid' ? NaN : 0, depth], i*4);
+        const leaf = mode === 'faint' || (center && mode === 'leaf');
+        const metalness = center && mode === 'metal' ? 1 : center && mode === 'stripe' ? -0.5 : 0.5;
+        surface.image.data.set([0, 0, leaf ? -3 : 3, metalness], i*4);
+        motion.image.data.set([0, 0, mode === 'window' || mode === 'spike' ? -1 : 1, center && mode === 'window' ? -4 : 0], i*4);
       }
       light.needsUpdate = surface.needsUpdate = motion.needsUpdate = true;
       enabled.value = Number(mode !== 'disabled');
       quad.render(renderer);
       const pixels = await renderer.readRenderTargetPixelsAsync(target, 0, 0, 3, 3);
       const [r,g,b,a] = pixels.slice(16,20);
-      const red = mode === 'gradient' ? 0 : mode === 'spike' ? 84 : 255;
-      const green = mode === 'spike' ? 3 : 10;
+      // Center and four axial samples weigh one each, four diagonals half each.
+      const red = { gradient: 128, spike: 255 / 7, faint: 10.2 / 7 }[mode] ?? 255;
+      const green = ['gradient', 'spike', 'faint'].includes(mode) ? 10.2 / 7 : 10.2;
       if (Math.abs(r - red) > 1 || Math.abs(g - green) > 1 || b || Math.abs(a - 128) > 1) {
         throw new Error('Sparse lighting ' + mode + ' ' + [r,g,b,a]);
       }
     }
-    log('Sparse lighting preserved incompatible layers, weak gradients and depth');
+    log('Sparse lighting filtered faint outliers and preserved ramps, material boundaries and depth');
   } finally {
     renderer.setRenderTarget(null);
     for (const resource of [light, surface, motion, target, material]) resource.dispose();
