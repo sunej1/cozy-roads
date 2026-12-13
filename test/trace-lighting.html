@@ -8,7 +8,7 @@ import { Color, Vector4, Data3DTexture, RGFormat, RepeatWrapping, PlaneGeometry,
 import { cameraPosition, positionWorld, bool, float, Fn, int, ivec2, Loop, screenUV, texture, uniform, vec2, vec3, vec4 } from 'three/tsl';
 import { accumulateSky } from '../src/sky-radiance.js';
 import { plateLight, addPlateLight } from '../src/plate-light.js';
-import { clampFrameLoads } from '../src/cinematic.js';
+import { clampFrameLoads, restoreDetail } from '../src/cinematic.js';
 import { apertureSpread, diffraction } from '../src/aperture.js';
 import { SOLAR_RADIUS, solarOffset, solarProfile } from '../src/solar-disc.js';
 import { starLight } from '../src/night-sky.js';
@@ -55,6 +55,18 @@ async function checkFrameEdges(renderer) {
     const corners = await renderer.readRenderTargetPixelsAsync(target, 0, 0, 4, 4);
     if (corners.slice(0,4).join() !== '23,76,135,240') throw new Error('Frame edges ' + corners.slice(0,4));
     log('Temporal taps stayed on the nearest frame edge');
+    // A small gradient gets a detail boost. A black neighbour must
+    // not amplify an isolated highlight, nor can it go below black.
+    const fine = restoreDetail(vec3(0.5, 0.8, 0.1), vec3(0.46, 0, 1), 0.88);
+    const native = restoreDetail(vec3(0.4), vec3(0.7), 0);
+    material.fragmentNode = vec4(fine, native.r);
+    material.needsUpdate = true;
+    new QuadMesh(material).render(renderer);
+    const detail = await renderer.readRenderTargetPixelsAsync(target, 0, 0, 4, 4);
+    if ([136, 204, 18, 102].some((expected, i) => Math.abs(detail[i] - expected) > 1)) {
+      throw new Error('Temporal detail limits ' + detail.slice(0,4));
+    }
+    log('Temporal detail preserved isolated lights and bounded dark edges');
     const eye = vec3(1,0.05,0).normalize();
     const ground = vec3(0,1,0);
     const forward = vec3(0.25,1,0).normalize();

@@ -51,7 +51,7 @@ For the highest sampling quality, select **Cinematic** and **Combined** on WebGP
 
 ### Checking moving lighting
 
-WebGPU Cinematic uses different sampling budgets on the start screen and on the road. **Performance** shows the scene resolution, the output canvas after the arrow, and the smaller ray grid. For example, a dry drive at 2205 × 1434 renders the scene at 1456 × 947 and traces local lighting at 140 × 91. In rain or fog those sizes are 1380 × 898 and 131 × 85. The renderer filters lighting across nearby pixels using depth and surface normals, then reconstructs the output using motion history.
+WebGPU Cinematic uses different sampling budgets on the start screen and on the road. **Performance** shows the scene resolution, the output canvas after the arrow, and the smaller ray grid. For example, a dry drive at 2205 × 1434 renders the scene at 1456 × 947 and traces local lighting at 140 × 91. In rain or fog those sizes are 1380 × 898 and 131 × 85. The renderer filters lighting across nearby pixels using depth and surface normals, then reconstructs the output using motion history. When upscaling, it measures local contrast one scene texel away on the reconstructed image. The darker of the centre and its neighbours’ average limits the correction in each colour channel.
 
 | Traced preset | Diffuse samples | Sun samples | Glossy samples | Resolve |
 | --- | ---: | ---: | ---: | --- |

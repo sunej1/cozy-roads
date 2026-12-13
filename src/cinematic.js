@@ -104,6 +104,13 @@ export function clampFrameLoads(input) {
   return input;
 }
 
+// Bound both sides of a detail correction by the darker radiance. A
+// subpixel lamp against black should never get brighter from sharpening.
+export function restoreDetail(center, average, strength) {
+  const limit = center.min(average).mul(0.30);
+  return center.add(center.sub(average).mul(strength).clamp(limit.negate(), limit));
+}
+
 export function cinematicFinish(renderer, camera, landscape, beauty, fogged, motion, traced = null) {
   const base = beauty.getTextureNode(), depth = beauty.getTextureNode('depth');
   const exposure = traced?.exposure ?? 1, rainMask = traced ? motion.w.max(0) : motion.w;
@@ -152,14 +159,15 @@ export function cinematicFinish(renderer, camera, landscape, beauty, fogged, mot
   const strength = uniform(0);
   const detail = traced ? Fn(() => {
     const image = resolve.getTextureNode();
-    const step = vec2(1.25).div(image.size().xy.toVec2());
+    // One input texel, measured in the UVs of the reconstructed frame.
+    // Follow the footprint of the blur as the scene resolution changes.
+    const step = vec2(1).div(shaded.size().xy.toVec2());
     const center = resolve.rgb.toVar();
     const average = vec3(0).toVar();
     for (const [x, y] of [[0, 1], [0, -1], [1, 0], [-1, 0]]) {
       average.addAssign(image.sample(screenUV.add(step.mul(vec2(x, y)))).rgb.mul(0.25));
     }
-    const limit = center.mul(0.32);
-    return center.add(center.sub(average).mul(strength).clamp(limit.negate(), limit));
+    return restoreDetail(center, average, strength);
   })() : resolve.rgb;
   const scene = mix(detail, current, rainMask);
   const result = vec4(traced ? cameraResponse(scene, exposure, landscape.night) : scene, 1);
@@ -179,7 +187,7 @@ export function cinematicFinish(renderer, camera, landscape, beauty, fogged, mot
     },
     resetHistory() { resolve.setSize(1, 1); },
     setScale(scale) {
-      strength.value = Math.min(0.51, (1 - scale) * 1.6);
+      strength.value = Math.min(0.88, (1 - scale) * 2.7);
       if (star) star.setResolutionScale(scale < 1 ? scale * 0.4 : 1);
       beauty.setResolutionScale(scale);
       shaded.setResolutionScale(scale);
