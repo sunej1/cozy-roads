@@ -264,6 +264,20 @@ async function checkSparseLighting(renderer) {
     if (Math.abs(crown[16] - 255 * edgeWeight / (0.6 + edgeWeight)) > 1) {
       throw new Error('Lost the edge-on canopy sample ' + crown[16]);
     }
+    // Keep the 40% tap for like finishes. Reject light from metal
+    // trim when reconstructing paint at the same depth.
+    for (const finish of [0.5, 1]) {
+      for (let i = 0; i < 9; i++) {
+        surface.image.data.set([0, 0, 1, i % 3 === 0 ? finish : 0.5], 4 * i);
+        motion.image.data.set([0, 0, -1, 0], 4 * i);
+      }
+      surface.needsUpdate = motion.needsUpdate = true;
+      quad.render(renderer);
+      const paint = await renderer.readRenderTargetPixelsAsync(target, 0, 0, 3, 3);
+      if (Math.abs(paint[16] - (finish === 0.5 ? 102 : 0)) > 1) {
+        throw new Error('Vehicle finish mismatch ' + [finish, paint[16]]);
+      }
+    }
   } finally {
     renderer.setRenderTarget(null);
     for (const resource of [light, surface, motion, target, material]) resource.dispose();

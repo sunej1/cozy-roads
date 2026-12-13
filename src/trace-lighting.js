@@ -239,6 +239,7 @@ export function resolveLightingStops(filtered, surface, motion, shift, viewZ, dr
     const crown = drivingCombined.and(surface.z.lessThan(0)).and(groundCutout.not())
       .and(motion.z.greaterThan(0)).toVar();
     const floor = crown.select(0.14, 0.04);
+    const vehicle = motion.z.lessThan(0).and(motion.w.equal(0)).toVar();
     If(metal.not(), () => {
       const f = p.fract();
       for (const [x,y] of [[0,0],[0,1],[1,0],[1,1]]) {
@@ -257,8 +258,11 @@ export function resolveLightingStops(filtered, surface, motion, shift, viewZ, dr
         // The wet stripe and road share a depth and normal, but can need
         // opposite exposure changes. Never spread one across the other.
         const samePaint = weather.rain.equal(0).or(surface.w.lessThan(0).equal(neighbor.w.lessThan(0)));
+        // Separate vehicle paint and metal trim.
+        // Both can share the same depth and nearly the same normal.
+        const sameFinish = vehicle.not().or(surface.w.greaterThanEqual(1).equal(neighbor.w.greaterThanEqual(1)));
         const sameLayer = motion.z.mul(neighborMotion.z).greaterThanEqual(0)
-          .and(drivingCombined.not().or(sameLeaf.and(samePane).and(samePaint)));
+          .and(drivingCombined.not().or(sameLeaf.and(samePane).and(samePaint).and(sameFinish)));
         const w = (x ? f.x : f.x.oneMinus()).mul(y ? f.y : f.y.oneMinus(), normalWeight, sameLayer.select(1, 0))
           .div(slope.pow2().add(1)).toVar();
         sum.addAssign(valid.select(tap.rgb.mul(w), vec3(0)));
@@ -416,12 +420,23 @@ export function makeTraceLighting(renderer, scene, camera, landscape, requestFra
   // the crease where the opposing face hides most of the sky.
   const railSkyShare = (up, layer) => smoothstep(0.08, 0.75, up)
     .mul(railOcclusion(layer).oneMinus().pow4(), 0.22);
+  // A ray cell may miss an entire strip of trim. Keep a fraction of
+  // filtered specular sky there and deduct it from both traced lobes.
+  // Leave mirror finishes and the grazing reflection entirely traced.
+  const bodySkyShare = (r, cosine) => smoothstep(0.05, 0.16, r)
+    .mul(smoothstep(0.58, 0.82, r).oneMinus(), smoothstep(0.06, 0.35, cosine.abs()), 0.28);
   const withoutProbe = Fn((_, { material }) => {
     if (!physical(material)) return output;
     let probe = specularSky.mul(glossWeight(roughness));
     if (material.clearcoat > 0) probe = probe.mul(coatTransmission()).add(coatSky.mul(clearcoat));
     const edge = traceCoverage(positionWorld.sub(center), landscape).mul(landscape.traceEnabled);
-    if (material.userData.vehicle) probe = probe.mul(localGloss);
+    if (material.userData.vehicle) {
+      probe = probe.mul(localGloss);
+      if (!transparent(material)) {
+        const eye = viewToWorld.mul(vec4(positionViewDirection, 0)).xyz;
+        probe = probe.mul(drivingCombined.select(bodySkyShare(roughness, normalWorld.dot(eye)).oneMinus(), 1));
+      }
+    }
     if (material.userData.railFold) {
       probe = probe.mul(drivingCombined.select(railSkyShare(normalWorld.y, foldLayer).oneMinus(), 1));
     }
@@ -984,8 +999,10 @@ export function makeTraceLighting(renderer, scene, camera, landscape, requestFra
       const fold = contact.and(metal).and(layered.not()).select(railOcclusion(response.layer), 0).toVar();
       const lost = remainingSkyLoss(indirect, blockedSky.mul(confidence), fold, edge);
       const removed = lost.mul(layered.select(attenuation, 1)).min(sampleBase.rgb.sub(shadowed).max(0));
+      const glossScale = sampleMotion.z.lessThan(0).select(localGloss, 1)
+        .mul(painted.select(bodySkyShare(response.roughness, n.dot(v)).oneMinus(), 1));
       delta.assign(delta.mul(attenuation).sub(removed).add(
-        specular.mul(transmission).add(top).mul(sampleMotion.z.abs(), sampleMotion.z.lessThan(0).select(localGloss, 1))).sub(shadowed).mul(edge));
+        specular.mul(transmission).add(top).mul(sampleMotion.z.abs(), glossScale)).sub(shadowed).mul(edge));
     });
     if (fullResolution) {
       const air = traceAir(landscape, sampleView, viewToWorld, sunRGB, sunOcclusion, phase, beamQuery, skyRGB, voxels.trace, sunDepth, rear, fromCar, airSteps).toVar();
