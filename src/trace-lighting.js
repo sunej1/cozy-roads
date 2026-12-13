@@ -172,7 +172,7 @@ export function filterLightingStops(input, surface, motion, enabled, wideGuide =
       // range on tree crowns so sunlit leaves do not fill their shadows.
       // Negative pigment alpha tags the moving ground cutouts.
       const width = wideGuide ? leaf.and(wideGuide.sample(screenUV).a.greaterThanEqual(0))
-        .select(0.22, 0.5).toVar() : null;
+        .select(0.095, 0.5).toVar() : null;
       const range = center.w.abs().mul(matte.select(0.10, vehicle.select(0.025, 0.04))).add(0.055).toVar();
       for (let x = -1; x <= 1; x++) for (let y = -1; y <= 1; y++) {
         if (!x && !y) continue;
@@ -207,6 +207,89 @@ export function filterLightingStops(input, surface, motion, enabled, wideGuide =
 function validLightingTap(tap) {
   return tap.w.lessThan(0).and(tap.w.greaterThanEqual(-65504))
     .and(tap.rgb.abs().lessThanEqual(vec3(65504)).all());
+}
+
+// Reconstruct the exposure at the current pixel. A bilinear footprint
+// can miss every blade in a tuft of grass, or every face of a thin rail.
+export function resolveLightingStops(filtered, surface, motion, shift, viewZ, drivingCombined, weather, groundCutout) {
+  return Fn(() => {
+    const size = filtered.size().xy.toVec2().toVar();
+    const p = screenUV.mul(size).sub(0.5, shift).toVar();
+    const sum = vec3(0).toVar(), weight = float(0).toVar();
+    const n = decodeNormal(surface.xy).toVar();
+    // Packed metalness codes 64–127 start at half-float 1.0. Keep
+    // exposure on the same metal face instead of crossing the fold.
+    const metal = drivingCombined.and(surface.w.greaterThanEqual(1)).and(motion.z.greaterThan(0)).toVar();
+    // Beyond the fog march the correction describes the same column
+    // of air, even if the next pixel hits a much farther mountain.
+    // Bound the filter distance only. Keep the real depth for TAA.
+    const limit = weather.fog.greaterThan(0).select(float(-SCATTER_RANGE), float(-65504));
+    const z = viewZ.max(limit).toVar();
+    If(metal.not(), () => {
+      const f = p.fract();
+      for (const [x,y] of [[0,0],[0,1],[1,0],[1,1]]) {
+        const at = p.floor().add(vec2(x,y)).clamp(0, size.sub(1));
+        const tap = filtered.load(at.toIVec2()).toVar();
+        const valid = validLightingTap(tap);
+        const uv = at.add(0.5, shift).div(size);
+        const neighbor = surface.sample(uv).toVar();
+        const peer = decodeNormal(neighbor.xy);
+        const slope = tap.w.max(limit).sub(z).abs().div(z.abs().mul(0.025).add(0.035));
+        const alignment = n.dot(peer).max(0).pow4().toVar();
+        const normalWeight = alignment.mul(0.96).add(0.04);
+        const neighborMotion = motion.sample(uv).toVar();
+        const sameLeaf = surface.z.lessThan(0).equal(neighbor.z.lessThan(0));
+        const samePane = motion.z.greaterThanEqual(0).or(motion.w.lessThan(0).equal(neighborMotion.w.lessThan(0)));
+        // The wet stripe and road share a depth and normal, but can need
+        // opposite exposure changes. Never spread one across the other.
+        const samePaint = weather.rain.equal(0).or(surface.w.lessThan(0).equal(neighbor.w.lessThan(0)));
+        const sameLayer = motion.z.mul(neighborMotion.z).greaterThanEqual(0)
+          .and(drivingCombined.not().or(sameLeaf.and(samePane).and(samePaint)));
+        const w = (x ? f.x : f.x.oneMinus()).mul(y ? f.y : f.y.oneMinus(), normalWeight, sameLayer.select(1, 0))
+          .div(slope.pow2().add(1)).toVar();
+        sum.addAssign(valid.select(tap.rgb.mul(w), vec3(0)));
+        weight.addAssign(valid.select(w, 0));
+      }
+    });
+    // Fade out the larger search once the original four taps have
+    // sufficient support. Metals need the larger footprint throughout
+    // because even one matching ray can overpower an entire fold.
+    // A gap between tree layers often reveals sky. Restrict the
+    // foliage search to blades and flowers near the ground.
+    const matte = surface.z.lessThan(0).and(groundCutout).or(surface.z.greaterThanEqual(3))
+      .and(surface.w.greaterThan(0)).and(surface.w.lessThan(1))
+      .and(motion.z.greaterThan(0)).and(motion.w.equal(0));
+    const threshold = 0.05;
+    If(metal.or(drivingCombined.and(matte).and(weight.lessThan(threshold))), () => {
+      const anchor = p.add(0.5).floor().toVar();
+      const fill = metal.select(float(1), smoothstep(0, threshold, weight).oneMinus().mul(threshold)).toVar();
+      const range = z.abs().mul(metal.select(0.04, 0.065)).add(0.035).toVar();
+      Loop(25, ({ i }) => {
+        const d = vec2(i.mod(5), i.div(int(5))).sub(2);
+        const at = anchor.add(d).clamp(0, size.sub(1)).toVar();
+        const uv = at.add(0.5, shift).div(size);
+        const neighbor = surface.sample(uv).toVar(), peer = motion.sample(uv).toVar();
+        const tap = filtered.load(at.toIVec2()).toVar();
+        const valid = validLightingTap(tap).and(peer.z.greaterThan(0)).and(peer.w.equal(0))
+          .and(neighbor.w.greaterThan(0)).and(neighbor.w.greaterThanEqual(1).equal(metal))
+          .and(neighbor.z.lessThan(0).equal(surface.z.lessThan(0)));
+        const slope = tap.w.max(limit).sub(z).abs().div(range).toVar();
+        const alignment = n.dot(decodeNormal(neighbor.xy)).max(0).pow4().toVar();
+        const affinity = metal.select(alignment.pow4(), alignment.mul(0.36).add(0.64));
+        const offset = at.sub(p).toVar();
+        // Zero weight at 2.5 cells so moving to the next grid point
+        // does not replace a nonzero column of the kernel in one step.
+        const kernel = offset.dot(offset).div(2.5 ** 2).oneMinus().max(0).pow2();
+        const w = kernel.mul(fill, affinity, smoothstep(1, 3, slope).oneMinus())
+          .div(slope.pow2().add(1)).toVar();
+        sum.addAssign(valid.select(tap.rgb.mul(w), vec3(0)));
+        weight.addAssign(valid.select(w, 0));
+      });
+    });
+    // A weak, isolated metal hit should approach the scene's own
+    // fold shading continuously as support falls to zero.
+    return sum.div(metal.select(weight.pow2().add(1.15 ** 2).sqrt(), weight.max(0.008)));
+  })();
 }
 
 // Visit every eighth of both axes exactly once per cycle. Keep each
@@ -878,44 +961,8 @@ export function makeTraceLighting(renderer, scene, camera, landscape, requestFra
   const resolved = full && rtt(Fn(() => {
     const result = full.output.rgb.toVar();
     If(reconstruct.greaterThan(0), () => {
-      const size = full.output.size().xy.toVec2().toVar();
-      const p = screenUV.mul(size).sub(0.5, shift).toVar();
-      const sum = vec3(0).toVar(), weight = float(0).toVar();
-      const n = decodeNormal(surface.xy).toVar();
-      // Packed metalness codes 64–127 start at half-float 1.0. Keep
-      // exposure on the same metal face instead of crossing the fold.
-      const metal = drivingCombined.and(surface.w.greaterThanEqual(1)).and(motion.z.greaterThan(0)).toVar();
-      // Beyond the fog march the correction describes the same column
-      // of air, even if the next pixel hits a much farther mountain.
-      // Bound the filter distance only. Keep the real depth for TAA.
-      const limit = landscape.weather.fog.greaterThan(0).select(float(-SCATTER_RANGE), float(-65504));
-      const z = view.z.max(limit).toVar();
-      const f = p.fract();
-      for (const [x,y] of [[0,0],[0,1],[1,0],[1,1]]) {
-        const at = p.floor().add(vec2(x,y)).clamp(0, size.sub(1));
-        const tap = filtered.load(at.toIVec2()).toVar();
-        const valid = validLightingTap(tap);
-        const uv = at.add(0.5, shift).div(size);
-        const neighbor = surface.sample(uv).toVar();
-        const peer = decodeNormal(neighbor.xy);
-        const slope = tap.w.max(limit).sub(z).abs().div(z.abs().mul(0.025).add(0.035));
-        const alignment = n.dot(peer).max(0).pow4().toVar();
-        const normalWeight = metal.select(neighbor.w.greaterThanEqual(1).select(alignment.pow4(), 0),
-          alignment.mul(0.96).add(0.04));
-        const neighborMotion = motion.sample(uv).toVar();
-        const sameLeaf = surface.z.lessThan(0).equal(neighbor.z.lessThan(0));
-        const samePane = motion.z.greaterThanEqual(0).or(motion.w.lessThan(0).equal(neighborMotion.w.lessThan(0)));
-        // The wet stripe and road share a depth and normal, but can need
-        // opposite exposure changes. Never spread one across the other.
-        const samePaint = landscape.weather.rain.equal(0).or(surface.w.lessThan(0).equal(neighbor.w.lessThan(0)));
-        const sameLayer = motion.z.mul(neighborMotion.z).greaterThanEqual(0)
-          .and(drivingCombined.not().or(sameLeaf.and(samePane).and(samePaint)));
-        const w = (x ? f.x : f.x.oneMinus()).mul(y ? f.y : f.y.oneMinus(), normalWeight, sameLayer.select(1, 0))
-          .div(slope.pow2().add(1)).toVar();
-        sum.addAssign(valid.select(tap.rgb.mul(w), vec3(0)));
-        weight.addAssign(valid.select(w, 0));
-      }
-      const stops = sum.div(weight.max(metal.select(0.15, 0.008))).toVar();
+      const stops = resolveLightingStops(filtered, surface, motion, shift, view.z,
+        drivingCombined, landscape.weather, pigment.a.lessThan(0));
       result.assign(applyLightingStops(base.rgb, stops, landscape.traceMotion));
     });
     return vec4(result, 1);

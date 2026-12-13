@@ -30,7 +30,7 @@ import { makeTracePass } from '../src/trace-pass.js';
 import { connectSun, filteredWave, mirrorProjection, waveNormal } from '../src/trace-water.js';
 import { cameraResponse, makeExposure } from '../src/exposure.js';
 import { makeSoftwareTrace, packTraceBVH } from '../src/software-trace.js';
-import { applyLightingStops, filterLightingStops, groundSkyShare, lightingStops, pavementNormal, sceneQuery, traceFacing } from '../src/trace-lighting.js';
+import { applyLightingStops, filterLightingStops, resolveLightingStops, groundSkyShare, lightingStops, pavementNormal, sceneQuery, traceFacing } from '../src/trace-lighting.js';
 import { CAR_TRACE_SCALE } from '../src/trace-scene.js';
 import { Weather } from '../src/weather.js';
 import { frontEmission, headlightBounce } from '../src/trace-lamps.js';
@@ -182,7 +182,7 @@ async function checkSparseLighting(renderer) {
           const value = center || mode === 'flat' ? 0.7 : i % 2 ? 0.95 : 0.3;
           light.image.data.set([value, value, !center && mode === 'invalid' ? NaN : value, i % 2 ? -20 : -4], i * 4);
           const green = mode === 'rail' ? 1 : mode === 'stripe' ? -0.5 : 0.5;
-          surface.image.data.set([0, 0, mode === 'gloss' || mode === 'stripe' ? 1 : -3, green], i * 4);
+          surface.image.data.set([0, 0, mode === 'gloss' ? 1 : mode === 'stripe' ? 3 : -3, green], i * 4);
           motion.image.data.set([0, 0, mode === 'vehicle' ? -1 : 1, mode === 'glass' ? -4 : 0], i * 4);
           guide.image.data.set([0, 0, 0, mode === 'grass' ? -1 : 1], i * 4);
         }
@@ -190,7 +190,7 @@ async function checkSparseLighting(renderer) {
         enabled.value = Number(mode !== 'off');
         quad.render(renderer);
         const pixels = await renderer.readRenderTargetPixelsAsync(target, 0, 0, 3, 3);
-        const width = mode === 'grass' ? 0.5 : 0.22;
+        const width = mode === 'grass' ? 0.5 : 0.095;
         const corners = ['grass', 'canopy'].includes(mode) ? 2 / (1 + (0.4 / width) ** 2) : 0;
         const expected = 255 * (0.7 + 0.3 * corners) / (1 + corners);
         if (pixels.slice(16, 19).some(v => Math.abs(v - expected) > 1) || Math.abs(pixels[19] - 128) > 1) {
@@ -201,6 +201,38 @@ async function checkSparseLighting(renderer) {
     } finally {
       guide.dispose();
     }
+
+    // A missing centre has no bilinear support here. Recover it only
+    // from compatible scenery. A lone metal hit should fade toward the
+    // underlying fold shading, even when it is directly under the pixel.
+    const ground = uniform(0);
+    const stops = resolveLightingStops(texture(light), texture(surface), texture(motion),
+      vec2(0), float(-4), enabled.greaterThan(0), { rain: float(0), fog: float(0) }, ground.greaterThan(0));
+    material.fragmentNode = vec4(stops, 1);
+    material.needsUpdate = true;
+    for (const mode of ['gap', 'grass', 'canopy', 'leaf', 'road', 'pane', 'car', 'depth', 'metal', 'invalid', 'off']) {
+      for (let i = 0; i < 9; i++) {
+        const center = i === 4;
+        const present = mode === 'metal' ? center : !center;
+        const depth = mode === 'depth' ? -30 : -4;
+        light.image.data.set([0.6, mode === 'invalid' ? NaN : 0.6, 0.6, present ? depth : 0], i * 4);
+        const leaf = (mode === 'leaf' && !center) || mode === 'grass' || mode === 'canopy';
+        const rough = leaf ? -3 : mode === 'road' ? 1 : 3;
+        surface.image.data.set([0, 0, rough, mode === 'metal' ? 1 : 0.5], i * 4);
+        motion.image.data.set([0, 0, !center && mode === 'car' ? -1 : 1,
+          !center && mode === 'pane' ? -4 : 0], i * 4);
+      }
+      for (const map of [light, surface, motion]) map.needsUpdate = true;
+      ground.value = Number(mode === 'grass');
+      enabled.value = Number(mode !== 'off');
+      quad.render(renderer);
+      const pixels = await renderer.readRenderTargetPixelsAsync(target, 0, 0, 3, 3);
+      const expected = (mode === 'gap' || mode === 'grass') ? 153 : mode === 'metal' ? 153 / Math.hypot(1, 1.15) : 0;
+      if (pixels.slice(16, 19).some(v => Math.abs(v - expected) > 1)) {
+        throw new Error('Sparse resolve ' + mode + ' ' + pixels.slice(16, 20));
+      }
+    }
+    log('Sparse resolve filled missing rough surfaces and rejected incompatible samples');
   } finally {
     renderer.setRenderTarget(null);
     for (const resource of [light, surface, motion, target, material]) resource.dispose();
