@@ -770,7 +770,7 @@ export function makeTraceLighting(renderer, scene, camera, landscape, requestFra
   const filmExposure = full ? makeExposure(renderer, mix(base.rgb, resolved.rgb, landscape.night.max(landscape.weather.fog)), landscape.night) : null;
   const finalColor = fxaa(vec4(cameraResponse(shaded, exposure.gain, landscape.night), 1));
   const main = new RenderPipeline(renderer, finalColor);
-  let powder, cinematic;
+  let powder, cinematic, shrubReady = false;
   let sampleIndex = 0;
   const background = temporal ? distantShading(renderer, scene, camera, landscape) : null;
   const draw = async (useCinematic, reset) => {
@@ -800,6 +800,14 @@ export function makeTraceLighting(renderer, scene, camera, landscape, requestFra
       else shift.value.set(0, 0);
       cinematic.jitter(sceneScale);
     }
+    // The first understory draw can stall Metal for hundreds of milliseconds
+    // at a chunk crossing. Submit one active batch on the start screen even
+    // if it's behind the camera. The GPU still clips offscreen triangles.
+    const shrub = !shrubReady && !driving && temporal && useCinematic
+      ? [...landscape.chunks.values()].find(({ shrubs: s }) => s?.visible && s.count && s.instanceColor)?.shrubs
+      : null;
+    const culling = shrub?.frustumCulled;
+    if (shrub) shrub.frustumCulled = false;
     try {
       projection.value.copy(camera.projectionMatrixInverse);
       clip.value.copy(camera.projectionMatrix);
@@ -807,7 +815,9 @@ export function makeTraceLighting(renderer, scene, camera, landscape, requestFra
       if (driving) background.begin(Math.floor(renderer.domElement.width * sceneScale),
         Math.floor(renderer.domElement.height * sceneScale), climateKey() + '/' + landscape.haze.value, beauty.contextNode);
       beauty.updateBefore({ renderer });
+      if (shrub) shrubReady = true;
     } finally {
+      if (shrub) shrub.frustumCulled = culling;
       if (driving) background.end();
       if (useCinematic && temporal) {
         camera.clearViewOffset();
