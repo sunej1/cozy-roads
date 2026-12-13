@@ -19,7 +19,7 @@ export const riverStoneAlbedo = colors.rock;
 // Aim midway through the next field's lifetime. At steady speed a build
 // takes one interval, then its result stays on screen for another interval.
 // Keep the near road in the full-detail bands even on slow builds.
-export function predictTraceCenter(eye, forward, velocity, seconds, target, world, spacing = 24) {
+export function predictTraceCenter(eye, forward, velocity, seconds, target, world, spacing = 24, anchor = null) {
   target.copy(velocity).multiplyScalar(1.5 * seconds).clampLength(0, 108)
     .addScaledVector(forward, spacing * 2/3).add(eye);
   if (world && Math.abs(target.z - eye.z) > 44 && Math.abs(velocity.z) > Math.abs(velocity.x)) {
@@ -29,7 +29,12 @@ export function predictTraceCenter(eye, forward, velocity, seconds, target, worl
       target.y = eye.y + world.roadHeight(-target.z) - world.roadHeight(-eye.z);
     }
   }
-  return target.divideScalar(spacing).round().multiplyScalar(spacing);
+  // The stationary field can start halfway between two moving grid
+  // points. Snap relative to the field on screen so overlapping mip
+  // cells keep the same world coordinates, including the first swap.
+  if (anchor) target.sub(anchor);
+  target.divideScalar(spacing).round().multiplyScalar(spacing);
+  return anchor ? target.add(anchor) : target;
 }
 
 // Prevent a single late frame (such as compiling a new material) from

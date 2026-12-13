@@ -84,7 +84,7 @@ export function bladeHeightCode(height) {
 export function bladeStops(alpha) {
   const code = channel(alpha.abs()).mod(128);
   const tip = code.sub(4).div(11);
-  return code.greaterThanEqual(4).and(code.lessThan(16)).select(tip.sub(0.5).mul(0.48), 0);
+  return code.greaterThanEqual(4).and(code.lessThan(16)).select(tip.sub(0.5).mul(0.56), 0);
 }
 
 // Diffuse view factor from one long flat strip to its opposite fold.

@@ -4,6 +4,8 @@ import { Break, float, If, Loop, mix, step, texture3D, vec3, vec4 } from 'three/
 
 const SIZE = 64, EXTENT = 64, CELL = EXTENT * 2 / SIZE;
 const LEVELS = Math.log2(SIZE) + 1;
+// Keep each moving rebase a whole number of cells at every sampled mip.
+export const MOVING_TRACE_STEP = CELL * 2 ** 3;
 const WIDTH = SIZE * 2 - 1;
 const HDR_RANGE = 4;
 const volumeBytes = () => new Uint8Array(WIDTH * SIZE * SIZE * 4);
@@ -159,7 +161,7 @@ export function bakeVoxels(triangles, data = volumeBytes(), { solids, treeStart 
 
 export const solidOpacityBytes = () => new Uint8Array(WIDTH * SIZE * SIZE);
 
-export function makeVoxelTrace(splitTreeShadows = false) {
+export function makeVoxelTrace(splitTreeShadows = false, drivingCombined = null) {
   const volume = new Data3DTexture(volumeBytes(), WIDTH, SIZE, SIZE);
   volume.magFilter = volume.minFilter = LinearFilter;
   volume.needsUpdate = true;
@@ -198,7 +200,12 @@ export function makeVoxelTrace(splitTreeShadows = false) {
     const moment = air ? float(0).toVar() : null;
     Loop(150, () => {
       If(t.greaterThanEqual(end).or(result.a.greaterThan(0.985)), () => { Break(); });
-      const width = aperture.mul(t).max(CELL).toVar();
+      // A wider mip would regroup the ground on a half-cell shift.
+      // Limit the march stride with the footprint to avoid skipping cells.
+      const footprint = aperture.mul(t).max(CELL);
+      const width = (drivingCombined
+        ? footprint.min(drivingCombined.select(MOVING_TRACE_STEP, 2 * EXTENT))
+        : footprint).toVar();
       const lod = width.div(CELL).log2().clamp(0, LEVELS - 1);
       const uv = origin.add(direction.mul(t)).add(EXTENT).div(2 * EXTENT);
       const sample = mix(sampleLevel(uv, lod.floor(), forSun && skipTrees), sampleLevel(uv, lod.ceil(), forSun && skipTrees), lod.fract()).toVar();

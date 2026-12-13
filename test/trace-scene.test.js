@@ -5,7 +5,7 @@ import { Box3, BoxGeometry, Color, DoubleSide, Group, InstancedMesh, Matrix4, Me
 import { intersect } from '../src/trace-radiance.js';
 import { captureVehicle, vehicleBake } from '../src/trace-vehicle.js';
 import { packTraceBVH, packVehicle } from '../src/software-trace.js';
-import { bakeVoxels, solidOpacityBytes } from '../src/voxel-trace.js';
+import { bakeVoxels, MOVING_TRACE_STEP, solidOpacityBytes } from '../src/voxel-trace.js';
 import { acceptTraceCenter, buildTraceScene, collectTraceScene, motionBakeSeconds, CAR_TRACE_SCALE, predictTraceCenter, vehicleTraceTriangles } from '../src/trace-scene.js';
 
 test('both tracers receive scene-local terrain and seasonal crowns', async () => {
@@ -260,6 +260,25 @@ test('a curved finish preserves vertex orientation, independent paint and coat c
   car.position.set(900,240,-760);
   sample();
   assert.ok(original.every((x,i) => Math.abs(finish[i]-x)<1e-6));
+});
+
+test('driving preserves overlapping voxel cells through the first swap, climbs and reversals', () => {
+  const forward = new Vector3(0, 0, -1);
+  const start = new Vector3(0, 12.5, -6322);
+  const center = predictTraceCenter(start, forward, new Vector3(), 0, new Vector3());
+  assert.deepEqual(center.toArray(), [0, 24, -6336]);
+  const width = MOVING_TRACE_STEP;
+  for (const eye of [start, new Vector3(28, 55, -6387), new Vector3(-19, -3, -6310)]) {
+    const before = center.clone();
+    const next = predictTraceCenter(eye, forward, new Vector3(), 0, new Vector3(), null, width, center);
+    assert.deepEqual(center, before);
+    const aim = eye.clone().addScaledVector(forward, width * 2 / 3);
+    for (const axis of ['x', 'y', 'z']) {
+      assert.ok(Math.abs(next[axis] - aim[axis]) <= width / 2);
+      assert.ok((next[axis] - center[axis]) % width === 0);
+    }
+    center.copy(next);
+  }
 });
 
 test('a slow shader compilation cannot throw the next moving field beyond the car', () => {

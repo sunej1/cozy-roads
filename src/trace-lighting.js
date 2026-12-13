@@ -26,7 +26,7 @@ import { F_Schlick, Fn, If, Loop, attribute, clearcoat, clearcoatNormalView, cle
   reflect, roughness, rtt, screenSize, screenUV, smoothstep, uniform, vec2, vec3, vec4, velocity } from 'three/tsl';
 import { bakeTraceScene } from './trace-radiance.js';
 import { makeSoftwareTrace } from './software-trace.js';
-import { makeVoxelTrace } from './voxel-trace.js';
+import { makeVoxelTrace, MOVING_TRACE_STEP } from './voxel-trace.js';
 import { acceptTraceCenter, buildTraceScene, collectTraceScene, motionBakeSeconds, nearbyTraceChunks, predictTraceCenter, vehicleTraceTriangles, CAR_TRACE_SCALE } from './trace-scene.js';
 import { cinematicFinish, powderPipeline } from './cinematic.js';
 
@@ -308,7 +308,9 @@ export function traceOffset(frame, target) {
 }
 
 export function makeTraceLighting(renderer, scene, camera, landscape, requestFrame, invalidated = () => false) {
-  const mesh = makeSoftwareTrace(), voxels = makeVoxelTrace(true);
+  const method = uniform(0, 'int'); // 0 software, 1 voxel, 2 combined
+  const drivingCombined = method.equal(2).and(landscape.traceMotion.greaterThan(0));
+  const mesh = makeSoftwareTrace(), voxels = makeVoxelTrace(true, drivingCombined);
   const carMesh = makeSoftwareTrace(), carVoxels = makeVoxelTrace();
   const toCar = uniform(new Matrix4());
   const min = uniform(new Vector3()), max = uniform(new Vector3());
@@ -367,11 +369,9 @@ export function makeTraceLighting(renderer, scene, camera, landscape, requestFra
   const broadWeight = (r, leaf) => glossWeight(r).oneMinus().mul(leaf ? leaf.select(0, 0.88) : 0.88);
   // Remove only the actual environment reflection, leaving analytic lights
   // and emission intact. The ray integral supplies both hits and misses.
-  const method = uniform(0, 'int'); // 0 software, 1 voxel, 2 combined
   // Combined uses extra glossy samples on the vehicle. Replace the entire
   // probe contribution there so it cannot light the cabin through the
   // rear window. Other modes retain a filtered environment in motion.
-  const drivingCombined = method.equal(2).and(landscape.traceMotion.greaterThan(0));
   const localGloss = method.equal(2).select(float(1), landscape.traceMotion.mul(-0.64).add(1));
   // Preserve raindrop rings that are much narrower than a lighting cell.
   // Fade out the fine reflection between five and eight metres from the car.
@@ -782,13 +782,23 @@ export function makeTraceLighting(renderer, scene, camera, landscape, requestFra
       // directions can both hit the ground, or the same fold of a rail.
       const snow = landscape.winter.greaterThan(0).and(response.layer.equal(SNOW_LAYER));
       const extra = contact.and(layered.not()).and(snow.or(response.layer.equal(SMALL_PROP_LAYER)).or(metal));
+      // A broad upward cone can see the same flat ground that launched
+      // it. Narrow dry, rough ground samples as the surface levels out.
+      const ground = contact.and(layered.not()).and(response.leaf.not()).and(metal.not());
+      const flat = smoothstep(0.55, 0.95, facing.y).mul(smoothstep(0.60, 0.70, response.roughness),
+        landscape.weather.rain.oneMinus());
+      // Leave more coverage on the shoulder where grass meets gravel.
+      const dryWidth = response.layer.equal(PAVEMENT_LAYER).select(0.50, 0.55);
+      const aperture = ground.select(mix(0.60, dryWidth, flat), 0.60).toVar();
       const foliage = contact.and(response.leaf);
       const tuft = foliage.and(samplePigment.a.lessThan(0));
       const crown = foliage.and(samplePigment.a.greaterThanEqual(0));
       const coneShare = crown.select(canopyConeShare(sun.y, eye.dot(sun), landscape.weather.rain), 0).toVar();
-      // Cover two sets of four directions on grass and flowers. A single
-      // post can hide much of the sky over one side of a clump.
-      const diffuseCount = tuft.select(int(8), extra.or(foliage).select(int(4), rayCount)).toVar();
+      // Against the daytime sky, one missed canopy opening can change
+      // the light on a whole cluster. Keep the low-sun sequence intact.
+      const highSun = sun.y.greaterThan(0.35).and(landscape.night.equal(0));
+      const dense = tuft.or(crown.and(highSun));
+      const diffuseCount = dense.select(int(8), extra.or(foliage).select(int(4), rayCount)).toVar();
       const sampleCount = diffuseCount.add(detailLevel.greaterThan(0).select(int(contactRays), int(0))).toVar();
       const totalWeight = float(diffuseCount).add(detailLevel.mul(contactRays)).toVar();
       // Integrate a cosine-weighted hemisphere. A hit replaces the corresponding
@@ -826,7 +836,7 @@ export function makeTraceLighting(renderer, scene, camera, landscape, requestFra
             hit.assign(mix(hit, volume, coneShare));
           });
         }).Else(() => {
-          hit.assign(query(pos, facing, dir, 0.60, 48, broadCones));
+          hit.assign(query(pos, facing, dir, aperture, 48, broadCones));
         });
         if (fullResolution) {
           const fragment = detail(sampleView, dir, radial.add(float(i).mul(0.618034)).fract()).toVar();
@@ -1162,7 +1172,9 @@ export function makeTraceLighting(renderer, scene, camera, landscape, requestFra
     } else speed.setScalar(0);
     lastTime = now;
     lastEye.copy(camera.position);
-    predictTraceCenter(camera.position, camera.getWorldDirection(aim), speed, driving ? buildSeconds : 0, snapped, landscape.world, driving ? 16 : 24);
+    const anchor = driving && method.value === 2 && bakedClimate === climate ? center.value : null;
+    predictTraceCenter(camera.position, camera.getWorldDirection(aim), speed, driving ? buildSeconds : 0,
+      snapped, landscape.world, driving ? MOVING_TRACE_STEP : 24, anchor);
     // A varying bake estimate can otherwise move the origin backward
     // one cell and forward again while the driver travels straight.
     if (driving && bakedClimate === climate && speed.lengthSq() > 1 &&
