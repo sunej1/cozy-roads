@@ -67,5 +67,6 @@ export function coatCode(strength, rough) {
 }
 
 // Zero-strength coatings have no roughness response. Reserve one of their
-// unused codes for depth-writing snow. Glass still uses all 128 codes.
+// unused codes each for snow and pavement. Glass still uses all 128 codes.
 export const SNOW_LAYER = 1;
+export const PAVEMENT_LAYER = 2;

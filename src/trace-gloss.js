@@ -1,12 +1,12 @@
 import { SOLAR_RADIUS } from './solar-disc.js';
-import { If, Loop, float, int, mix, reflect, vec3, vec4 } from 'three/tsl';
+import { If, Loop, float, int, mix, reflect, smoothstep, vec3, vec4 } from 'three/tsl';
 import { traceFunction } from './trace-function.js';
 
 // Integrate the same radiance field for substrate and coating. Sample the
 // visible distribution instead of discarding facets hidden from the eye.
 // Dupuy & Benyoub, Sampling Visible GGX Normals with Spherical Caps (HPG 2023).
 export function glossyLobe(query, distant, method, radial, broadCones = null) {
-  return traceFunction(([pos, n, v, tangent, bitangent, rough, f0, rotation, irradiance, count]) => {
+  const integrate = traceFunction(([pos, n, v, tangent, bitangent, rough, f0, rotation, irradiance, count, pavement]) => {
     const nv = n.dot(v).clamp(0.0001, 1).toVar();
     const alpha = rough.pow2().max(0.001).toVar();
     const spread = alpha.mul(0.25).add(0.009);
@@ -15,18 +15,31 @@ export function glossyLobe(query, distant, method, radial, broadCones = null) {
     let cones = method.equal(1);
     if (broadCones) {
       const weak = f0.r.max(f0.g, f0.b).lessThan(0.10);
-      cones = cones.or(broadCones.and(spread.greaterThan(0.015)).and(weak));
+      cones = cones.or(broadCones.and(spread.greaterThan(0.015)).and(weak).and(pavement.not()));
     }
     const stretched = v.mul(alpha).add(n.mul(nv, alpha.oneMinus())).normalize().toVar();
     const height = stretched.dot(n).add(1).toVar();
     const shift = typeof radial === 'function' ? radial(rotation) : radial;
+    // A broad voxel cone can immediately hit the road it came from.
+    // For the single wet-road triangle ray, orient the sample along the
+    // reflected view. Pull away from the mirror direction at grazing angles
+    // to retain the integrated brightness of the smooth wet lobe.
+    let stratum = shift;
+    let along;
+    if (broadCones) {
+      const across = n.cross(v).toVar();
+      along = across.dot(across).greaterThan(1e-8).select(across.cross(n), tangent).normalize().toVar();
+      const grazing = float(0.43).sub(nv).max(0).pow2().mul(2.6, smoothstep(0.30, 0.60, rough).oneMinus());
+      stratum = pavement.select(grazing, shift);
+    }
     const masking = cosine => alpha.pow2().mul(cosine.pow2().oneMinus()).add(cosine.pow2()).sqrt();
     const gloss = vec3(0).toVar();
     const escaped = float(0).toVar(), single = vec3(0).toVar();
     Loop({ start: int(0), end: count, type: 'int' }, ({ i }) => {
-      const z = float(i).add(shift).div(float(count)).mul(height).oneMinus().toVar();
+      const z = float(i).add(stratum).div(float(count)).mul(height).oneMinus().toVar();
       const angle = float(i).mul(2.39996323).add(rotation);
-      const cap = tangent.mul(angle.cos()).add(bitangent.mul(angle.sin()))
+      const azimuth = tangent.mul(angle.cos()).add(bitangent.mul(angle.sin()));
+      const cap = (broadCones ? pavement.select(along, azimuth) : azimuth)
         .mul(z.pow2().oneMinus().max(0).sqrt()).add(n.mul(z));
       const h = stretched.add(cap).toVar();
       const micro = h.mul(alpha).add(n.mul(h.dot(n), alpha.oneMinus())).normalize().toVar();
@@ -58,7 +71,9 @@ export function glossyLobe(query, distant, method, radial, broadCones = null) {
     const compensation = f0.greaterThanEqual(1).select(vec3(trapped), multiple);
     return gloss.div(float(count)).add(irradiance.mul(compensation));
   }, { pos: 'vec3', n: 'vec3', v: 'vec3', tangent: 'vec3', bitangent: 'vec3',
-    rough: 'float', f0: 'vec3', rotation: 'float', irradiance: 'vec3', count: 'int', return: 'vec3' });
+    rough: 'float', f0: 'vec3', rotation: 'float', irradiance: 'vec3', count: 'int', pavement: 'bool', return: 'vec3' });
+  return (pos, n, v, t, b, rough, f0, rotation, light, count, pavement = false) =>
+    integrate(pos, n, v, t, b, rough, f0, rotation, light, count, pavement);
 }
 
 // Air / tinted glass / air with locally parallel faces. Treat the asset opacity

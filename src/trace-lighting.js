@@ -15,7 +15,7 @@ import { waterLighting } from './trace-water.js';
 import { makeRearLighting } from './trace-rear.js';
 import { frontEmission, headlightBounce } from './trace-lamps.js';
 import { SCATTER_RANGE, fogTransmission, reflectionAir, solarDepth, traceAir } from './trace-air.js';
-import { SNOW_LAYER, coatCode, packDiffuse, unpackDiffuse, packResponse, unpackResponse } from './trace-material.js';
+import { PAVEMENT_LAYER, SNOW_LAYER, coatCode, packDiffuse, unpackDiffuse, packResponse, unpackResponse } from './trace-material.js';
 import { cameraResponse, makeExposure } from './exposure.js';
 import { smooth } from './route.js';
 import { daylight } from './climate.js';
@@ -263,7 +263,7 @@ export function makeTraceLighting(renderer, scene, camera, landscape, requestFra
   const materialResponse = Fn((_, { material }) => {
     if (physical(material)) {
       let sunlight = sunDiffuse.add(sunSpecular).sub(lamps).max(0);
-      let code = float(material.userData.snow ? SNOW_LAYER : 0);
+      let code = float(material.userData.snow ? SNOW_LAYER : material.userData.pavement ? PAVEMENT_LAYER : 0);
       if (material.clearcoat > 0) {
         sunlight = sunlight.mul(coatTransmission()).add(coat.sub(priorCoat).mul(clearcoat));
         code = coatCode(clearcoat, clearcoatRoughness);
@@ -669,6 +669,8 @@ export function makeTraceLighting(renderer, scene, camera, landscape, requestFra
       // The pane lobe is narrow. Spend a second sample on the broader
       // paint and clearcoat reflections that otherwise flash on bends.
       const painted = drivingCombined.and(sampleMotion.z.lessThan(0)).and(layered.not());
+      const wetRoad = contact.and(layered.not()).and(landscape.weather.rain.greaterThan(0))
+        .and(response.layer.equal(PAVEMENT_LAYER));
       // Keep the full angular sample set on roadside metal. A single
       // sky hit can otherwise flash white along a dark guardrail.
       const glossySamples = painted.select(int(2), contact.and(metal).select(int(6), glossCount));
@@ -683,7 +685,7 @@ export function makeTraceLighting(renderer, scene, camera, landscape, requestFra
       });
       const specular = vec3(0).toVar();
       If(response.roughness.lessThan(0.82), () => {
-        const glossy = integrateGloss(pos, facing, v, tangent, bitangent, response.roughness, fresnel, phase.add(1.618034), irradiance, glossySamples);
+        const glossy = integrateGloss(pos, facing, v, tangent, bitangent, response.roughness, fresnel, phase.add(1.618034), irradiance, glossySamples, wetRoad);
         specular.assign(glossy.mul(glossWeight(response.roughness), glossLayer));
       });
       // Apply the same share to incoming bounce and displaced skylight.
