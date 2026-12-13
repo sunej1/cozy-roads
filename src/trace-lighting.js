@@ -15,7 +15,7 @@ import { waterLighting } from './trace-water.js';
 import { makeRearLighting } from './trace-rear.js';
 import { frontEmission, headlightBounce } from './trace-lamps.js';
 import { SCATTER_RANGE, fogTransmission, reflectionAir, solarDepth, traceAir } from './trace-air.js';
-import { PAVEMENT_LAYER, SNOW_LAYER, SMALL_PROP_LAYER, bladeHeightCode, bladeStops, coatCode, packDiffuse, unpackDiffuse, packResponse, unpackResponse, railFoldCode, railOcclusion, remainingSkyLoss } from './trace-material.js';
+import { PAVEMENT_LAYER, SNOW_LAYER, SMALL_PROP_LAYER, bladeHeightCode, bladeLayer, bladeStops, coatCode, packDiffuse, unpackDiffuse, packResponse, unpackResponse, railFoldCode, railOcclusion, remainingSkyLoss } from './trace-material.js';
 import { cameraResponse, makeExposure } from './exposure.js';
 import { smooth } from './route.js';
 import { daylight } from './climate.js';
@@ -234,6 +234,11 @@ export function resolveLightingStops(filtered, surface, motion, shift, viewZ, dr
     // Bound the filter distance only. Keep the real depth for TAA.
     const limit = weather.fog.greaterThan(0).select(float(-SCATTER_RANGE), float(-65504));
     const z = viewZ.max(limit).toVar();
+    // A cluster of leaves can face several ways within one cell. Keep
+    // some weight on the other leaves even when one normal lines up.
+    const crown = drivingCombined.and(surface.z.lessThan(0)).and(groundCutout.not())
+      .and(motion.z.greaterThan(0)).toVar();
+    const floor = crown.select(0.14, 0.04);
     If(metal.not(), () => {
       const f = p.fract();
       for (const [x,y] of [[0,0],[0,1],[1,0],[1,1]]) {
@@ -245,7 +250,7 @@ export function resolveLightingStops(filtered, surface, motion, shift, viewZ, dr
         const peer = decodeNormal(neighbor.xy);
         const slope = tap.w.max(limit).sub(z).abs().div(z.abs().mul(0.025).add(0.035));
         const alignment = n.dot(peer).max(0).pow4().toVar();
-        const normalWeight = alignment.mul(0.96).add(0.04);
+        const normalWeight = mix(floor, float(1), alignment);
         const neighborMotion = motion.sample(uv).toVar();
         const sameLeaf = surface.z.lessThan(0).equal(neighbor.z.lessThan(0));
         const samePane = motion.z.greaterThanEqual(0).or(motion.w.lessThan(0).equal(neighborMotion.w.lessThan(0)));
@@ -401,14 +406,25 @@ export function makeTraceLighting(renderer, scene, camera, landscape, requestFra
     const slope = fold.run / Math.hypot(fold.run, fold.rise);
     const inside = normalGeometry.z.lessThan(0).and(normalGeometry.y.abs().sub(slope).abs().lessThan(0.001));
     const code = railFoldCode(positionGeometry.y.abs().div(fold.rise), fold);
-    return drivingCombined.and(inside).select(code, 0);
+    // On opaque metal, 1 tags the outer faces and posts. Codes 4–15
+    // additionally describe the occlusion inside the fold.
+    return drivingCombined.select(inside.select(code, 1), 0);
   }, 'float')();
+  // The narrow top lip can fall between successive ray rows. Leave
+  // part of its filtered sky in the base pass, taking the same share
+  // out of the traced reflection. Suppress that approximation in
+  // the crease where the opposing face hides most of the sky.
+  const railSkyShare = (up, layer) => smoothstep(0.08, 0.75, up)
+    .mul(railOcclusion(layer).oneMinus().pow4(), 0.22);
   const withoutProbe = Fn((_, { material }) => {
     if (!physical(material)) return output;
     let probe = specularSky.mul(glossWeight(roughness));
     if (material.clearcoat > 0) probe = probe.mul(coatTransmission()).add(coatSky.mul(clearcoat));
     const edge = traceCoverage(positionWorld.sub(center), landscape).mul(landscape.traceEnabled);
     if (material.userData.vehicle) probe = probe.mul(localGloss);
+    if (material.userData.railFold) {
+      probe = probe.mul(drivingCombined.select(railSkyShare(normalWorld.y, foldLayer).oneMinus(), 1));
+    }
     let radiance = output.rgb.sub(probe.mul(fog, edge)).max(0);
     if (material.userData.railFold) {
       const ambient = diffuseSky.add(specularSky.mul(broadWeight(roughness)));
@@ -725,14 +741,15 @@ export function makeTraceLighting(renderer, scene, camera, landscape, requestFra
   const integrateGloss = glossyLobe(glossy, distant, method, radial, broadCones);
   const detail = detailQuery(base, pigment, depth, clip, projection, viewToWorld);
   const shift = uniform(new Vector2());
-  // A ray cell spans many blades. Remove the estimated root-to-tip
-  // gradient before filtering and restore it on the actual blade. A
-  // matching sample then reconstructs the original exposure exactly.
-  const bladeDetail = (face, alpha, meta, z) => {
+  // Filter the lighting left after removing the root-to-tip gradient.
+  // Restore that gradient and the visible side at scene resolution.
+  const bladeDetail = (face, alpha, meta, z, point) => {
     const detail = float(0).toVar();
     If(drivingCombined.and(face.z.lessThan(0)).and(alpha.lessThan(0))
       .and(meta.z.greaterThan(0)).and(meta.w.equal(0)), () => {
-      detail.assign(bladeStops(alpha).mul(meta.z, smoothstep(18, 30, z.negate()).oneMinus()));
+      const normal = point && decodeNormal(face.xy);
+      const eye = point && viewToWorld.mul(vec4(point, 0)).xyz.normalize();
+      detail.assign(bladeStops(alpha, normal, eye).mul(meta.z, smoothstep(18, 30, z.negate()).oneMinus()));
     });
     return detail;
   };
@@ -759,14 +776,21 @@ export function makeTraceLighting(renderer, scene, camera, landscape, requestFra
       const eye = viewToWorld.mul(vec4(sampleView, 0)).xyz.normalize().toVar();
       const layered = sampleMotion.w.lessThan(0);
       const painted = drivingCombined.and(sampleMotion.z.lessThan(0)).and(layered.not());
-      const facing = traceFacing(n, eye, painted).toVar();
+      const response = unpackResponse(vec3(sampleSurface.zw, samplePigment.a.abs()));
+      const contact = drivingCombined.and(sampleMotion.z.greaterThan(0));
+      const foliage = contact.and(response.leaf);
+      const tuft = foliage.and(samplePigment.a.lessThan(0));
+      // A grazing blade can swap the eight front rays and two back
+      // rays for its entire cell. Keep the larger set facing the sky.
+      const blade = tuft.and(layered.not()).and(bladeLayer(response.layer));
+      const up = n.y.lessThan(0).select(n.negate(), n);
+      const facing = blade.select(up, traceFacing(n, eye, painted)).toVar();
       // Form a tangent frame without dividing by a near-zero component of the normal.
       const sign = facing.z.greaterThanEqual(0).select(float(1), float(-1));
       const a = sign.add(facing.z).reciprocal().negate();
       const tangent = vec3(sign.mul(facing.x.pow2(), a).add(1), sign.mul(facing.x, facing.y, a), sign.mul(facing.x).negate());
       const bitangent = facing.cross(tangent);
       const { paint, indirect } = unpackDiffuse(samplePigment.rgb, sampleBase.rgb, layered);
-      const response = unpackResponse(vec3(sampleSurface.zw, samplePigment.a.abs()));
       const metal = response.metalness.greaterThan(0.5);
       const albedo = paint.mul(response.metalness.oneMinus()).toVar();
       const local = toCar.mul(vec4(pos, 1)).xyz.toVar();
@@ -775,7 +799,6 @@ export function makeTraceLighting(renderer, scene, camera, landscape, requestFra
       // behind the wheels. Add a separate stratum of short mesh rays.
       // Fade only the extra samples so the original directions stay fixed.
       const contactRays = 4;
-      const contact = drivingCombined.and(sampleMotion.z.greaterThan(0));
       const detailLevel = contact.select(smoothstep(0.45, 1.8, gap).oneMinus()
         .mul(smoothstep(0.25, 0.65, facing.y)), float(0)).toVar();
       // Stones and reflector posts may have no compatible neighbors. Two
@@ -790,8 +813,6 @@ export function makeTraceLighting(renderer, scene, camera, landscape, requestFra
       // Leave more coverage on the shoulder where grass meets gravel.
       const dryWidth = response.layer.equal(PAVEMENT_LAYER).select(0.50, 0.55);
       const aperture = ground.select(mix(0.60, dryWidth, flat), 0.60).toVar();
-      const foliage = contact.and(response.leaf);
-      const tuft = foliage.and(samplePigment.a.lessThan(0));
       const crown = foliage.and(samplePigment.a.greaterThanEqual(0));
       const coneShare = crown.select(canopyConeShare(sun.y, eye.dot(sun), landscape.weather.rain), 0).toVar();
       // Against the daytime sky, one missed canopy opening can change
@@ -939,7 +960,9 @@ export function makeTraceLighting(renderer, scene, camera, landscape, requestFra
       const specular = vec3(0).toVar();
       If(response.roughness.lessThan(0.82), () => {
         const glossy = integrateGloss(pos, facing, v, tangent, bitangent, response.roughness, fresnel, phase.add(1.618034), irradiance, glossySamples, wetRoad);
-        specular.assign(glossy.mul(glossWeight(response.roughness), glossLayer));
+        const rail = contact.and(metal).and(layered.not()).and(response.layer.greaterThan(0));
+        const lip = rail.select(railSkyShare(n.y, response.layer), 0);
+        specular.assign(glossy.mul(glossWeight(response.roughness), glossLayer, lip.oneMinus()));
       });
       // Apply the same share to incoming bounce and displaced skylight.
       // Preserve directional lights, rear lamps and sharp reflections.
@@ -1009,7 +1032,7 @@ export function makeTraceLighting(renderer, scene, camera, landscape, requestFra
     If(reconstruct.greaterThan(0), () => {
       const stops = resolveLightingStops(filtered, surface, motion, shift, view.z,
         drivingCombined, landscape.weather, pigment.a.lessThan(0));
-      const detail = bladeDetail(surface, pigment.a, motion, view.z);
+      const detail = bladeDetail(surface, pigment.a, motion, view.z, view);
       result.assign(applyLightingStops(base.rgb, stops.add(detail), landscape.traceMotion));
     });
     return vec4(result, 1);

@@ -245,6 +245,25 @@ async function checkSparseLighting(renderer) {
       }
     }
     log('Sparse resolve filled missing rough surfaces and rejected incompatible samples');
+
+    // Two crown taps at equal depth. One is edge-on to the other.
+    // The footprint is 40% on the edge-on leaf and 60% on the centre.
+    material.fragmentNode = vec4(resolveLightingStops(texture(light), texture(surface), texture(motion),
+      vec2(0.4, 0), float(-4), bool(true), { rain: float(0), fog: float(0) }, bool(false)), 1);
+    material.needsUpdate = true;
+    for (let i = 0; i < 9; i++) {
+      const left = i % 3 === 0;
+      light.image.data.set([left ? 1 : 0, 0, 0, -4], i * 4);
+      surface.image.data.set([left ? 1 : 0, 0, -3, 0.5], i * 4);
+      motion.image.data.set([0, 0, 1, 0], i * 4);
+    }
+    for (const map of [light, surface, motion]) map.needsUpdate = true;
+    quad.render(renderer);
+    const crown = await renderer.readRenderTargetPixelsAsync(target, 0, 0, 3, 3);
+    const edgeWeight = 0.4 * 0.14;
+    if (Math.abs(crown[16] - 255 * edgeWeight / (0.6 + edgeWeight)) > 1) {
+      throw new Error('Lost the edge-on canopy sample ' + crown[16]);
+    }
   } finally {
     renderer.setRenderTarget(null);
     for (const resource of [light, surface, motion, target, material]) resource.dispose();
@@ -1614,10 +1633,14 @@ async function checkDiffuse(renderer) {
     unpack.fragmentNode = Fn(() => {
       const sample = texture(field.texture, screenUV).rgb;
       const data = unpackResponse(sample);
-      const stops = bladeStops(sample.z.negate());
+      const up = vec3(0, 1, 0);
+      const ray = v.y.greaterThan(0.5).select(up, up.negate());
+      const normal = v.x.greaterThan(0.5).select(up, up.negate());
+      const stops = bladeStops(sample.z.negate(), normal, ray);
+      const underside = v.y.greaterThan(0.5).select(0.22, 0);
       const flower = packResponse(float(0.93), float(0), vec3(v.y), bool(true));
-      return vec4(stops.sub(level.sub(0.5).mul(0.56)), data.sun.b.sub(v.y),
-        data.coat, bladeStops(flower.z.negate())).abs().mul(100);
+      return vec4(stops.add(underside).sub(level.sub(0.5).mul(0.56)), data.sun.b.sub(v.y),
+        data.coat, bladeStops(flower.z.negate(), normal, ray)).abs().mul(100);
     })();
     pack.needsUpdate = unpack.needsUpdate = true;
     renderer.setRenderTarget(field);

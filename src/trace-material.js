@@ -1,4 +1,4 @@
-import { float, packHalf2x16, unpackHalf2x16, vec2, vec3 } from 'three/tsl';
+import { float, packHalf2x16, smoothstep, unpackHalf2x16, vec2, vec3 } from 'three/tsl';
 
 // Store two 7-bit values per half float. Reserve exponent codes 7 through 22
 // so every result is finite and normal even on hardware that flushes subnormals.
@@ -81,10 +81,22 @@ export function bladeHeightCode(height) {
   return height.div(0.64).clamp(0, 1).mul(11).round().add(4);
 }
 
-export function bladeStops(alpha) {
+export function bladeLayer(code) {
+  return code.greaterThanEqual(4).and(code.lessThan(16));
+}
+
+// The ray grid estimates illumination on the upward side. Apply the
+// underside loss on the visible blade, fading through grazing incidence.
+// Flipping a two-sided normal reverses both factors in the product.
+export function bladeStops(alpha, normal, incident) {
   const code = channel(alpha.abs()).mod(128);
   const tip = code.sub(4).div(11);
-  return code.greaterThanEqual(4).and(code.lessThan(16)).select(tip.sub(0.5).mul(0.56), 0);
+  let stops = tip.sub(0.5).mul(0.56);
+  if (incident) {
+    const underside = smoothstep(-0.05, 0.05, normal.dot(incident).mul(normal.y));
+    stops = stops.sub(underside.mul(0.22));
+  }
+  return bladeLayer(code).select(stops, 0);
 }
 
 // Diffuse view factor from one long flat strip to its opposite fold.
