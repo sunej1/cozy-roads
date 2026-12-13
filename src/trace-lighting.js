@@ -803,7 +803,9 @@ export function makeTraceLighting(renderer, scene, camera, landscape, requestFra
     // The first understory draw can stall Metal for hundreds of milliseconds
     // at a chunk crossing. Submit one active batch on the start screen even
     // if it's behind the camera. The GPU still clips offscreen triangles.
-    const shrub = !shrubReady && !driving && temporal && useCinematic
+    const warm = !driving && temporal && useCinematic;
+    const flight = warm && landscape.season === 'autumn' ? landscape.seasonalGround.warmFlight(camera) : null;
+    const shrub = !shrubReady && warm
       ? [...landscape.chunks.values()].find(({ shrubs: s }) => s?.visible && s.count && s.instanceColor)?.shrubs
       : null;
     const culling = shrub?.frustumCulled;
@@ -817,6 +819,7 @@ export function makeTraceLighting(renderer, scene, camera, landscape, requestFra
       beauty.updateBefore({ renderer });
       if (shrub) shrubReady = true;
     } finally {
+      if (flight) flight.count = 0;
       if (shrub) shrub.frustumCulled = culling;
       if (driving) background.end();
       if (useCinematic && temporal) {

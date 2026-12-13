@@ -721,17 +721,35 @@ export class SeasonalGround {
     leaf.tilt += h * (leaf.spin * 0.46 + 3.3 * flutter);
   }
 
+  ensureFlightBatch(count) {
+    if (!this.distantMesh || count > this.distantMesh.instanceMatrix.count) {
+      if (this.distantMesh) { this.scene.remove(this.distantMesh); this.distantMesh.dispose(); }
+      this.distantMesh = new THREE.InstancedMesh(this.geometry, this.flightMaterial,
+        2 ** Math.ceil(Math.log2(Math.max(64, count))));
+      this.distantMesh.boundingSphere = new THREE.Sphere();
+      this.distantMesh.frustumCulled = false;
+      this.distantMesh.count = 0;
+      this.scene.add(this.distantMesh);
+    }
+    return this.distantMesh;
+  }
+
+  // Submit the same instancing and colour attributes as the first falling
+  // leaf, entirely behind the camera. The caller resets count after drawing.
+  warmFlight(camera) {
+    if (this.distantMesh || this.distantDrops.length) return null;
+    const batch = this.ensureFlightBatch(1);
+    const behind = camera.getWorldDirection(new THREE.Vector3()).multiplyScalar(-20).add(camera.position);
+    batch.setMatrixAt(0, new THREE.Matrix4().makeTranslation(behind.x, behind.y, behind.z));
+    batch.setColorAt(0, new THREE.Color());
+    batch.count = 1;
+    return batch;
+  }
+
   updateDistantDrops(dt) {
     const drops = this.distantDrops;
     if (!drops.length && !this.distantMesh) return;
-    if (!this.distantMesh || drops.length > this.distantMesh.instanceMatrix.count) {
-      if (this.distantMesh) { this.scene.remove(this.distantMesh); this.distantMesh.dispose(); }
-      this.distantMesh = new THREE.InstancedMesh(this.geometry, this.flightMaterial,
-        2 ** Math.ceil(Math.log2(Math.max(64, drops.length))));
-      this.distantMesh.boundingSphere = new THREE.Sphere();
-      this.distantMesh.frustumCulled = false;
-      this.scene.add(this.distantMesh);
-    }
+    this.ensureFlightBatch(drops.length);
     let n = 0;
     for (const leaf of drops) {
       this.advect(leaf, dt);

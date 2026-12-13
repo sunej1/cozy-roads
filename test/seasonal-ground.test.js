@@ -11,6 +11,27 @@ const world = {
 };
 const wheel = { pivot: new THREE.Object3D(), halfWidth: 0.13 };
 
+test('warming airborne leaves reuses the batch without spawning a leaf or overwriting live instances', () => {
+  const scene = new THREE.Scene(), ground = new SeasonalGround(scene, world, () => 1);
+  const camera = new THREE.PerspectiveCamera();
+  camera.position.set(42, 2, 80);
+  camera.lookAt(80, 1, 53);
+  camera.updateMatrixWorld();
+  const batch = ground.warmFlight(camera);
+  const transform = new THREE.Matrix4();
+  batch.getMatrixAt(0, transform);
+  assert.ok(new THREE.Vector3().setFromMatrixPosition(transform).applyMatrix4(camera.matrixWorldInverse).z > 0);
+  assert.equal(batch.count, 1);
+  assert.ok(batch.instanceColor);
+  assert.equal(ground.distantDrops.length, 0);
+  ground.updateDistantDrops(0);
+  assert.equal(batch.count, 0);
+  assert.equal(ground.warmFlight(camera), null);
+  assert.equal(ground.ensureFlightBatch(5), batch);
+  ground.clear();
+  assert.equal(batch.parent, null);
+});
+
 test('the new verge scatter preserves the original lane positions and doubles edge coverage', () => {
   const ground = new SeasonalGround(new THREE.Scene(), world, () => 1);
   const { leaves } = ground.plantWoodsLitter(9, -15, 9, 1.5, 1, 1, new THREE.Color(), 17);
