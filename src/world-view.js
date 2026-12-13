@@ -3,7 +3,7 @@ import { traceCoverage } from './trace-range.js';
 import { nightSky } from './night-sky.js';
 import { ROAD_LIFT, PAINT_LIFT } from './trace-road.js';
 import { rainSlope } from './rain-surface.js';
-import { Fn, If, attribute, bumpMap, cameraPosition, cameraViewMatrix, color, diffuseColor, dot, float, instanceColor, luminance, materialColor, normalMap, normalWorldGeometry, mix as mixColor, normalViewGeometry, positionWorld, shadow, smoothstep, texture, uniform, uv, varying, vec2, vec3, vec4 } from 'three/tsl';
+import { Fn, If, attribute, bumpMap, cameraPosition, cameraViewMatrix, color, diffuseColor, dot, float, instanceColor, luminance, lightTargetDirection, materialColor, normalMap, normalView, normalWorldGeometry, mix as mixColor, normalViewGeometry, positionWorld, shadow, smoothstep, texture, uniform, uv, varying, vec2, vec3, vec4 } from 'three/tsl';
 import { mountainLight } from './mountain-light.js';
 import { canopyShadowFilter } from './canopy-shadow.js';
 import { canopyShade } from './canopy-shade.js';
@@ -716,7 +716,16 @@ export class WorldView {
       // Full rain already attenuates the solar source to zero. Leave
       // lamp shadows and the diffuse sky independent of this branch.
       const visibility = vec3(0).toVar();
-      If(this.weather.rain.lessThan(1), () => {
+      // Standard diffuse and specular both multiply by max(N·L, 0).
+      // Avoid filtering two shadow maps when neither can contribute.
+      // Transmission, snow glints and vehicle coatings use other lobes.
+      const material = builder.material;
+      const standardReceiver = material === this.terrainMaterial || material === this.rockMaterial ||
+        material === this.roadMaterial || material === this.markingMaterial ||
+        material === coniferMaterial || material === this.treeImpostors.fir.material;
+      const clear = this.weather.rain.lessThan(1);
+      const lit = standardReceiver ? clear.and(normalView.dot(lightTargetDirection(this.sun)).greaterThan(0)) : clear;
+      If(lit, () => {
         // Both atlases end at the same orthographic boundary. Fade both
         // caster groups there, even when moving rays rely on the maps.
         // Outside the shared footprint both maps have zero weight.
