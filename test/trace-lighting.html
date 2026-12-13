@@ -30,7 +30,7 @@ import { makeTracePass } from '../src/trace-pass.js';
 import { connectSun, filteredWave, mirrorProjection, waveNormal } from '../src/trace-water.js';
 import { cameraResponse, makeExposure } from '../src/exposure.js';
 import { makeSoftwareTrace, packTraceBVH } from '../src/software-trace.js';
-import { applyLightingStops, filterLightingStops, resolveLightingStops, groundSkyShare, lightingStops, pavementNormal, sceneQuery, traceFacing } from '../src/trace-lighting.js';
+import { applyLightingStops, canopyConeShare, filterLightingStops, resolveLightingStops, groundSkyShare, lightingStops, pavementNormal, sceneQuery, traceFacing } from '../src/trace-lighting.js';
 import { CAR_TRACE_SCALE } from '../src/trace-scene.js';
 import { Weather } from '../src/weather.js';
 import { frontEmission, headlightBounce } from '../src/trace-lamps.js';
@@ -121,6 +121,15 @@ async function checkFrameEdges(renderer) {
       throw new Error('Low sun skylight ' + [driving, still, light, excluded]);
     }
     log('Ground retains skylight at dusk without lifting leaves or vehicle contact');
+    const crown = (viewSun, sunY = 0.20, rain = 0) => canopyConeShare(float(sunY), float(viewSun), float(rain));
+    material.fragmentNode = vec4(crown(-1), crown(0.45), crown(1), crown(1, 0.4).add(crown(1, 0.2, 1)));
+    material.needsUpdate = true;
+    new QuadMesh(material).render(renderer);
+    const canopy = await renderer.readRenderTargetPixelsAsync(target,0,0,4,4);
+    if ([64, 159, 255, 0].some((value, i) => Math.abs(canopy[i] - value) > 1)) {
+      throw new Error('Canopy backlighting ' + canopy.slice(0, 4));
+    }
+    log('Canopy backlighting varies with view angle and excludes midday and full rain');
     log('Pavement relief and grazing hemisphere passed');
   } finally {
     renderer.setRenderTarget(null);

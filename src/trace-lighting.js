@@ -109,6 +109,15 @@ export function traceFacing(normal, incident, exterior) {
   return normal.dot(incident).greaterThan(0).select(back, normal);
 }
 
+// Near triangles approximate a cluster of leaves with opaque faces.
+// Let the filtered volume carry more of their coverage against a low
+// sun, especially when the viewer looks through the crown toward it.
+export function canopyConeShare(sunY, viewSun, rain) {
+  const lowSun = smoothstep(0.22, 0.38, sunY).oneMinus();
+  const backlit = smoothstep(0.20, 0.70, viewSun);
+  return lowSun.mul(rain.oneMinus(), mix(0.25, 1, backlit));
+}
+
 // Sparse diffuse cones overestimate the sky blocked by distant crowns.
 // At low sun, preserve more of the filtered sky on rough, dark ground.
 // Keep full occlusion at the chassis and on thin or reflective layers.
@@ -761,6 +770,8 @@ export function makeTraceLighting(renderer, scene, camera, landscape, requestFra
       const snow = landscape.winter.greaterThan(0).and(response.layer.equal(SNOW_LAYER));
       const extra = contact.and(layered.not()).and(snow.or(response.layer.equal(SMALL_PROP_LAYER)).or(metal));
       const foliage = contact.and(response.leaf);
+      const crown = foliage.and(samplePigment.a.greaterThanEqual(0));
+      const coneShare = crown.select(canopyConeShare(sun.y, eye.dot(sun), landscape.weather.rain), 0).toVar();
       const diffuseCount = extra.or(foliage).select(int(4), rayCount).toVar();
       const sampleCount = diffuseCount.add(detailLevel.greaterThan(0).select(int(contactRays), int(0))).toVar();
       const totalWeight = float(diffuseCount).add(detailLevel.mul(contactRays)).toVar();
@@ -781,7 +792,7 @@ export function makeTraceLighting(renderer, scene, camera, landscape, requestFra
         // treats the simplified crown as solid. Alternate across the four
         // radial strata and keep a third near ray for thin grass cutouts.
         const nearLeaf = foliage.and(i.mod(2).equal(1).or(samplePigment.a.lessThan(0).and(i.equal(2))));
-        If(method.equal(2).and(landscape.traceMotion.equal(0).or(additional).or(metal).or(nearLeaf)), () => {
+        If(method.equal(2).and(landscape.traceMotion.equal(0).or(additional).or(metal).or(nearLeaf.and(coneShare.lessThan(1)))), () => {
           // Split the path: triangle detail for nearby contacts, filtered radiance further away.
           hit.assign(meshQuery(pos, facing, dir, 0, 5, false));
           If(hit.a.lessThan(0.001), () => {
@@ -791,6 +802,12 @@ export function makeTraceLighting(renderer, scene, camera, landscape, requestFra
             // remaining scenery so a window never filters the cone twice.
             const behind = voxels.trace(pos.add(dir.mul(2.5)), dir, 0.60, 45.5, false);
             hit.addAssign(behind.mul(hit.a.oneMinus()));
+          });
+          // Blend estimates of the same direction. Changing the relative
+          // weights of the four directions biases the hemisphere integral.
+          If(coneShare.greaterThan(0).and(additional.not()), () => {
+            const volume = coneQuery(pos, facing, dir, 0.60, 48, false);
+            hit.assign(mix(hit, volume, coneShare));
           });
         }).Else(() => {
           hit.assign(query(pos, facing, dir, 0.60, 48, broadCones));
