@@ -1044,6 +1044,25 @@ async function checkHeadlights(renderer) {
         throw new Error('Rear light visibility ' + red);
       }
       log('Rear bounce, partial lens shadow and transmission passed ' + red);
+      // The unshadowed correction subtracted over four phases must have
+      // the same power as the full lens added at the fine normal.
+      material.fragmentNode = Fn(() => {
+        const highlight = full => tail.pavementSpecular(vec3(0,0,4), vec3(0,1,0),
+          vec3(0,1,2).normalize(), float(0.36), full).r;
+        const all = highlight(true);
+        return vec4(highlight(false).div(all.max(1e-6)).mul(0.25), all, 0, 1);
+      })();
+      material.needsUpdate = true;
+      let sum = 0;
+      for (let phase = 0; phase < 4; phase++) {
+        tail.interleave(phase);
+        quad.render(renderer);
+        const [ratio, energy] = await renderer.readRenderTargetPixelsAsync(target, 0, 0, 4, 4);
+        if (!energy) throw new Error('Missing fine rear reflection');
+        sum += ratio;
+      }
+      if (Math.abs(sum - 255) > 3) throw new Error('Rear reflection energy mismatch ' + sum);
+      log('Fine pavement and interleaved rear reflection energy passed');
     }
     // View a section of the low beam from the side. Both integration
     // endpoints are beyond the wall, so inserting it must kill all scatter.

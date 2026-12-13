@@ -43,15 +43,18 @@ export function makeRearLighting(toCar, center, visibility) {
   let calibration;
   const step = uniform(1, 'int'), start = uniform(0, 'int');
   const lenses = uniformArray(samples, 'vec4');
-  const integrate = traceFunction(([pos, n, view, albedo, f0, rough, glossy]) => {
+  // Split the unoccluded lobe from its visibility correction on wet roads.
+  // The scene pass evaluates all lens positions against the local ripple
+  // normal. Only the coarser correction pass needs to trace blockers.
+  const integral = (stride, first, shadowed) => traceFunction(([pos, n, view, albedo, f0, rough, glossy]) => {
     const local = toCar.mul(vec4(pos, 1)).xyz.toVar();
     const light = vec3(0).toVar();
     If(lenses.element(0).w.greaterThan(0).and(local.z.greaterThan(1)).and(local.length().lessThan(18)), () => {
       const normal = toCar.mul(vec4(n, 0)).xyz.toVar();
       const eye = toCar.mul(vec4(view, 0)).xyz.toVar();
       const nv = normal.dot(eye).clamp(0.001, 1).toVar();
-      Loop({ start: int(0), end: int(COUNT).div(step), type: 'int' }, ({ i }) => {
-        const lens = lenses.element(i.mul(step).add(start)).toVar();
+      Loop({ start: int(0), end: int(COUNT).div(stride), type: 'int' }, ({ i }) => {
+        const lens = lenses.element(i.mul(stride).add(first)).toVar();
         const offset = lens.xyz.sub(local).toVar();
         const r2 = offset.dot(offset).max(0.0025).toVar();
         const toward = offset.div(r2.sqrt()).toVar();
@@ -73,15 +76,25 @@ export function makeRearLighting(toCar, center, visibility) {
           });
           // Work from the lens toward the receiver, using the same finite
           // segment and inhomogeneous fog as the dipped beam.
-          const delta = toCar.transpose().mul(vec4(offset, 0)).xyz.toVar();
-          const visible = visibility(float(1), pos.add(center, delta), delta.negate());
-          light.addAssign(brdf.mul(lens.w, float(step), projected, nl, visible).div(r2.add(0.003)));
+          let visible = float(1);
+          if (shadowed) {
+            const delta = toCar.transpose().mul(vec4(offset, 0)).xyz.toVar();
+            visible = visibility(float(1), pos.add(center, delta), delta.negate());
+          }
+          light.addAssign(brdf.mul(lens.w, float(stride), projected, nl, visible).div(r2.add(0.003)));
         });
       });
     });
     return light.mul(vec3(1, 0.012, 0.004));
   }, { pos: 'vec3', n: 'vec3', view: 'vec3', albedo: 'vec3', f0: 'vec3', rough: 'float', glossy: 'bool', return: 'vec3' });
+  const integrate = integral(step, start, true);
+  const fullLens = integral(int(1), int(0), false);
+  const sampledLens = integral(step, start, false);
   return {
+    pavementSpecular(pos, n, view, rough, full) {
+      const lobe = full ? fullLens : sampledLens;
+      return lobe(pos, n, view, vec3(0), vec3(0.04), rough, true);
+    },
     shade: (pos, n, view, albedo, f0, rough) => integrate(pos, n, view, albedo, f0, rough, true),
     // The secondary atlas stores pigment and orientation but no gloss.
     // Its diffuse return can illuminate a reflection or another surface.

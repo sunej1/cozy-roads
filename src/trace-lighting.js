@@ -204,6 +204,20 @@ export function makeTraceLighting(renderer, scene, camera, landscape, requestFra
   // rear window. Other modes retain a filtered environment in motion.
   const drivingCombined = method.equal(2).and(landscape.traceMotion.greaterThan(0));
   const localGloss = method.equal(2).select(float(1), landscape.traceMotion.mul(-0.64).add(1));
+  // Preserve raindrop rings that are much narrower than a lighting cell.
+  // Fade out the fine reflection between five and eight metres from the car.
+  const rearHighlight = (pos, n, view, rough, full) => {
+    const light = vec3(0).toVar();
+    If(drivingCombined.and(landscape.weather.rain.greaterThan(0)).and(rear.power.greaterThan(0)), () => {
+      const local = toCar.mul(vec4(pos, 1)).xyz.toVar();
+      const d2 = local.dot(local).toVar();
+      If(local.z.greaterThan(1).and(d2.lessThan(64)), () => {
+        const fade = smoothstep(25, 64, d2).oneMinus();
+        light.assign(rear.pavementSpecular(pos, n, view, rough, full).mul(fade));
+      });
+    });
+    return light;
+  };
   const withoutProbe = Fn((_, { material }) => {
     if (!physical(material)) return output;
     let probe = specularSky.mul(glossWeight(roughness));
@@ -226,7 +240,9 @@ export function makeTraceLighting(renderer, scene, camera, landscape, requestFra
     if (material.userData.pavement) {
       const eye = viewToWorld.mul(vec4(positionViewDirection, 0)).xyz;
       const lit = front.shade(positionWorld, normalWorld, eye, diffuseColor.rgb, roughness);
-      radiance = radiance.add(lit.mul(fog));
+      const n = pavementNormal(normalWorldGeometry, normalWorld, eye);
+      const tail = rearHighlight(positionWorld.sub(center), n, eye, roughness, true);
+      radiance = radiance.add(lit.mul(fog), tail.mul(edge, fog));
     }
     const retro = material.userData.retro;
     if (retro) {
@@ -696,7 +712,12 @@ export function makeTraceLighting(renderer, scene, camera, landscape, requestFra
         excluded: response.leaf.or(sampleMotion.z.lessThan(0)).or(layered),
       }).oneMinus().toVar();
       delta.mulAssign(confidence);
-      delta.addAssign(rear.shade(pos, facing, eye.negate(), albedo, fresnel, response.roughness));
+      delta.addAssign(rear.shade(pos, facing, v, albedo, fresnel, response.roughness));
+      // Cancel just the unshadowed term from these same lens strata. Keep
+      // diffuse bounce, lens shadowing and the fog on each visibility ray.
+      If(wetRoad, () => {
+        delta.subAssign(rearHighlight(pos, facing, v, response.roughness, false));
+      });
       // Rounding a fully occluded surface must never erase independent
       // glossy paths or double-subtract the part shadowed by the sun.
       const attenuation = visibility.mul(transmission, sampleMotion.z.abs()).toVar();
