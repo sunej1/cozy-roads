@@ -30,7 +30,7 @@ import { makeTracePass } from '../src/trace-pass.js';
 import { connectSun, filteredWave, mirrorProjection, waveNormal } from '../src/trace-water.js';
 import { cameraResponse, makeExposure } from '../src/exposure.js';
 import { makeSoftwareTrace, packTraceBVH } from '../src/software-trace.js';
-import { applyLightingStops, filterLightingStops, groundSkyShare, lightingStops, pavementNormal, sceneQuery } from '../src/trace-lighting.js';
+import { applyLightingStops, filterLightingStops, groundSkyShare, lightingStops, pavementNormal, sceneQuery, traceFacing } from '../src/trace-lighting.js';
 import { CAR_TRACE_SCALE } from '../src/trace-scene.js';
 import { Weather } from '../src/weather.js';
 import { frontEmission, headlightBounce } from '../src/trace-lamps.js';
@@ -67,6 +67,20 @@ async function checkFrameEdges(renderer) {
     if (toward !== 255 || above !== 255 || behind < 50 || behind > 60) {
       throw new Error('Pavement hemisphere ' + [toward,behind,above]);
     }
+    // Crossing the grazing angle must preserve the exterior tangent,
+    // leave front faces unchanged and keep two-sided surfaces working.
+    const incident = vec3(1, 0, 0);
+    const away = vec3(0.05, 1, 0).normalize();
+    const towardEye = vec3(-0.05, 1, 0).normalize();
+    const exterior = traceFacing(away, incident, bool(true));
+    material.fragmentNode = vec4(exterior.sub(towardEye).length(), exterior.length().sub(1).abs(),
+      traceFacing(towardEye, incident, bool(true)).sub(towardEye).length(),
+      traceFacing(away, incident, bool(false)).add(away).length()).mul(100);
+    material.needsUpdate = true;
+    new QuadMesh(material).render(renderer);
+    const normalError = await renderer.readRenderTargetPixelsAsync(target, 0, 0, 4, 4);
+    if (normalError.some(e => e > 1)) throw new Error('Grazing body normal changed hemisphere');
+    log('Vehicle silhouette and two-sided trace normals passed');
     // An almost fully occluded texel should darken a neighbouring
     // grain as well. Added light and an unchanged channel must round trip.
     const sampled = vec3(0.01, 0, 0.25), lit = vec3(0, 0.5, 0.25);
@@ -1421,6 +1435,24 @@ async function checkGloss(renderer) {
       if (cone ? r <= g : g <= r) throw new Error('Wrong gloss query ' + [mode,f0,width,r,g]);
     }
     log('Moving gloss query selection passed');
+
+    // With N.V = 0.2 and alpha = 0.25, the two opposite azimuths
+    // produce reflected Z values of -0.873 and -0.581. The second
+    // golden-angle direction would instead have Z close to zero.
+    const paired = glossyLobe((p, n, d) => vec4(d.x.max(0), d.x.negate().max(0), d.z.add(0.5).max(0), 1),
+      sky, method, float(0.5), bool(true));
+    method.value = 2;
+    samples.value = 2;
+    material.fragmentNode = Fn(() => {
+      const n = vec3(0,1,0);
+      const v = vec3(0, 0.2, Math.sqrt(0.96));
+      return vec4(paired(vec3(0), n, v, vec3(1,0,0), vec3(0,0,1), float(0.5), vec3(1), 0, vec3(0), samples), 1);
+    })();
+    material.needsUpdate = true;
+    quad.render(renderer);
+    const [positive, negative, transverse] = await renderer.readRenderTargetPixelsAsync(target, 0, 0, 4, 4);
+    if (positive < 10 || negative < 10 || transverse > 1) throw new Error('Unbalanced paint reflection pair');
+    log('Opposite paint reflection directions passed');
   } finally {
     renderer.setRenderTarget(null);
     target.dispose();

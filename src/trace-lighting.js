@@ -101,6 +101,14 @@ export function pavementNormal(geometric, bump, eye) {
   return mix(geometric, bump, height.mul(0.75).div(tilt).min(1)).normalize();
 }
 
+// A smoothed normal at the silhouette can point slightly past the eye.
+// On an opaque vehicle keep the tangential component on the exterior.
+// Flipping the entire normal sends a cell of rays through the bodywork.
+export function traceFacing(normal, incident, exterior) {
+  const back = exterior.select(reflect(normal, incident), normal.negate());
+  return normal.dot(incident).greaterThan(0).select(back, normal);
+}
+
 // Sparse diffuse cones overestimate the sky blocked by distant crowns.
 // At low sun, preserve more of the filtered sky on rough, dark ground.
 // Keep full occlusion at the chassis and on thin or reflective layers.
@@ -603,13 +611,14 @@ export function makeTraceLighting(renderer, scene, camera, landscape, requestFra
     If(edge.greaterThan(0).and(sampleMotion.z.abs().greaterThan(0.01)).and(sampleMotion.w.lessThan(0.5)).and(sampleSurface.w.greaterThan(-1)), () => {
       const n = decodeNormal(sampleSurface.xy).toVar();
       const eye = viewToWorld.mul(vec4(sampleView, 0)).xyz.normalize().toVar();
-      const facing = n.dot(eye).greaterThan(0).select(n.negate(), n).toVar();
+      const layered = sampleMotion.w.lessThan(0);
+      const painted = drivingCombined.and(sampleMotion.z.lessThan(0)).and(layered.not());
+      const facing = traceFacing(n, eye, painted).toVar();
       // Form a tangent frame without dividing by a near-zero component of the normal.
       const sign = facing.z.greaterThanEqual(0).select(float(1), float(-1));
       const a = sign.add(facing.z).reciprocal().negate();
       const tangent = vec3(sign.mul(facing.x.pow2(), a).add(1), sign.mul(facing.x, facing.y, a), sign.mul(facing.x).negate());
       const bitangent = facing.cross(tangent);
-      const layered = sampleMotion.w.lessThan(0);
       const { paint, indirect } = unpackDiffuse(samplePigment.rgb, sampleBase.rgb, layered);
       const response = unpackResponse(vec3(sampleSurface.zw, samplePigment.a.abs()));
       const metal = response.metalness.greaterThan(0.5);
@@ -741,8 +750,6 @@ export function makeTraceLighting(renderer, scene, camera, landscape, requestFra
       });
       const coating = layered.select(0, response.coat).toVar();
       const v = eye.negate();
-      // Spend a second sample on paint and clearcoat reflections.
-      const painted = drivingCombined.and(sampleMotion.z.lessThan(0)).and(layered.not());
       const wetRoad = contact.and(layered.not()).and(landscape.weather.rain.greaterThan(0))
         .and(response.layer.equal(PAVEMENT_LAYER));
       // Narrow panes and guardrails can flash when one sky hit replaces

@@ -33,11 +33,18 @@ export function glossyLobe(query, distant, method, radial, broadCones = null) {
       stratum = pavement.select(grazing, shift);
     }
     const masking = cosine => alpha.pow2().mul(cosine.pow2().oneMinus()).add(cosine.pow2()).sqrt();
+    // A two-ray lobe can miss the sky at a grazing angle. Use opposite
+    // azimuths there, returning smoothly to the spiral toward face-on
+    // views. Preserve the original sequence for stills and longer lobes.
+    const golden = 2.39996323;
+    const pair = mix(float(Math.PI), golden, smoothstep(0.24, 0.52, nv));
+    const step = broadCones ? broadCones.and(method.equal(2)).and(count.equal(2))
+      .select(pair, golden) : golden;
     const gloss = vec3(0).toVar();
     const escaped = float(0).toVar(), single = vec3(0).toVar();
     Loop({ start: int(0), end: count, type: 'int' }, ({ i }) => {
       const z = float(i).add(stratum).div(float(count)).mul(height).oneMinus().toVar();
-      const angle = float(i).mul(2.39996323).add(rotation);
+      const angle = float(i).mul(step).add(rotation);
       const azimuth = tangent.mul(angle.cos()).add(bitangent.mul(angle.sin()));
       const cap = (broadCones ? pavement.select(along, azimuth) : azimuth)
         .mul(z.pow2().oneMinus().max(0).sqrt()).add(n.mul(z));
