@@ -143,31 +143,40 @@ export function applyLightingStops(base, stops, moving) {
 // A single ray-grid sample can cover a whole clump of grass. Estimate its
 // lighting from compatible neighbours before magnifying it. Filter only
 // the change in exposure, leaving the scene colour and view depth intact.
-export function filterLightingStops(input, surface, motion, enabled) {
+export function filterLightingStops(input, surface, motion, enabled, wideGuide = null) {
+  // The pigment guide is only needed for the second scale.
+  const stride = wideGuide ? 2 : 1;
   return Fn(() => {
     const size = input.size().xy.toVec2().toVar();
     const point = screenUV.mul(size).floor().toVar();
     const center = input.load(point.toIVec2()).toVar();
     const result = center.toVar();
-    If(enabled.and(validLightingTap(center)), () => {
-      const meta = motion.sample(screenUV).toVar();
-      const material = surface.sample(screenUV).toVar();
+    const meta = motion.sample(screenUV).toVar();
+    const material = surface.sample(screenUV).toVar();
+    const leaf = material.z.lessThan(0);
+    const metal = material.w.greaterThanEqual(1);
+    const vehicle = meta.z.lessThan(0);
+    // In the packed response, 1 is metalness code 64 and 3 starts
+    // roughness code 76. A patch of blades has a broad range of normals
+    // even where all the blades receive the same indirect light.
+    const matte = vehicle.not().and(meta.w.equal(0)).and(metal.not())
+      .and(material.w.greaterThan(0)).and(leaf.or(material.z.greaterThanEqual(3))).toVar();
+    // Keep glossy roads, lane markings and reflections on the near pass.
+    const active = wideGuide ? enabled.and(matte).and(meta.z.greaterThan(0)) : enabled;
+    If(active.and(validLightingTap(center)), () => {
       const normal = decodeNormal(material.xy).toVar();
-      const leaf = material.z.lessThan(0);
-      const metal = material.w.greaterThanEqual(1);
-      const vehicle = meta.z.lessThan(0);
-      // In the packed response, 1 is metalness code 64 and 3 starts
-      // roughness code 76. A patch of blades has a broad range of normals
-      // even where all the blades receive the same indirect light.
-      const matte = vehicle.not().and(meta.w.equal(0)).and(metal.not())
-        .and(material.w.greaterThan(0)).and(leaf.or(material.z.greaterThanEqual(3))).toVar();
       // Count the center once. A contrast threshold leaves weak outliers
       // at every ray center, and rejecting the center loses isolated hits.
       const sum = center.rgb.toVar(), support = float(1).toVar();
+      // Compare neighbouring exposure changes, with a tighter
+      // range on tree crowns so sunlit leaves do not fill their shadows.
+      // Negative pigment alpha tags the moving ground cutouts.
+      const width = wideGuide ? leaf.and(wideGuide.sample(screenUV).a.greaterThanEqual(0))
+        .select(0.22, 0.5).toVar() : null;
       const range = center.w.abs().mul(matte.select(0.10, vehicle.select(0.025, 0.04))).add(0.055).toVar();
       for (let x = -1; x <= 1; x++) for (let y = -1; y <= 1; y++) {
         if (!x && !y) continue;
-        const p = point.add(vec2(x, y)).clamp(0, size.sub(1)).toVar();
+        const p = point.add(vec2(x * stride, y * stride)).clamp(0, size.sub(1)).toVar();
         const tap = input.load(p.toIVec2()).toVar();
         const uv = p.add(0.5).div(size).toVar();
         const peer = motion.sample(uv).toVar();
@@ -182,7 +191,9 @@ export function filterLightingStops(input, surface, motion, enabled) {
         const alignment = normal.dot(decodeNormal(neighbor.xy)).max(0).pow4();
         const affinity = matte.select(alignment.mul(0.36).add(0.64),
           vehicle.or(metal).select(alignment.pow4(), alignment));
-        const w = affinity.mul(x && y ? 0.5 : 1, smoothstep(1, 3, separation.abs()).oneMinus())
+        const similarity = wideGuide ? tap.rgb.sub(center.rgb).dot(vec3(0.2126, 0.7152, 0.0722))
+          .div(width).pow2().add(1).reciprocal() : float(1);
+        const w = affinity.mul(similarity, x && y ? 0.5 : 1, smoothstep(1, 3, separation.abs()).oneMinus())
           .div(separation.pow2().add(1)).toVar();
         sum.addAssign(valid.select(tap.rgb.mul(w), vec3(0)));
         support.addAssign(valid.select(w, 0));
@@ -856,7 +867,11 @@ export function makeTraceLighting(renderer, scene, camera, landscape, requestFra
   // Night views can be dominated by foreground scatter absent from the
   // opaque pass. Meter that same lit image after all trace bands finish.
   const full = temporal ? makeTracePass(compute(true)) : null;
-  const filtered = full && rtt(filterLightingStops(full.output, surface, motion, drivingCombined),
+  // Two à-trous scales on the small ray grid. The second reads
+  // the already filtered estimates at two-cell intervals.
+  const near = full && rtt(filterLightingStops(full.output, surface, motion, drivingCombined),
+    null, null, { depthBuffer: false });
+  const filtered = full && rtt(filterLightingStops(near, surface, motion, drivingCombined, pigment),
     null, null, { depthBuffer: false });
   // A ray sample belongs to one surface. Resolve depth and normal edges
   // from the current camera before accumulating with motion vectors.
@@ -933,6 +948,7 @@ export function makeTraceLighting(renderer, scene, camera, landscape, requestFra
       if (reset) cinematic.resetHistory();
       cinematic.setScale(sceneScale);
       resolved.setResolutionScale(sceneScale);
+      near.setResolutionScale(lightingScale);
       filtered.setResolutionScale(lightingScale);
       reconstruct.value = Number(lightingScale < 1);
       if (reconstruct.value && !driving) traceOffset(sampleIndex - 1, shift.value);
