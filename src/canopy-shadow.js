@@ -4,12 +4,16 @@ import { Fn, Loop, float, int, texture, vec2 } from 'three/tsl';
 
 // Directional sun. At a distance d from the receiver the solar disc
 // spans a radius d * tan(0.266 degrees) on the orthographic shadow map.
-export function canopyVisibility(visibilityAt, phase = float(-1)) {
+export function canopyVisibility(visibilityAt, phase = float(-1), vehicle = false) {
   const pairs = 12;
   const light = float(0).toVar();
-  const count = phase.lessThan(0).select(int(pairs), int(2));
+  const count = phase.lessThan(0).select(int(pairs), int(vehicle ? 4 : 2));
   Loop({ start: int(0), end: count, type: 'int' }, ({ i }) => {
-    const index = phase.lessThan(0).select(float(i), float(i).mul(6).add(phase));
+    // Thin branch shadows break into separate dots on glossy paint
+    // with two pairs. Indices 1, 5, 7 and 11 cover the solar disc in
+    // opposing pairs with the same radii as the stationary filter.
+    const moving = vehicle ? float(i).mul(3).add(1, float(i.mod(2))) : float(i).mul(6).add(phase);
+    const index = phase.lessThan(0).select(float(i), moving);
     const angle = index.mul(Math.PI * 0.61803398875);
     const radius = solarOffset(index.add(0.5).div(pairs));
     const offset = vec2(angle.cos(), angle.sin()).mul(radius).toVar();
@@ -35,12 +39,12 @@ export function canopyVisibility(visibilityAt, phase = float(-1)) {
   return light.div(float(count).mul(2));
 }
 
-export const canopyShadowFilter = phase => Fn(({ depthTexture, shadowCoord, shadow }) => {
+export const canopyShadowFilter = phase => Fn(({ depthTexture, shadowCoord, shadow }, builder) => {
   const camera = shadow.camera;
   const inverse = vec2(1 / (camera.right - camera.left), 1 / (camera.top - camera.bottom));
   const towardLight = (depthTexture.compareFunction === GreaterEqualCompare ? 1 : -1) / (camera.far - camera.near);
   return canopyVisibility((offset, distance) => {
     const uv = shadowCoord.xy.add(offset.mul(inverse));
     return texture(depthTexture, uv).compare(shadowCoord.z.add(distance.mul(towardLight)));
-  }, phase);
+  }, phase, !!builder.material.userData.vehicle);
 });

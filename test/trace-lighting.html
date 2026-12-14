@@ -1470,9 +1470,12 @@ async function checkBranchShadow(renderer) {
   const distance = uniform(1), x = uniform(0);
   const material = new NodeMaterial();
   material.fragmentNode = Fn(() => {
-    const light = canopyVisibility((offset, depth) =>
-      offset.x.add(x).greaterThanEqual(0).or(depth.greaterThan(distance)).select(1,0));
-    return vec4(vec3(light), 1);
+    const branch = (offset, depth) =>
+      offset.x.add(x).greaterThanEqual(0).or(depth.greaterThan(distance)).select(1,0);
+    const full = canopyVisibility(branch);
+    const vehicle = canopyVisibility(branch, float(2), true);
+    const still = canopyVisibility(branch, float(-1), true);
+    return vec4(full, vehicle, still, 1);
   })();
   const quad = new QuadMesh(material);
   const target = new RenderTarget(4, 4, { depthBuffer: false });
@@ -1481,12 +1484,22 @@ async function checkBranchShadow(renderer) {
     let previous = -1;
     for (const z of [1, 10, 24, 78]) {
       distance.value = z;
-      const samples = [];
+      const samples = [], moving = [];
       for (const dx of [-0.02, 0, 0.02]) {
         x.value = dx;
         quad.render(renderer);
-        const [r] = await renderer.readRenderTargetPixelsAsync(target, 0, 0, 4, 4);
+        const [r,g,b] = await renderer.readRenderTargetPixelsAsync(target, 0, 0, 4, 4);
+        if (r !== b) throw new Error('Stationary vehicle shadow changed');
         samples.push(r);
+        moving.push(g);
+      }
+      const [left,center,right] = moving;
+      // At 24 m three of the eight vehicle samples clear the branch.
+      // The cheaper four-sample filter would instead return half light.
+      if (Math.abs(center-127.5) > 1 || Math.abs(left+right-255) > 1 ||
+          (z === 1 && left !== 0) || (z === 24 && Math.abs(left-255*3/8) > 1) ||
+          (z === 78 && left === 0)) {
+        throw new Error('Moving vehicle shadow at ' + [z,left,center,right]);
       }
       const [a,mid,b] = samples;
       if (a <= previous || a >= mid || Math.abs(mid-127.5) > 1 || Math.abs(a+b-255) > 1 || (z === 1 && a !== 0)) {
