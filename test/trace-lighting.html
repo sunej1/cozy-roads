@@ -210,6 +210,48 @@ async function checkSparseLighting(renderer) {
         }
       }
       log('Wide lighting preserved canopy contrast, reflection layers and view depth');
+
+      // One column of camera motion moves the centre onto the right-hand
+      // history sample. Only a prior ground cutout at matching depth counts.
+      const camera = new PerspectiveCamera(60, 1, 0.1, 80);
+      camera.coordinateSystem = renderer.coordinateSystem;
+      camera.updateProjectionMatrix();
+      const past = map();
+      const history = {
+        data: texture(past), valid: uniform(1), projection: uniform(camera.projectionMatrixInverse),
+        clip: uniform(new Matrix4()),
+      };
+      try {
+        const temporal = filterLightingStops(texture(light), texture(surface), texture(motion),
+          enabled.greaterThan(0), texture(guide), 4, history);
+        material.fragmentNode = vec4(temporal.rgb, temporal.w.mul(0.125));
+        material.needsUpdate = true;
+        enabled.value = 1;
+        for (const mode of ['track', 'reset', 'disoccluded', 'road', 'empty', 'outside', 'invalid', 'change']) {
+          const depth = { disoccluded: 2, road: -4, empty: 0 }[mode] ?? 4;
+          const red = mode === 'change' ? 0.9 : mode === 'invalid' ? NaN : 0.4;
+          history.valid.value = Number(mode !== 'reset');
+          history.clip.value.makeTranslation(mode === 'outside' ? 2 : 2/3, 0, 0).multiply(camera.projectionMatrix);
+          for (let i = 0; i < 9; i++) {
+            light.image.data.set([0.32, 0.32, 0.32, -4], 4*i);
+            surface.image.data.set([0, 0, -3, 0.5], 4*i);
+            motion.image.data.set([0, 0, 1, 0], 4*i);
+            guide.image.data.set([0, 0, 0, -1], 4*i);
+            past.image.data.set([i === 5 ? red : 0.24, 0.32, 0.32, depth], 4*i);
+          }
+          for (const map of [light, surface, motion, guide, past]) map.needsUpdate = true;
+          quad.render(renderer);
+          const pixels = await renderer.readRenderTargetPixelsAsync(target, 0, 0, 3, 3);
+          const [r,g,b,a] = pixels.slice(16,20);
+          const expected = mode === 'track' ? 91 : mode === 'change' ? 86 : 82;
+          if (Math.abs(r-expected) > 1 || Math.abs(g-82) > 1 || Math.abs(b-82) > 1 || Math.abs(a-128) > 1) {
+            throw new Error('Grass history ' + mode + ' ' + [r,g,b,a]);
+          }
+        }
+        log('Grass history followed camera motion, rejected stale taps and limited shadow lag');
+      } finally {
+        past.dispose();
+      }
     } finally {
       guide.dispose();
     }

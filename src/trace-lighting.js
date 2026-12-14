@@ -21,9 +21,9 @@ import { smooth } from './route.js';
 import { daylight } from './climate.js';
 import { traceFunction } from './trace-function.js';
 import { fxaa } from 'three/addons/tsl/display/FXAANode.js';
-import { AdditiveBlending, AgXToneMapping, Color, LinearMipmapLinearFilter, Matrix4, NearestFilter, NodeUpdateType, RenderPipeline, Vector2, Vector3, Vector4 } from 'three/webgpu';
+import { AdditiveBlending, AgXToneMapping, Color, HalfFloatType, LinearMipmapLinearFilter, Matrix4, NearestFilter, NodeUpdateType, RenderPipeline, RenderTarget, Vector2, Vector3, Vector4 } from 'three/webgpu';
 import { F_Schlick, Fn, If, Loop, attribute, clearcoat, clearcoatNormalView, clearcoatRoughness, context, diffuseColor, float, getViewPosition, int, metalness, mix, mrt, normalGeometry, normalWorld, normalWorldGeometry, output, pass, positionGeometry, positionView, positionViewDirection, positionWorld,
-  reflect, roughness, rtt, screenSize, screenUV, smoothstep, uniform, vec2, vec3, vec4, velocity } from 'three/tsl';
+  reflect, roughness, rtt, screenSize, screenUV, smoothstep, texture, uniform, vec2, vec3, vec4, velocity } from 'three/tsl';
 import { bakeTraceScene } from './trace-radiance.js';
 import { makeSoftwareTrace } from './software-trace.js';
 import { makeVoxelTrace, MOVING_TRACE_STEP } from './voxel-trace.js';
@@ -149,10 +149,72 @@ export function applyLightingStops(base, stops, moving) {
   return base.add(offset).mul(stops.exp2()).sub(offset).clamp(0, 65504);
 }
 
+// The grass is moving, but the indirect illumination belongs to the patch
+// of ground. Reproject just that light, before restoring blade colour,
+// height and underside shading. In the last pass only, positive depth
+// marks a valid ground cutout. A clear or missing sample stays at zero.
+function reprojectGrass(current, size, history) {
+  const { projection, clip, data, valid } = history;
+  const depth = current.w.negate().toVar();
+  current.w.assign(depth);
+  If(valid.greaterThan(0), () => {
+    const ray = getViewPosition(screenUV, float(0.5), projection).toVar();
+    const position = ray.mul(depth.negate().div(ray.z));
+    const previous = clip.mul(vec4(position, 1)).toVar();
+    const uv = previous.xy.div(previous.w.max(0.01)).mul(vec2(0.5, -0.5)).add(0.5);
+    const p = uv.mul(size).sub(0.5).toVar();
+    const f = p.fract().toVar();
+    const sum = vec3(0).toVar(), support = float(0).toVar();
+    // Test depth before interpolation. A road edge or a newly exposed
+    // blade must not inherit the shadow on an unrelated surface.
+    for (const [x,y] of [[0,0],[1,0],[0,1],[1,1]]) {
+      const q = p.floor().add(vec2(x,y)).toVar();
+      const tap = data.load(q.clamp(0, size.sub(1)).toIVec2()).toVar();
+      const inside = q.greaterThanEqual(0).all().and(q.lessThan(size).all());
+      const match = inside.and(previous.w.greaterThan(0.1))
+        .and(validLightingTap(vec4(tap.rgb, tap.w.negate())));
+      const gap = tap.w.sub(previous.w).abs().div(previous.w.abs().mul(0.046).add(0.045));
+      const w = (x ? f.x : f.x.oneMinus()).mul(y ? f.y : f.y.oneMinus(),
+        smoothstep(0.3, 2, gap).oneMinus()).toVar();
+      support.addAssign(match.select(w, 0));
+      sum.addAssign(match.select(tap.rgb.mul(w), vec3(0)));
+    }
+    // Reject changed light on any channel. Limit reuse to 62% even on
+    // stationary ground so moving shadows can catch up in a few frames.
+    const estimate = sum.div(support.max(0.0001)).toVar();
+    const error = estimate.sub(current.rgb).abs();
+    const keep = smoothstep(0.04, 0.58, support).mul(0.62)
+      .div(error.x.max(error.y, error.z).div(0.13).pow2().add(1));
+    current.rgb.assign(mix(current.rgb, estimate, keep));
+  });
+}
+
+// At driving resolution this stores one half-float texel per ray cell.
+// Keep the actual jittered projections of consecutive completed frames.
+function grassHistory(renderer, projection) {
+  const target = new RenderTarget(1, 1, { depthBuffer: false, type: HalfFloatType });
+  const previous = new Matrix4(), clip = uniform(new Matrix4()), valid = uniform(0);
+  let ready = false;
+  return {
+    projection, clip, valid, data: texture(target.texture),
+    prepare({ width, height }, camera, reset) {
+      valid.value = Number(ready && !reset && width === target.width && height === target.height);
+      target.setSize(width, height);
+      clip.value.multiplyMatrices(previous, camera.matrixWorld);
+      ready = false;
+    },
+    remember(filtered, camera, projectionMatrix) {
+      previous.multiplyMatrices(projectionMatrix, camera.matrixWorldInverse);
+      renderer.copyTextureToTexture(filtered.value, target.texture);
+      ready = true;
+    },
+  };
+}
+
 // A single ray-grid sample can cover a whole clump of grass. Estimate its
 // lighting from compatible neighbours before magnifying it. Filter only
 // the change in exposure, leaving the scene colour and view depth intact.
-export function filterLightingStops(input, surface, motion, enabled, wideGuide = null, stride = wideGuide ? 2 : 1) {
+export function filterLightingStops(input, surface, motion, enabled, wideGuide = null, stride = wideGuide ? 2 : 1, history = null) {
   const coarse = stride === 4;
   return Fn(() => {
     const size = input.size().xy.toVec2().toVar();
@@ -208,6 +270,7 @@ export function filterLightingStops(input, surface, motion, enabled, wideGuide =
         support.addAssign(valid.select(w, 0));
       }
       result.assign(vec4(sum.div(support), center.w));
+      if (coarse && history) reprojectGrass(result, size, history);
     });
     return result;
   })();
@@ -216,6 +279,11 @@ export function filterLightingStops(input, surface, motion, enabled, wideGuide =
 function validLightingTap(tap) {
   return tap.w.lessThan(0).and(tap.w.greaterThanEqual(-65504))
     .and(tap.rgb.abs().lessThanEqual(vec3(65504)).all());
+}
+
+function readLightingTap(filtered, at) {
+  const tap = filtered.load(at.toIVec2()).toVar();
+  return vec4(tap.rgb, tap.w.abs().negate());
 }
 
 // Reconstruct the exposure at the current pixel. A bilinear footprint
@@ -244,7 +312,7 @@ export function resolveLightingStops(filtered, surface, motion, shift, viewZ, dr
       const f = p.fract();
       for (const [x,y] of [[0,0],[0,1],[1,0],[1,1]]) {
         const at = p.floor().add(vec2(x,y)).clamp(0, size.sub(1));
-        const tap = filtered.load(at.toIVec2()).toVar();
+        const tap = readLightingTap(filtered, at);
         const valid = validLightingTap(tap);
         const uv = at.add(0.5, shift).div(size);
         const neighbor = surface.sample(uv).toVar();
@@ -287,7 +355,7 @@ export function resolveLightingStops(filtered, surface, motion, shift, viewZ, dr
         const at = anchor.add(d).clamp(0, size.sub(1)).toVar();
         const uv = at.add(0.5, shift).div(size);
         const neighbor = surface.sample(uv).toVar(), peer = motion.sample(uv).toVar();
-        const tap = filtered.load(at.toIVec2()).toVar();
+        const tap = readLightingTap(filtered, at);
         const valid = validLightingTap(tap).and(peer.z.greaterThan(0)).and(peer.w.equal(0))
           .and(neighbor.w.greaterThan(0)).and(neighbor.w.greaterThanEqual(1).equal(metal))
           .and(neighbor.z.lessThan(0).equal(surface.z.lessThan(0)));
@@ -1048,7 +1116,8 @@ export function makeTraceLighting(renderer, scene, camera, landscape, requestFra
     null, null, { depthBuffer: false });
   const wide = full && rtt(filterLightingStops(near, surface, motion, drivingCombined, pigment),
     null, null, { depthBuffer: false });
-  const filtered = full && rtt(filterLightingStops(wide, surface, motion, drivingCombined, pigment, 4),
+  const grass = full && grassHistory(renderer, projection);
+  const filtered = full && rtt(filterLightingStops(wide, surface, motion, drivingCombined, pigment, 4, grass),
     null, null, { depthBuffer: false });
   // A ray sample belongs to one surface. Resolve depth and normal edges
   // from the current camera before accumulating with motion vectors.
@@ -1127,7 +1196,10 @@ export function makeTraceLighting(renderer, scene, camera, landscape, requestFra
     }
     if (useCinematic && temporal) {
       if (!await full.render(renderer, invalidated, lightingScale, reconstruct.value === 0, driving)) return false;
+      const reuse = driving && method.value === 2 && reconstruct.value;
+      if (reuse) grass.prepare(full.output.value.image, camera, reset);
       cinematic.render();
+      if (reuse) grass.remember(filtered, camera, clip.value);
       return true;
     }
     if (!await half.render(renderer, invalidated)) return false;
