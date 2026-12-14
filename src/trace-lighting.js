@@ -197,6 +197,7 @@ function grassHistory(renderer, projection) {
   let ready = false;
   return {
     projection, clip, valid, data: texture(target.texture),
+    invalidate() { ready = false; },
     prepare({ width, height }, camera, reset) {
       valid.value = Number(ready && !reset && width === target.width && height === target.height);
       target.setSize(width, height);
@@ -353,23 +354,29 @@ export function resolveLightingStops(filtered, surface, motion, shift, viewZ, dr
       Loop(25, ({ i }) => {
         const d = vec2(i.mod(5), i.div(int(5))).sub(2);
         const at = anchor.add(d).clamp(0, size.sub(1)).toVar();
-        const uv = at.add(0.5, shift).div(size);
-        const neighbor = surface.sample(uv).toVar(), peer = motion.sample(uv).toVar();
-        const tap = readLightingTap(filtered, at);
-        const valid = validLightingTap(tap).and(peer.z.greaterThan(0)).and(peer.w.equal(0))
-          .and(neighbor.w.greaterThan(0)).and(neighbor.w.greaterThanEqual(1).equal(metal))
-          .and(neighbor.z.lessThan(0).equal(surface.z.lessThan(0)));
-        const slope = tap.w.max(limit).sub(z).abs().div(range).toVar();
-        const alignment = n.dot(decodeNormal(neighbor.xy)).max(0).pow4().toVar();
-        const affinity = metal.select(alignment.pow4(), alignment.mul(0.36).add(0.64));
         const offset = at.sub(p).toVar();
         // Zero weight at 2.5 cells so moving to the next grid point
         // does not replace a nonzero column of the kernel in one step.
-        const kernel = offset.dot(offset).div(2.5 ** 2).oneMinus().max(0).pow2();
-        const w = kernel.mul(fill, affinity, smoothstep(1, 3, slope).oneMinus())
-          .div(slope.pow2().add(1)).toVar();
-        sum.addAssign(valid.select(tap.rgb.mul(w), vec3(0)));
-        weight.addAssign(valid.select(w, 0));
+        const kernel = offset.dot(offset).div(2.5 ** 2).oneMinus().max(0).pow2().toVar();
+        // Reject zero contributions before reading full-resolution
+        // guides. Both bounds are the exact cutoffs of the weights.
+        If(kernel.greaterThan(0), () => {
+          const tap = readLightingTap(filtered, at);
+          const slope = tap.w.max(limit).sub(z).abs().div(range).toVar();
+          If(slope.lessThan(3).and(validLightingTap(tap)), () => {
+            const uv = at.add(0.5, shift).div(size);
+            const neighbor = surface.sample(uv).level(0).toVar(), peer = motion.sample(uv).level(0).toVar();
+            const valid = peer.z.greaterThan(0).and(peer.w.equal(0))
+              .and(neighbor.w.greaterThan(0)).and(neighbor.w.greaterThanEqual(1).equal(metal))
+              .and(neighbor.z.lessThan(0).equal(surface.z.lessThan(0)));
+            const alignment = n.dot(decodeNormal(neighbor.xy)).max(0).pow4().toVar();
+            const affinity = metal.select(alignment.pow4(), alignment.mul(0.36).add(0.64));
+            const w = kernel.mul(fill, affinity, smoothstep(1, 3, slope).oneMinus())
+              .div(slope.pow2().add(1)).toVar();
+            sum.addAssign(valid.select(tap.rgb.mul(w), vec3(0)));
+            weight.addAssign(valid.select(w, 0));
+          });
+        });
       });
     });
     // A weak, isolated metal hit should approach the scene's own
@@ -1198,6 +1205,7 @@ export function makeTraceLighting(renderer, scene, camera, landscape, requestFra
       if (!await full.render(renderer, invalidated, lightingScale, reconstruct.value === 0, driving)) return false;
       const reuse = driving && method.value === 2 && reconstruct.value;
       if (reuse) grass.prepare(full.output.value.image, camera, reset);
+      else grass.invalidate();
       cinematic.render();
       if (reuse) grass.remember(filtered, camera, clip.value);
       return true;

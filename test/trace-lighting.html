@@ -264,24 +264,25 @@ async function checkSparseLighting(renderer) {
       vec2(0), float(-4), enabled.greaterThan(0), { rain: float(0), fog: float(0) }, ground.greaterThan(0));
     material.fragmentNode = vec4(stops, 1);
     material.needsUpdate = true;
-    for (const mode of ['gap', 'grass', 'canopy', 'leaf', 'road', 'pane', 'car', 'depth', 'metal', 'invalid', 'off']) {
+    for (const mode of ['gap', 'grass', 'history', 'canopy', 'leaf', 'road', 'pane', 'car', 'depth', 'metal', 'invalid', 'off']) {
+      // Positive history depth and regular negative depth must resolve alike.
+      ground.value = Number(mode === 'grass' || mode === 'history');
       for (let i = 0; i < 9; i++) {
         const center = i === 4;
         const present = mode === 'metal' ? center : !center;
-        const depth = mode === 'depth' ? -30 : -4;
+        const depth = mode === 'depth' ? -30 : mode === 'history' ? 4 : -4;
         light.image.data.set([0.6, mode === 'invalid' ? NaN : 0.6, 0.6, present ? depth : 0], i * 4);
-        const leaf = (mode === 'leaf' && !center) || mode === 'grass' || mode === 'canopy';
+        const leaf = (mode === 'leaf' && !center) || ground.value || mode === 'canopy';
         const rough = leaf ? -3 : mode === 'road' ? 1 : 3;
         surface.image.data.set([0, 0, rough, mode === 'metal' ? 1 : 0.5], i * 4);
         motion.image.data.set([0, 0, !center && mode === 'car' ? -1 : 1,
           !center && mode === 'pane' ? -4 : 0], i * 4);
       }
       for (const map of [light, surface, motion]) map.needsUpdate = true;
-      ground.value = Number(mode === 'grass');
       enabled.value = Number(mode !== 'off');
       quad.render(renderer);
       const pixels = await renderer.readRenderTargetPixelsAsync(target, 0, 0, 3, 3);
-      const expected = (mode === 'gap' || mode === 'grass') ? 153 : mode === 'metal' ? 153 / Math.hypot(1, 1.15) : 0;
+      const expected = (mode === 'gap' || ground.value) ? 153 : mode === 'metal' ? 153 / Math.hypot(1, 1.15) : 0;
       if (pixels.slice(16, 19).some(v => Math.abs(v - expected) > 1)) {
         throw new Error('Sparse resolve ' + mode + ' ' + pixels.slice(16, 20));
       }
