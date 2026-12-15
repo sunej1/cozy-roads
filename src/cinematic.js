@@ -125,14 +125,16 @@ export function limitDarkFlecks(center, sharpened, average, low, distance) {
 // Nearby grass has genuine dark ridges. Only limit large negative
 // corrections where the centre is darker than nearly every neighbour.
 // Restore mid-contrast texture on the surrounding blades using the same taps.
-export function groundDetail(center, sharpened, average, low, strength) {
+export function groundDetail(center, sharpened, average, low, strength, night) {
   const base = average.add(0.002);
   const gap = low.sub(center).div(base);
   const drop = center.sub(sharpened).div(center.add(0.001));
   const isolated = gap.smoothstep(-0.075, 0.13).mul(drop.smoothstep(0.08, 0.22));
   const contrast = average.sub(center).abs().div(base);
   const mid = contrast.smoothstep(0.025, 0.07).mul(contrast.smoothstep(0.13, 0.26).oneMinus());
-  const enhanced = restoreDetail(center, average, strength.mul(mid.mul(0.32).add(1)));
+  // Night grass already has strong edges in the headlight beam. Keep
+  // the isolated-dip limit without amplifying those edges again.
+  const enhanced = restoreDetail(center, average, strength.mul(mid.mul(0.32, night.oneMinus()).add(1)));
   return mix(enhanced, enhanced.max(center.mul(0.985)), isolated);
 }
 
@@ -200,7 +202,7 @@ export function cinematicFinish(renderer, camera, landscape, beauty, fogged, mot
     // Read current coverage before temporal accumulation so moving blades
     // cannot leave a sharpened trail on the car or on the pavement.
     const ground = shaded.a.mul(distance.smoothstep(10, 23).oneMinus());
-    return mix(detail, groundDetail(center, sharpened, average, low, strength), ground);
+    return mix(detail, groundDetail(center, sharpened, average, low, strength, landscape.night), ground);
   })() : resolve.rgb;
   const scene = mix(detail, current, rainMask);
   const result = vec4(traced ? cameraResponse(scene, exposure, landscape.night) : scene, 1);

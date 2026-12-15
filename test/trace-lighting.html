@@ -79,18 +79,18 @@ async function checkFrameEdges(renderer) {
       throw new Error('Dark fleck suppression ' + bounded.slice(0,4));
     }
     log('Dark fleck suppression preserved supported edges, nearby detail and small gradients');
-    const blade = (average, low) => {
+    const blade = (average, low, night = 0) => {
       const c = vec3(0.5), a = vec3(average), strength = float(0.8);
-      return groundDetail(c, restoreDetail(c, a, strength), a, vec3(low), strength).r;
+      return groundDetail(c, restoreDetail(c, a, strength), a, vec3(low), strength, float(night)).r;
     };
-    material.fragmentNode = vec4(blade(0.8, 0.7), blade(0.8, 0.3), blade(0.55, 0.4), blade(0.5, 0.5));
+    material.fragmentNode = vec4(blade(0.8, 0.7), blade(0.8, 0.3), blade(0.55, 0.4), blade(0.55, 0.4, 1));
     material.needsUpdate = true;
     new QuadMesh(material).render(renderer);
     const turf = await renderer.readRenderTargetPixelsAsync(target, 0, 0, 4, 4);
-    if ([126, 89, 114, 128].some((expected, i) => Math.abs(turf[i] - expected) > 1)) {
+    if ([126, 89, 114, 117].some((expected, i) => Math.abs(turf[i] - expected) > 1)) {
       throw new Error('Ground detail ' + turf.slice(0, 4));
     }
-    log('Ground detail suppressed an isolated dip and retained blade edges, texture and flat colour');
+    log('Ground detail preserved supported edges and limited texture enhancement to daylight');
     const eye = vec3(1,0.05,0).normalize();
     const ground = vec3(0,1,0);
     const forward = vec3(0.25,1,0).normalize();
