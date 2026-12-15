@@ -3,7 +3,7 @@ import { DataUtils, Vector3 } from 'three/webgpu';
 import { CLOUD_BOTTOM, CLOUD_TOP, CLOUD_LAYERS, CLOUD_SCALE_X, CLOUD_SCALE_Z, WIND_X, WIND_Z, CLOUD_WIDTH } from './cloud-field.js';
 import { bankDensity, bankSun } from './trace-mist.js';
 import { mix, smooth } from './route.js';
-import { packTraceBVH } from './software-trace.js';
+import { packTraceBVH, shortRayRanges, SHORT_RAY_FLOATS } from './software-trace.js';
 import { bakeVoxels, solidOpacityBytes } from './voxel-trace.js';
 
 // Sample the same texel-centered, linearly filtered visibility fields as the primary pass.
@@ -105,7 +105,7 @@ export function bakeTraceScene({ triangles, treeStart = triangles.length / 12, l
   const count = triangles.length / 12;
   const addresses = new Uint32Array(count);
   const mesh = packTraceBVH(triangles, treeStart, addresses, true);
-  // Append material data after the BVH in the same texture. Every triangle
+  // Append material data after the BVH in the same allocation. Every triangle
   // spans three texels, so floor(address / 3) is unique even across headers.
   const slots = Math.ceil(mesh.length / 12);
   const blades = treeStart - grassStart, leaves = Math.max(0, count - leafStart);
@@ -113,7 +113,10 @@ export function bakeTraceScene({ triangles, treeStart = triangles.length / 12, l
   const corners = slots + blades + leaves;
   const roads = roadStart === undefined ? 0 : riverStart - roadStart;
   const directRoad = new Float32Array(roads);
-  const materials = new Float32Array(4 * (corners + 6*roads));
+  const total = 4 * (corners + 6*roads);
+  const materials = new Float32Array(total + (light.moving ? SHORT_RAY_FLOATS : 0));
+  const rangeOffset = light.moving ? (mesh.length + total) / 4 : 0;
+  if (rangeOffset) shortRayRanges(mesh, materials.subarray(total));
   let size = count;
   for (let i = 0; i < count; i++) {
     const leaf = i >= leafStart || (i >= grassStart && i < treeStart);
@@ -283,5 +286,5 @@ export function bakeTraceScene({ triangles, treeStart = triangles.length / 12, l
   for (let i = treeStart; i < count; i++) mesh[addresses[i]+3] = -1 - mesh[addresses[i]+3];
   const solids = solidOpacityBytes();
   const voxels = bakeVoxels(triangles, undefined, { solids, treeStart, porousStart });
-  return { mesh, materials, voxels, solids };
+  return { mesh, materials, voxels, solids, rangeOffset };
 }

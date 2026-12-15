@@ -482,7 +482,7 @@ export function traceOffset(frame, target) {
 export function makeTraceLighting(renderer, scene, camera, landscape, requestFrame, invalidated = () => false) {
   const method = uniform(0, 'int'); // 0 software, 1 voxel, 2 combined
   const drivingCombined = method.equal(2).and(landscape.traceMotion.greaterThan(0));
-  const mesh = makeSoftwareTrace(renderer.backend.isWebGPUBackend), voxels = makeVoxelTrace(true, drivingCombined, renderer.backend);
+  const mesh = makeSoftwareTrace(renderer.backend.isWebGPUBackend, true), voxels = makeVoxelTrace(true, drivingCombined, renderer.backend);
   const carMesh = makeSoftwareTrace(renderer.backend.isWebGPUBackend), carVoxels = makeVoxelTrace(false, null, renderer.backend);
   const toCar = uniform(new Matrix4());
   const min = uniform(new Vector3()), max = uniform(new Vector3());
@@ -1441,7 +1441,7 @@ export function makeTraceLighting(renderer, scene, camera, landscape, requestFra
       const hold = pending.climate === climate && !usable && approaching && now - pending.ready < 2200;
       if (pending.climate === climate && usable) {
         const data = completed;
-        mesh.upload(data.mesh, data.materials);
+        mesh.upload(data.mesh, data.materials, data.rangeOffset);
         voxels.upload(data.voxels, data.solids);
         center.value.copy(pending.origin);
         bakedClimate = pending.climate;
@@ -1510,7 +1510,7 @@ export function makeTraceLighting(renderer, scene, camera, landscape, requestFra
           const data = buildTraceScene(landscape, snapped, nearby, driving);
           data.light.probe = await probe;
           const result = bakeTraceScene(data);
-          mesh.upload(result.mesh, result.materials); voxels.upload(result.voxels, result.solids);
+          mesh.upload(result.mesh, result.materials, result.rangeOffset); voxels.upload(result.voxels, result.solids);
           center.value.copy(snapped); bakedClimate = climate;
         }
       }

@@ -30,7 +30,7 @@ import { PAVEMENT_LAYER, SNOW_LAYER, SMALL_PROP_LAYER, CONIFER_LAYER, TERRAIN_LA
 import { makeTracePass } from '../src/trace-pass.js';
 import { connectSun, filteredWave, mirrorProjection, waterCoverage, waveNormal } from '../src/trace-water.js';
 import { cameraResponse, makeExposure } from '../src/exposure.js';
-import { makeSoftwareTrace, packTraceBVH } from '../src/software-trace.js';
+import { makeSoftwareTrace, packTraceBVH, shortRayRanges, SHORT_RAY_FLOATS } from '../src/software-trace.js';
 import { applyLightingStops, canopyConeShare, filterLightingStops, resolveLightingStops, groundSkyShare, lightingStops, pavementNormal, sceneQuery, traceFacing } from '../src/trace-lighting.js';
 import { CAR_TRACE_SCALE } from '../src/trace-scene.js';
 import { Weather } from '../src/weather.js';
@@ -1100,7 +1100,7 @@ async function checkReflectionAir(renderer) {
 }
 
 async function checkClosest(renderer, buffer = false) {
-  const scenery = makeSoftwareTrace(buffer), vehicle = makeSoftwareTrace(buffer);
+  const scenery = makeSoftwareTrace(buffer, true), vehicle = makeSoftwareTrace(buffer);
   const panel = (y, r, g) => new Float32Array([-1, y, -1, 0, y, 1, 1, y, -1, r, g, 0]);
   vehicle.update(panel(2 * CAR_TRACE_SCALE, 1, 0));
   const query = sceneQuery(scenery.closestHit, vehicle, uniform(new Matrix4()), vec3(-1, 1, -1), vec3(1, 3, 1), 0, 0);
@@ -1129,7 +1129,8 @@ async function checkClosest(renderer, buffer = false) {
       panels.set([x-1,1,-1, x,1,1, x+1,1,-1, 0,1,0], i * 12);
     }
     const addresses = new Uint32Array(130);
-    scenery.upload(packTraceBVH(panels, Infinity, addresses, true));
+    const tree = packTraceBVH(panels, Infinity, addresses, true);
+    scenery.upload(tree);
     if ((addresses[128] / 4) % 512 < 510) throw new Error('Expected a triangle crossing an atlas row');
     reach.value = 3;
     quad.render(renderer);
@@ -1137,6 +1138,18 @@ async function checkClosest(renderer, buffer = false) {
     if (texel[0] !== 0 || texel[1] !== 255) throw new Error('Wrong cross-row BVH hit');
     log(buffer ? 'BVH addresses passed after growing the storage buffer' :
       'Integer BVH addresses passed across a resized atlas row');
+    if (buffer) {
+      const ranges = new Float32Array(SHORT_RAY_FLOATS);
+      shortRayRanges(tree, ranges);
+      scenery.upload(tree, ranges, tree.length / 4);
+      for (const distance of [0.9, 1.1, 5, 6]) {
+        reach.value = distance;
+        quad.render(renderer);
+        const [r,g] = await renderer.readRenderTargetPixelsAsync(target, 0, 0, 4, 4);
+        if (r !== 0 || g !== (distance < 1 ? 0 : 255)) throw new Error('Wrong short ray hit at ' + distance);
+      }
+      log('Short ray cells and full-range fallback passed');
+    }
     // Corrupt the otherwise nearer green panel. Invalid escapes and leaf
     // sizes must stop the query before reading the panel as real geometry.
     reach.value = 3;

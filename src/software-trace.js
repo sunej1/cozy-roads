@@ -6,6 +6,43 @@ import { Break, If, Loop, float, int, ivec2, storage, texture, uniform, vec2, ve
 const WIDTH = 512;
 const LEAF_SIZE = 4;
 
+// Every point of a five-metre segment is within 2.5 m of its midpoint.
+// Bound the DFS interval by the first and last leaf that could touch a
+// segment in each midpoint cell. Retain the original order, including ties.
+const GRID = 32, STEP = 128 / GRID;
+export const SHORT_RAY_FLOATS = 2 * GRID ** 3;
+// The destination is the zero-filled suffix of a fresh material buffer.
+export function shortRayRanges(mesh, ranges) {
+  const interior = new Uint16Array(GRID ** 3);
+  const low = v => Math.max(0, Math.floor((v + 64 - 2.51) / STEP));
+  const high = v => Math.min(GRID - 1, Math.floor((v + 64 + 2.51) / STEP));
+  for (let p = 0; p < mesh.length;) {
+    const x0 = low(mesh[p]), x1 = high(mesh[p+4]);
+    const y0 = low(mesh[p+1]), y1 = high(mesh[p+5]);
+    const z0 = low(mesh[p+2]), z1 = high(mesh[p+6]);
+    const leaf = mesh[p+7], escape = mesh[p+3];
+    for (let z = z0; z <= z1; z++) {
+      for (let y = y0; y <= y1; y++) {
+        const row = GRID * (y + GRID * z);
+        for (let i = row + x0; i <= row + x1; i++) {
+          if (leaf) {
+            if (!ranges[2*i+1]) ranges[2*i] = p / 4;
+            ranges[2*i+1] = escape;
+          } else if (interior[i] < 256) interior[i]++;
+        }
+      }
+    }
+    p = leaf ? 4 * escape : p + 8;
+  }
+  // A visited interior can expose up to four children. Preserve the
+  // original 1024-iteration cutoff wherever exhaustion is possible.
+  for (let i = 0; i < interior.length; i++) {
+    if (interior[i] < 256) continue;
+    ranges[2*i] = 0;
+    ranges[2*i+1] = mesh.length / 4;
+  }
+}
+
 function surfacePartition(order, bounds, packed) {
   // Minimise the projected surface area visited per ray. The coarse
   // bins avoid sorting hundreds of thousands of triangles for each split.
@@ -178,13 +215,14 @@ function makeAtlas(rows) {
   return map;
 }
 
-export function makeSoftwareTrace(useBuffer = false) {
+export function makeSoftwareTrace(useBuffer = false, shortRays = false) {
   // Nodes, triangles and materials share the same linear vec4 addresses.
   // Read them directly on WebGPU. WebGL 2 maps each address to a texel.
   const allocate = rows => useBuffer ? new StorageBufferAttribute(WIDTH * rows, 4) : makeAtlas(rows);
   let capacity = 1;
   const records = useBuffer ? storage(allocate(capacity), 'vec4').toReadOnly() : texture(allocate(capacity));
   const end = uniform(0, 'int');
+  const ranges = uniform(0, 'int');
   const load = useBuffer
     ? address => records.element(address)
     : address => records.load(ivec2(address.bitAnd(WIDTH - 1), address.shiftRight(9))).setUpdateMatrix(false);
@@ -192,6 +230,21 @@ export function makeSoftwareTrace(useBuffer = false) {
   const layout = { origin: 'vec3', direction: 'vec3', aperture: 'float', maxDistance: 'float', skipTrees: 'bool' };
   const traverse = traceFunction(([origin, direction, aperture, maxDistance, skipTrees, anyHit]) => {
     const address = int(0).toVar();
+    // Escapes can legitimately jump past the local interval. Keep validating
+    // headers and looking up materials against the full geometry length.
+    const stop = int(end).toVar();
+    if (useBuffer && shortRays) {
+      If(ranges.greaterThan(0).and(maxDistance.lessThanEqual(5)).and(maxDistance.greaterThanEqual(0)), () => {
+        const cell = origin.add(direction.mul(maxDistance.mul(0.5))).add(64).div(STEP).floor().toIVec3().toVar();
+        If(cell.greaterThanEqual(0).all().and(cell.lessThan(GRID).all()), () => {
+          const i = cell.x.add(cell.y.mul(GRID), cell.z.mul(GRID * GRID)).toVar();
+          const pair = load(ranges.add(i.shiftRight(1))).toVar();
+          const interval = i.bitAnd(1).equal(0).select(pair.xy, pair.zw);
+          address.assign(int(interval.x));
+          stop.assign(int(interval.y));
+        });
+      });
+    }
     const closest = float(maxDistance).toVar();
     const face = int(-1).toVar();
     const inverse = direction.lessThan(0).select(vec3(-1), vec3(1)).div(direction.abs().max(1e-8)).toVar();
@@ -199,7 +252,7 @@ export function makeSoftwareTrace(useBuffer = false) {
     // foliage. One runaway lane can lose the entire lighting submission.
     // Keep the closest intersection reached within the traversal budget.
     Loop(1024, () => {
-      If(address.greaterThanEqual(end), () => { Break(); });
+      If(address.greaterThanEqual(stop), () => { Break(); });
       const low = load(address).toVar(), high = load(address.add(1)).toVar();
       const t0 = low.xyz.sub(origin).mul(inverse).toVar(), t1 = high.xyz.sub(origin).mul(inverse).toVar();
       const near = t0.min(t1), far = t0.max(t1);
@@ -368,7 +421,8 @@ export function makeSoftwareTrace(useBuffer = false) {
     return vec4(hit.rgb, hit.a.greaterThan(0).select(1, 0));
   };
 
-  function upload(packed, materials) {
+  function upload(packed, materials, rangeOffset = 0) {
+    ranges.value = rangeOffset;
     const length = packed.length + (materials?.length ?? 0);
     const rows = Math.ceil(length / (4 * WIDTH));
     if (rows > capacity) {

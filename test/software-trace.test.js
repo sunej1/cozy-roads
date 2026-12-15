@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { packTraceBVH } from '../src/software-trace.js';
+import { packTraceBVH, shortRayRanges, SHORT_RAY_FLOATS } from '../src/software-trace.js';
 
 for (const kind of ['vehicle', 'scenery']) test(kind + ' BVH has enclosing bounds and valid escape addresses', () => {
   // Interleave distant faces and coincident centroids to exercise both splits.
@@ -74,6 +74,45 @@ test('overlapping boxes collapse to four ordered leaves with distinct material a
     }
     assert.equal(header, tree.length);
   }
+});
+
+test('short ray intervals include both ends across cell boundaries and skip distant leaves', () => {
+  // X spans the boundary at 4 m. The 5 m segment around each midpoint
+  // reaches into the next cell on either side. Include off-grid geometry.
+  const faces = [], positions = [];
+  for (let i = -267; i <= 267; i++) {
+    const x = i * 0.25;
+    positions.push(x);
+    faces.push(x, -1, -1, x, 1, -1, x, 0, 1, 1, 1, 1);
+  }
+  const addresses = new Uint32Array(positions.length);
+  const tree = packTraceBVH(new Float32Array(faces), Infinity, addresses, true);
+  const ranges = new Float32Array(SHORT_RAY_FLOATS);
+  shortRayRanges(tree, ranges);
+  for (let x = 0; x < 32; x++) {
+    const i = 2 * (x + 32 * (16 + 32 * 16));
+    const start = ranges[i] * 4, stop = ranges[i+1] * 4;
+    assert.ok(stop > start && stop - start < tree.length);
+    assert.ok(tree[start + 7] > 0);
+    for (let j = 0; j < positions.length; j++) {
+      if (Math.abs(positions[j] - (x*4 - 62)) > 4.5) continue;
+      assert.ok(addresses[j] >= start + 8 && addresses[j] + 12 <= stop);
+    }
+    assert.equal(ranges[x*2+1], 0);
+  }
+});
+
+test('a dense short ray keeps the full traversal budget', () => {
+  const faces = new Float32Array(4096 * 12);
+  for (let i = 0; i < faces.length; i += 12) {
+    faces.set([-1, 0, -1, 1, 0, -1, 0, 0, 1, 1, 1, 1], i);
+  }
+  const tree = packTraceBVH(faces, Infinity, undefined, true);
+  const ranges = new Float32Array(SHORT_RAY_FLOATS);
+  shortRayRanges(tree, ranges);
+  const i = 2 * (16 + 32 * (16 + 32 * 16));
+  assert.equal(ranges[i], 0);
+  assert.equal(ranges[i+1], tree.length / 4);
 });
 
 test('long vehicle panels split along their centres and visit the exterior first', () => {
