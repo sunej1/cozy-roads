@@ -201,7 +201,10 @@ export class Horizon {
         let entry = this.pages.get(id);
         let mask = 0;
         for (let k = 0; k < STRIPS; k++) if (this.covered(p * STRIPS + k, band)) mask |= 1 << k;
-        if (mask === 255 && !entry) continue;
+        // Build hidden pages during the initial load too. A single
+        // terrain row can uncover several pages in the same frame.
+        // Keep their meshes hidden until a strip is actually exposed.
+        if (mask === 255 && !entry && !eager) continue;
         keep.add(id);
         const skylineStart = (low ? 3500 : 5600) + (entry?.divisions === 32 ? 350 : 0);
         const divisions = distance > skylineStart ? 16
