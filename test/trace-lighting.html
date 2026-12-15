@@ -230,11 +230,13 @@ async function checkSparseLighting(renderer) {
       // A lone soil sample receives indirect light from the blades
       // around it. The same pattern on a road or under a crown must
       // retain the original value. Encode a zero sun share and one layer.
+      const proximity = uniform(0);
       const soilLight = filterLightingStops(texture(light), texture(surface), texture(motion),
-        bool(true), texture(guide), 2);
+        bool(true), texture(guide), 2, null, () => proximity);
       material.fragmentNode = vec4(soilLight.rgb, 1);
       material.needsUpdate = true;
-      for (const mode of ['soil', 'pavement', 'crown', 'gap', 'wall', 'distant']) {
+      for (const mode of ['soil', 'pressed', 'pavement', 'crown', 'gap', 'wall', 'distant']) {
+        proximity.value = Number(mode === 'pressed');
         const layer = mode === 'pavement' ? PAVEMENT_LAYER : TERRAIN_LAYER;
         const tag = (1 + layer / 1024) * 2 ** -8;
         for (let i = 0; i < 9; i++) {
@@ -248,7 +250,7 @@ async function checkSparseLighting(renderer) {
         for (const data of [light, surface, motion, guide]) data.needsUpdate = true;
         quad.render(renderer);
         const pixels = await renderer.readRenderTargetPixelsAsync(target, 0, 0, 3, 3);
-        const weight = mode === 'soil' ? 6 * 1.15 : 0;
+        const weight = mode === 'soil' ? 6 * 1.15 : mode === 'pressed' ? 6 * 0.18 : 0;
         const expected = 255 * (0.8 + 0.2 * weight) / (1 + weight);
         if (Math.abs(pixels[16] - expected) > 1) throw new Error('Terrain filter ' + mode + ' ' + pixels[16]);
       }
@@ -334,12 +336,13 @@ async function checkSparseLighting(renderer) {
 
     // A positive depth carries a filtered ground cutout. Check that a
     // blade can fill a sub-cell gap only on nearby, upward-facing soil.
-    const layer = uniform(TERRAIN_LAYER);
+    const layer = uniform(TERRAIN_LAYER), contact = uniform(0);
     const packed = packResponse(float(1), float(0), vec3(0), bool(false), layer);
     material.fragmentNode = vec4(resolveLightingStops(texture(light), texture(surface), texture(motion),
-      vec2(0.4, 0), float(-4), bool(true), { rain: float(0), fog: float(0) }, bool(false), terrainLayer(packed.z)), 1);
+      vec2(0.4, 0), float(-4), bool(true), { rain: float(0), fog: float(0) }, bool(false), terrainLayer(packed.z), contact), 1);
     material.needsUpdate = true;
-    for (const mode of ['soil', 'pavement', 'crown', 'gap', 'wall', 'gloss', 'car']) {
+    for (const mode of ['soil', 'pressed', 'pavement', 'crown', 'gap', 'wall', 'gloss', 'car']) {
+      contact.value = Number(mode !== 'soil');
       layer.value = mode === 'pavement' ? PAVEMENT_LAYER : TERRAIN_LAYER;
       for (let i = 0; i < 9; i++) {
         const left = i % 3 === 0;
@@ -351,6 +354,16 @@ async function checkSparseLighting(renderer) {
       light.needsUpdate = surface.needsUpdate = motion.needsUpdate = true;
       quad.render(renderer);
       const pixels = await renderer.readRenderTargetPixelsAsync(target, 0, 0, 3, 3);
+      if (mode === 'pressed') {
+        // The direct footprint contains 40% blade and 60% soil. Even
+        // after reducing transmission the wider opaque search should
+        // bring this closer to the soil value than two taps alone.
+        const twoTaps = 255 * (0.2 * 0.6 + 0.6 * 0.4 * 0.13) / (0.6 + 0.4 * 0.13);
+        if (pixels[16] < 51 || pixels[16] >= Math.round(twoTaps)) {
+          throw new Error('Pressed grass over soil ' + pixels[16]);
+        }
+        continue;
+      }
       const weight = mode === 'soil' ? 0.4 * 1.2 : 0;
       const expected = 255 * (0.2 * 0.6 + 0.6 * weight) / (0.6 + weight);
       if (Math.abs(pixels[16] - expected) > 1) throw new Error('Terrain resolve ' + mode + ' ' + pixels[16]);
