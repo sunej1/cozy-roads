@@ -1339,6 +1339,8 @@ export function makeTraceLighting(renderer, scene, camera, landscape, requestFra
     const culling = shrub?.frustumCulled;
     if (shrub) shrub.frustumCulled = false;
     try {
+      // Use the exact view offset applied to this frame and its lake mirror.
+      landscape.updateTreeShadows(camera);
       projection.value.copy(camera.projectionMatrixInverse);
       clip.value.copy(camera.projectionMatrix);
       if (driving && landscape.traceEnabled.value && landscape.weather.beam.value) renderer.compute(beams.build);

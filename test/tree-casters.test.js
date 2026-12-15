@@ -1,7 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { BoxGeometry, Group, InstancedMesh, Matrix4, Vector3 } from 'three/webgpu';
-import { CASTER_LAYER, updateTreeCasters } from '../src/tree-casters.js';
+import { BoxGeometry, DirectionalLight, Group, InstancedMesh, Matrix4, PerspectiveCamera, Vector3 } from 'three/webgpu';
+import { CASTER_LAYER, shadowReceivers, updateTreeCasters } from '../src/tree-casters.js';
 
 const right = new Vector3(1, 0, 0), up = new Vector3(0, 1, 0);
 
@@ -35,4 +35,33 @@ test('wind and scaled crowns are retained at the sun camera boundary', () => {
   new Group().add(mesh);
   mesh.setMatrixAt(0, new Matrix4().makeScale(2, 2, 2).setPosition(61, 0, 0));
   assert.equal(updateTreeCasters(mesh, new Vector3(), right, up, 56).count, 1);
+});
+
+test('offscreen trees can reach the eye or the lake along the light ray', () => {
+  const camera = new PerspectiveCamera(20, 1, 0.1, 500);
+  camera.position.set(0, 5, 0);
+  camera.lookAt(0, -15, -40);
+  const light = new DirectionalLight();
+  light.position.set(125, 0, 0);
+  Object.assign(light.shadow.camera, { near: 10, far: 285 });
+  const reaches = shadowReceivers(camera, light, right, 0);
+  assert.ok(reaches(new Vector3(50, -15, -40), 2), 'sideways shadow enters view');
+  assert.ok(reaches(new Vector3(50, 15, -40), 2), 'visible only through the lake');
+  assert.ok(!reaches(new Vector3(-50, -15, -40), 2), 'shadow points away');
+  assert.ok(!reaches(new Vector3(0, 0, 40), 2), 'behind both views');
+  assert.ok(!reaches(new Vector3(125, -15, -40), 2), 'outside sun depth');
+});
+
+test('a shifted portrait view retains crowns at the filter edge after a turn', () => {
+  const camera = new PerspectiveCamera(60, 0.5, 0.1, 500);
+  camera.setViewOffset(500, 1000, 0.5, -0.5, 500, 1000);
+  camera.rotation.y = -Math.PI / 2;
+  const light = new DirectionalLight();
+  light.position.set(0, 125, 0);
+  Object.assign(light.shadow.camera, { near: 10, far: 285 });
+  const reaches = shadowReceivers(camera, light, up, 0);
+  const edge = 40 * Math.tan(Math.PI / 6) * camera.aspect;
+  assert.ok(reaches(new Vector3(40, 15, edge + 2.5), 2));
+  assert.ok(!reaches(new Vector3(40, 15, edge + 5), 2));
+  assert.ok(!reaches(new Vector3(-40, 15, 0), 2));
 });

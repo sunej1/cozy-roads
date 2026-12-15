@@ -6,7 +6,7 @@ import { rainSlope } from './rain-surface.js';
 import { Fn, If, attribute, bumpMap, cameraPosition, cameraViewMatrix, color, diffuseColor, dot, float, instanceColor, luminance, lightTargetDirection, materialColor, normalMap, normalView, normalWorldGeometry, mix as mixColor, normalViewGeometry, positionWorld, shadow, smoothstep, texture, uniform, uv, varying, vec2, vec3, vec4 } from 'three/tsl';
 import { mountainLight } from './mountain-light.js';
 import { canopyShadowFilter } from './canopy-shadow.js';
-import { CASTER_LAYER, updateTreeCasters } from './tree-casters.js';
+import { CASTER_LAYER, shadowReceivers, updateTreeCasters } from './tree-casters.js';
 import { solidShadowFilter } from './solid-shadow.js';
 import { canopyShade } from './canopy-shade.js';
 import { plantAspenWoods, WOODS_TREES, WOODS_CORE, WOODS_EDGE, WOODS_INNER_WIDTH, WOODS_OUTER_WIDTH, woodsFloor } from './aspen-woods.js';
@@ -1072,14 +1072,21 @@ export class WorldView {
       const projected = target.dot(axis);
       target.addScaledVector(axis, Math.round(projected / texel) * texel - projected);
     }
-    if (traced && this.weather.rain.value < 1) {
-      const radius = this.sun.shadow.camera.right;
-      for (const { trees, broadleaves } of this.chunks.values()) {
-        updateTreeCasters(trees, target, right, up, radius);
-        for (const batch of broadleaves) updateTreeCasters(batch, target, right, up, radius);
-      }
-    }
     this.sun.position.copy(this.sun.target.position).addScaledVector(this.sunDirection.value, 125);
     this.lowSun.position.copy(this.sun.position);
+  }
+
+  updateTreeShadows(camera) {
+    if (this.weather.rain.value === 1) return;
+    const target = this.sun.target.position, radius = this.sun.shadow.camera.right;
+    const right = this.shadowRight.value, up = this.shadowUp.value;
+    // Wet pavement has a third, tilted mirror. Keep all local casters
+    // if that mirror is ever enabled during partial rain.
+    const reaches = this.puddles.material.visible ? null :
+      shadowReceivers(camera, this.sun, this.sunDirection.value, this.water.anchor.position.y);
+    for (const { trees, broadleaves } of this.chunks.values()) {
+      updateTreeCasters(trees, target, right, up, radius, reaches);
+      for (const batch of broadleaves) updateTreeCasters(batch, target, right, up, radius, reaches);
+    }
   }
 }
