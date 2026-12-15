@@ -1,6 +1,10 @@
 # Lighting backlog
 
-## After denoising · Audit cast shadows across the whole scene
+## Active work on rendering speed and cast shadows
+
+Measure real frames with frame generation off. The [sunlit forest drive](lighting-checks.md) shows the car shadow extending right over the white stripe and tree shadows crossing the road. The edge of the car shadow is softer than in the full lighting reference. At the summer meadow start, clouds can hide the direct sun. Check the forest too before diagnosing a missing shadow.
+
+Posts, nearby shrubs and river boulders now cast onto solid surfaces. The ground under tree crowns uses a separate sky occlusion estimate from the leaf litter. Recheck the remaining cases below.
 
 Start with the [winter hillside drive](lighting-checks.md) in Combined lighting. In the `32d8439` recording, the bare trunks meet the snow with little shading, and a directional car shadow is difficult to distinguish during the turn. Repeat at midday on sunlit snow to separate missing shadows from weak direct light at dawn. In autumn at dusk, check the bright patch of headlight illumination on the leaf litter as the car descends toward the river.
 
@@ -9,3 +13,7 @@ Start with the [winter hillside drive](lighting-checks.md) in Combined lighting.
 - [ ] Compare matched full-resolution videos with the full-lighting revision and check light direction independently, since the reference may share the problem. Include parked and moving views, on and off road, in all seasons. Record missing, detached, circular, flickering or abruptly disappearing shadows separately.
 
 - [ ] **Tree shadows look like dark circles directly beneath the trunks.** Reproduce on the [spring woodland drive](lighting-checks.md). The `47d28a2` recording shows dark ovals beside the car at 4.0–5.8 seconds, particularly under the pale trunks between the car and the road. At 513 m the camera follows the car about 12 m right of center. Check whether the shadow follows the sun direction, canopy shape and terrain slope. Compare matched driving videos at midday and dusk in both open meadows and dense woodland. Look for contact near the trunk, light through canopy gaps and a softer shadow as the distance from the branches increases.
+
+## Deferred frame generation
+
+Leave interpolation off by default. The current implementation spends every other animation callback presenting a midpoint while driving. If revisited, measure the real frame rate, generated submissions, displayed frames and steering latency separately. Compare with the same drive and resolution with interpolation off. A drop in rendered FPS alone cannot distinguish scheduling overhead from extra GPU work.
