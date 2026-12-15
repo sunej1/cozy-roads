@@ -1,17 +1,49 @@
 import { BackSide, DepthTexture, HalfFloatType, Matrix4, Mesh, MeshBasicNodeMaterial, RenderTarget,
-  RendererUtils, Vector3 } from 'three/webgpu';
+  RendererUtils, Vector3, Vector4 } from 'three/webgpu';
 import { cameraPosition, cameraViewMatrix, float, perspectiveDepthToViewZ, positionWorld, texture,
   uniform, vec2, vec4, viewZToPerspectiveDepth } from 'three/tsl';
 import { terrainScreen } from './terrain-screen.js';
 
 const reflected = 3, distant = 4, replay = 5;
 const overscan = 1.12;
+const minDistance = 512, maxTravel = 5;
+
+// Check the actual screen corners against the overscan. A fixed angle
+// misses the effect of aspect ratio, jitter and the direction of a turn.
+export function makeBackdropTest() {
+  const ray = new Vector4(), shift = new Vector4(), rotation = new Matrix4();
+  return (camera, source, clip, width, height) => {
+    const p = camera.projectionMatrix.elements, q = source.projectionMatrix.elements;
+    const maxX = 1 - 2 / width, maxY = 1 - 2 / height;
+    rotation.makeRotationFromQuaternion(camera.quaternion);
+    const eye = camera.position, from = source.position;
+    shift.set(eye.x - from.x, eye.y - from.y, eye.z - from.z, 0).applyMatrix4(clip);
+    // Allow for camera travel on both depth lookups. The widest corner
+    // gives the smallest possible view depth for a given distance.
+    const depth = (minDistance - 2 * maxTravel) / Math.hypot(1, 1 / q[0], 1 / q[5]);
+    const scale = 1 - shift.w / depth;
+    for (let y = -1; y <= 1; y += 2) {
+      for (let x = -1; x <= 1; x += 2) {
+        ray.set((x + p[8]) / p[0], (y + p[9]) / p[5], -1, 0);
+        ray.applyMatrix4(rotation).applyMatrix4(clip);
+        if (ray.w <= 0) return false;
+        // Reprojection is linear in inverse depth. Check both the sky
+        // and the closest possible terrain to cover everything between.
+        const u = ray.x / ray.w, v = ray.y / ray.w;
+        if (Math.abs(u) > maxX || Math.abs(v) > maxY ||
+            Math.abs(u * scale + shift.x / depth) > maxX ||
+            Math.abs(v * scale + shift.y / depth) > maxY) return false;
+      }
+    }
+    return true;
+  };
+}
 
 // Only terrain outside the local light volume and the sky enter this
 // buffer. Keep depth so the live water, treeline and ground can intersect
 // the same slopes as in the original view.
 export function distantShading(renderer, scene, camera, landscape) {
-  const source = camera.clone();
+  const source = camera.clone(), fits = makeBackdropTest();
   source.layers.set(distant);
   const target = new RenderTarget(1, 1, {
     type: HalfFloatType, depthTexture: new DepthTexture(1, 1), samples: 0,
@@ -76,8 +108,8 @@ export function distantShading(renderer, scene, camera, landscape) {
       const { horizon, sky, skyLight, sun } = landscape;
       const version = [width, height, key, camera.fov, renderer.domElement.width, renderer.domElement.height].join('/');
       const redraw = previous !== version || count >= 10 || Math.abs(time - lastTime) > 0.28 ||
-        camera.position.distanceToSquared(source.position) > 25 ||
-        camera.quaternion.angleTo(source.quaternion) > 0.034;
+        camera.position.distanceToSquared(source.position) > maxTravel * maxTravel ||
+        !fits(camera, source, clip.value, target.width, target.height);
       screen.update(landscape.chunks, camera.position);
       for (const water of landscape.waterStrips.values()) {
         if (!water?.visible) continue;
@@ -89,7 +121,7 @@ export function distantShading(renderer, scene, camera, landscape) {
         if (!mesh.visible) continue;
         const g = mesh.geometry;
         if (!g.boundingBox) g.computeBoundingBox();
-        if (g.boundingBox.distanceToPoint(redraw ? camera.position : source.position) < 512) continue;
+        if (g.boundingBox.distanceToPoint(redraw ? camera.position : source.position) < minDistance) continue;
         move(mesh, redraw && screen.hidden(g.boundingBox) ? reflected : distant);
       }
       move(sky, distant);
