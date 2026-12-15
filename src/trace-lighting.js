@@ -245,7 +245,11 @@ export function filterLightingStops(input, surface, motion, enabled, wideGuide =
       // range on tree crowns so sunlit leaves do not fill their shadows.
       // Negative pigment alpha tags the moving ground cutouts.
       const width = coarse ? float(0.22) : wideGuide ? leaf.and(grass.not()).select(0.095, 0.5).toVar() : null;
-      const range = center.w.abs().mul(matte.select(0.10, vehicle.select(0.025, 0.04))).add(0.055).toVar();
+      // Successive rows can hit the same roof at quite different
+      // depths. Keep the tighter range on glass, trim and side panels.
+      const panelRange = meta.w.equal(0).and(metal.not()).select(
+        mix(0.025, 0.043, smoothstep(0.65, 0.93, normal.y)), 0.025);
+      const range = center.w.abs().mul(matte.select(0.10, vehicle.select(panelRange, 0.04))).add(0.055).toVar();
       for (let x = -1; x <= 1; x++) for (let y = -1; y <= 1; y++) {
         if (!x && !y) continue;
         const p = point.add(vec2(x * stride, y * stride)).clamp(0, size.sub(1)).toVar();

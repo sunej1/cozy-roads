@@ -177,6 +177,22 @@ async function checkSparseLighting(renderer) {
     }
     log('Sparse lighting filtered faint outliers and preserved ramps, material boundaries and depth');
 
+    // A quarter metre between ray rows on one roof panel is less
+    // likely to be a separate surface than it is on glass or trim.
+    enabled.value = 1;
+    for (const kind of ['roof', 'side', 'trim', 'glass']) {
+      for (let i = 0; i < 9; i++) {
+        light.image.data.set([i === 4 ? 1 : 0, 0, 0, i === 4 ? -4 : -4.25], 4*i);
+        surface.image.data.set([0, kind === 'side' ? 0 : 1, 1, kind === 'trim' ? 1 : 0.5], 4*i);
+        motion.image.data.set([0, 0, -1, kind === 'glass' ? -4 : 0], 4*i);
+      }
+      light.needsUpdate = surface.needsUpdate = motion.needsUpdate = true;
+      quad.render(renderer);
+      const r = (await renderer.readRenderTargetPixelsAsync(target, 0, 0, 3, 3))[16];
+      const expected = kind === 'roof' ? 69 : 111;
+      if (Math.abs(r - expected) > 1) throw new Error('Panel depth range ' + kind + ' ' + r);
+    }
+
     // Only the four clamped diagonal taps share the centre depth.
     // Their weights test exposure rejection and the two foliage ranges.
     const guide = map();
