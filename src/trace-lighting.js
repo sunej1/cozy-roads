@@ -1,3 +1,4 @@
+import { mistColumns } from './weather.js';
 import { pressedBladeNormal } from './forest.js';
 import { captureVehicle } from './trace-vehicle.js';
 import { followTraceBounds, traceCoverage } from './trace-range.js';
@@ -837,9 +838,10 @@ export function makeTraceLighting(renderer, scene, camera, landscape, requestFra
   const glossyCones = sceneQuery(voxels.reflection(localAir), { trace: carVoxels.reflection(cabinAir) },
     toCar, min, max, 1.25, 0.07);
   const waterQuery = chooseQuery(terminal, glossyCones);
+  const columns = temporal ? mistColumns(landscape.weather, landscape.clouds.volume, viewToWorld, projection, clip) : null;
   const filmMist = uniform(0);
   beauty.contextNode = context({
-    filmMist, traceMotion: landscape.traceMotion,
+    mistColumns: columns, filmMist, traceMotion: landscape.traceMotion,
     traceWater: waterLighting(landscape, mesh, sunRGB, skyRGB, sunOcclusion, drivingCombined),
     traceBeam: (beam, origin, offset) => beamQuery(beam, origin, offset),
     traceRain: (p, toEye) => {
@@ -1343,6 +1345,7 @@ export function makeTraceLighting(renderer, scene, camera, landscape, requestFra
       landscape.updateTreeShadows(camera);
       projection.value.copy(camera.projectionMatrixInverse);
       clip.value.copy(camera.projectionMatrix);
+      if (driving && filmMist.value && landscape.weather.fog.value) renderer.compute(columns.build);
       if (driving && landscape.traceEnabled.value && landscape.weather.beam.value) renderer.compute(beams.build);
       if (driving) background.begin(Math.floor(renderer.domElement.width * sceneScale),
         Math.floor(renderer.domElement.height * sceneScale), climateKey() + '/' + landscape.haze.value, horizonContext);

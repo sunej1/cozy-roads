@@ -5,7 +5,7 @@
 <pre></pre>
 <script type="module">
 import { Color, Vector4, Data3DTexture, RGFormat, RepeatWrapping, PlaneGeometry, DataUtils, LinearFilter, DataTexture, RedFormat, FloatType, Vector2, PerspectiveCamera, Vector3, WebGLCoordinateSystem, Matrix4, Scene, HalfFloatType, NearestFilter, NodeMaterial, QuadMesh, RenderTarget, WebGPURenderer } from 'three/webgpu';
-import { cameraPosition, positionWorld, bool, float, Fn, int, ivec2, Loop, screenUV, texture, uniform, vec2, vec3, vec4 } from 'three/tsl';
+import { getViewPosition, cameraPosition, positionWorld, bool, float, Fn, int, ivec2, Loop, screenUV, texture, uniform, vec2, vec3, vec4 } from 'three/tsl';
 import { pressedBladeNormal } from '../src/forest.js';
 import { accumulateSky } from '../src/sky-radiance.js';
 import { plateLight, addPlateLight } from '../src/plate-light.js';
@@ -33,7 +33,7 @@ import { cameraResponse, makeExposure } from '../src/exposure.js';
 import { makeSoftwareTrace, packTraceBVH, shortRayRanges, SHORT_RAY_FLOATS } from '../src/software-trace.js';
 import { applyLightingStops, canopyConeShare, filterLightingStops, resolveLightingStops, groundSkyShare, lightingStops, pavementNormal, sceneQuery, traceFacing } from '../src/trace-lighting.js';
 import { CAR_TRACE_SCALE } from '../src/trace-scene.js';
-import { Weather } from '../src/weather.js';
+import { mistColumns, Weather } from '../src/weather.js';
 import { frontEmission, headlightBounce } from '../src/trace-lamps.js';
 import { bankDensity, bankSun } from '../src/trace-mist.js';
 import { bakeTraceScene } from '../src/trace-radiance.js';
@@ -1361,6 +1361,65 @@ async function checkClosest(renderer, buffer = false) {
   }
 }
 
+async function checkMistColumns(renderer, weather, volume) {
+  // Compare the shared prefix against marching every ray individually.
+  // Use a tilted view, a jittered projection and depths on both sides
+  // of the first boundary. A displaced mirror eye must bypass the grid.
+  const camera = new PerspectiveCamera(59, 1.54, 0.25, 16800);
+  camera.setViewOffset(1380, 898, -0.25, 0.375, 1380, 898);
+  camera.rotation.set(0.18, 0.42, 0.05);
+  camera.updateMatrixWorld();
+  const view = uniform(camera.matrixWorld), projection = uniform(camera.projectionMatrixInverse);
+  const columns = mistColumns(weather, volume, view, projection, uniform(camera.projectionMatrix));
+  const material = new NodeMaterial(), distance = uniform(0);
+  const target = new RenderTarget(96, 64, { depthBuffer: false, type: HalfFloatType });
+  material.fragmentNode = Fn(() => {
+    const dir = view.mul(vec4(getViewPosition(screenUV, float(0.5), projection), 0)).xyz.normalize().toVar();
+    const t = float(1).toVar(), light = vec3(0).toVar(), near = float(0).toVar();
+    const k = columns.start(dir, distance, vec3(1), t, light, near);
+    const actual = vec2(t, light.x).toVar();
+    const sum = float(0).toVar();
+    t.assign(1);
+    near.assign(0);
+    Loop({ start: int(0), end: k, type: 'int' }, ({ i }) => {
+      const far = float(i).add(1).div(14).pow2().mul(448).toVar();
+      const p = dir.mul(near.add(far).mul(0.5)).toVar();
+      const { spill, density } = weather.mistAt(p, volume);
+      const passed = far.sub(near).mul(density).negate().exp().toVar();
+      sum.addAssign(spill.mul(0.64).add(0.83).mul(t, passed.oneMinus()));
+      t.mulAssign(passed);
+      near.assign(far);
+    });
+    return vec4(actual.sub(vec2(t, sum)).abs(), float(k), 1);
+  })();
+  const quad = new QuadMesh(material);
+  try {
+    renderer.compute(columns.build);
+    renderer.setRenderTarget(target);
+    for (const d of [0.5, 2.28, 2.29, 12, 64, 186, 447.99, 448, 90]) {
+      const mirror = d === 90;
+      if (mirror) camera.matrixWorld.makeTranslation(0, -2, 0);
+      distance.value = d;
+      quad.render(renderer);
+      const pixels = await renderer.readRenderTargetPixelsAsync(target, 0, 0, 96, 64);
+      let max = 0;
+      const expected = mirror ? 0 : Math.floor(Math.sqrt(d / 448) * 14);
+      for (let i = 0; i < pixels.length; i += 4) {
+        const [a, b, k] = Array.from(pixels.subarray(i, i + 3), v => DataUtils.fromHalfFloat(v));
+        if (k !== expected) throw new Error('Fog cutoff at ' + d + ' returned ' + k + ' instead of ' + expected);
+        max = Math.max(max, a, b);
+      }
+      if (!(max < 0.002)) throw new Error('Shared fog mismatch ' + [d, max]);
+    }
+    log('Camera fog intervals, scattering, transmission and mirror fallback passed');
+  } finally {
+    renderer.setRenderTarget(null);
+    target.dispose();
+    material.dispose();
+    columns.build.dispose();
+  }
+}
+
 async function checkBank(renderer) {
   // Compare the worker against the actual filtered 3D hardware lookup,
   // including the repeated seam, the thinning layer and a sloping floor.
@@ -1406,6 +1465,7 @@ async function checkBank(renderer) {
       }
     }
     log('Worker and filtered fog volume agreed at 24 positions');
+    if (renderer.backend.isWebGPUBackend) await checkMistColumns(renderer, weather, volume);
   } finally {
     renderer.setRenderTarget(null);
     target.dispose();

@@ -1,6 +1,7 @@
 import { rainPhase } from './rain-phase.js';
 import * as THREE from 'three/webgpu';
-import { Break, cameraPosition, color, dot, float, int, Fn, If, Loop, positionWorld, smoothstep, texture, texture3D, uniform, varying, vec3, vec4, vertexIndex } from 'three/tsl';
+import { Break, cameraPosition, color, dot, float, Fn, getViewPosition, If, instanceIndex, int, Loop, mix, positionWorld,
+  smoothstep, storage, texture, texture3D, uniform, varying, vec2, vec3, vec4, vertexIndex } from 'three/tsl';
 import { randomFor } from './route.js';
 
 const SIZE = 32;
@@ -8,11 +9,67 @@ const CELL = 32;
 const SPAN = SIZE * CELL;
 // Keep the entire march inside the linearly filtered, snapped terrain grid.
 const FOG_RANGE = SPAN / 2 - CELL * 2;
+const MOTION_FOG_STEPS = 14;
 
 // Both the road and illuminated fog parcels use the same finite segment to the lamp.
 // Only a tracing pass provides a scene query. The ordinary renderer keeps its beam profile.
 const visibleBeam = Fn(([beam, origin, offset], { context }) =>
   context.traceBeam?.(beam, origin, offset) ?? beam, 'float');
+
+// Share complete fog intervals across nearby camera rays. Leave the last
+// interval at the actual surface depth so thin foreground objects cannot
+// pull fog or light across their silhouettes.
+export function mistColumns(weather, volume, viewToWorld, inverseProjection, projection) {
+  const width = 224, height = 144, area = width * height, steps = MOTION_FOG_STEPS;
+  const field = new THREE.StorageBufferAttribute(area * steps, 2);
+  const write = storage(field, 'vec2', area * steps);
+  const read = storage(field, 'vec2', area * steps).toReadOnly();
+  const origin = viewToWorld.mul(vec4(0, 0, 0, 1)).xyz;
+  // Cover the overscan in the distant terrain pass, including jitter.
+  const spread = 1.16;
+  const build = Fn(() => {
+    const index = int(instanceIndex);
+    const uv = vec2(index.mod(width), index.div(width)).add(0.5).div(vec2(width, height))
+      .sub(0.5).mul(spread).add(0.5);
+    const dir = viewToWorld.mul(vec4(getViewPosition(uv, float(0.5), inverseProjection), 0)).xyz.normalize().toVar();
+    const t = float(1).toVar(), sum = float(0).toVar(), near = float(0).toVar();
+    Loop(steps, ({ i }) => {
+      const far = float(i).add(1).div(steps).pow2().mul(FOG_RANGE).toVar();
+      const p = origin.add(dir.mul(near.add(far).mul(0.5))).toVar();
+      const { spill, density } = weather.mistAt(p, volume);
+      const passed = far.sub(near).mul(density).negate().exp().toVar();
+      sum.addAssign(spill.mul(0.64).add(0.83).mul(t, passed.oneMinus()));
+      t.mulAssign(passed);
+      write.element(index.add(i.mul(area))).assign(vec2(t, sum));
+      near.assign(far);
+    });
+  })().compute(area);
+
+  // Reproject a direction, not a pixel coordinate. The terrain and main
+  // cameras have the same eye but different fields of view. A mirror
+  // with a different eye must march its own ray from the beginning.
+  function start(dir, length, ambient, transmission, inscatter, near) {
+    const first = int(0).toVar();
+    const cam = viewToWorld.transpose().mul(vec4(dir, 0)).xyz;
+    const q = projection.mul(vec4(cam, 0)).toVar();
+    const p = q.xy.div(q.w.max(0.001)).mul(vec2(0.5, -0.5)).div(spread).add(0.5)
+      .mul(vec2(width, height)).sub(0.5).toVar();
+    const k = int(length.div(FOG_RANGE).sqrt().mul(steps)).min(int(steps)).toVar();
+    If(cameraPosition.distance(origin).lessThan(0.001).and(k.greaterThan(0)).and(q.w.greaterThan(0))
+        .and(p.greaterThanEqual(vec2(0)).all()).and(p.lessThan(vec2(width - 1, height - 1)).all()), () => {
+      const index = k.sub(1).mul(area).add(int(p.y).mul(width), int(p.x)).toVar();
+      const f = p.fract();
+      const row = i => mix(read.element(index.add(i)), read.element(index.add(i + 1)), f.x);
+      const value = mix(row(0), row(width), f.y).toVar();
+      first.assign(k);
+      near.assign(float(k).div(steps).pow2().mul(FOG_RANGE).min(length));
+      transmission.assign(value.x);
+      inscatter.assign(ambient.mul(value.y));
+    });
+    return first;
+  }
+  return { build, start };
+}
 
 export class Weather {
   constructor(scene) {
@@ -150,8 +207,16 @@ export class Weather {
         const fill = context.filmMist ? context.filmMist.mul(-0.73).add(1) : 1;
         const ambient = color('#c3d1df').mul(airTint).add(color('#303541')).mul(fill);
         // Keep intervals fixed along a sightline, clipping only the last one at the visible surface.
-        const steps = context.traceMotion ? context.traceMotion.greaterThan(0).select(int(14), int(32)) : int(32);
-        Loop({ start: int(0), end: steps, type: 'int' }, ({ i }) => {
+        const steps = context.traceMotion ? context.traceMotion.greaterThan(0).select(int(MOTION_FOG_STEPS), int(32)) : int(32);
+        const first = int(0).toVar();
+        // Only film mode integrates both headlight paths separately.
+        // The remaining ambient term factors out of the column sum.
+        if (context.mistColumns) {
+          If(context.traceMotion.greaterThan(0).and(context.filmMist.greaterThan(0)), () => {
+            first.assign(context.mistColumns.start(dir, length, ambient, transmission, inscatter, near));
+          });
+        }
+        Loop({ start: first, end: steps, type: 'int' }, ({ i }) => {
           const far = float(i).add(1).div(float(steps)).pow(2).mul(FOG_RANGE).min(length).toVar();
           const p = cameraPosition.add(dir.mul(near.add(far).mul(0.5))).toVar();
           const { spill, density } = this.mistAt(p, volume);
