@@ -6,6 +6,7 @@
 <script type="module">
 import { Color, Vector4, Data3DTexture, RGFormat, RepeatWrapping, PlaneGeometry, DataUtils, LinearFilter, DataTexture, RedFormat, FloatType, Vector2, PerspectiveCamera, Vector3, WebGLCoordinateSystem, Matrix4, Scene, HalfFloatType, NearestFilter, NodeMaterial, QuadMesh, RenderTarget, WebGPURenderer } from 'three/webgpu';
 import { cameraPosition, positionWorld, bool, float, Fn, int, ivec2, Loop, screenUV, texture, uniform, vec2, vec3, vec4 } from 'three/tsl';
+import { pressedBladeNormal } from '../src/forest.js';
 import { accumulateSky } from '../src/sky-radiance.js';
 import { plateLight, addPlateLight } from '../src/plate-light.js';
 import { clampFrameLoads, groundDetail, limitDarkFlecks, restoreDetail } from '../src/cinematic.js';
@@ -393,6 +394,33 @@ async function checkSparseLighting(renderer) {
       if (Math.abs(pixels[16] - expected) > 1) throw new Error('Terrain resolve ' + mode + ' ' + pixels[16]);
     }
     log('Terrain resolve rejected unrelated surfaces and incompatible depth');
+
+    // A blade can receive just one weak ray at the edge of the
+    // bumper. Pull in nearby blades there, leaving isolated grass,
+    // soil, distant layers and disabled reconstruction alone.
+    const cutout = uniform(1);
+    material.fragmentNode = vec4(resolveLightingStops(texture(light), texture(surface), texture(motion),
+      vec2(0.45, 0), float(-4), enabled.greaterThan(0), { rain: float(0), fog: float(0) },
+      cutout.greaterThan(0), bool(false), contact), 1);
+    material.needsUpdate = true;
+    for (const mode of ['pressed', 'standing', 'canopy', 'soil', 'far', 'off']) {
+      contact.value = Number(mode !== 'standing');
+      enabled.value = Number(mode !== 'off');
+      cutout.value = Number(mode !== 'canopy');
+      for (let i = 0; i < 9; i++) {
+        const center = i === 4;
+        const depth = center ? 4 : i === 3 ? 0 : mode === 'far' ? 20 : 4;
+        light.image.data.set([center ? 0.8 : 0.2, 0, 0, depth], 4*i);
+        surface.image.data.set([0, 1, !center && mode === 'soil' ? 3 : -3, 0.5], 4*i);
+        motion.image.data.set([0, 0, 1, 0], 4*i);
+      }
+      light.needsUpdate = surface.needsUpdate = motion.needsUpdate = true;
+      quad.render(renderer);
+      const pixels = await renderer.readRenderTargetPixelsAsync(target, 0, 0, 3, 3);
+      const valid = mode === 'pressed' ? pixels[16] > 51 && pixels[16] < 190 : Math.abs(pixels[16] - 204) <= 1;
+      if (!valid) throw new Error('Blade resolve ' + mode + ' ' + pixels[16]);
+    }
+    log('Pressed blades recovered weak lighting without borrowing from soil or distant grass');
 
     // Two crown taps at equal depth. One is edge-on to the other.
     // The footprint is 40% on the edge-on leaf and 60% on the centre.
@@ -1844,6 +1872,21 @@ async function checkDiffuse(renderer) {
     const bladeError = await renderer.readRenderTargetPixelsAsync(target, 0, 0, 128, 128);
     if (bladeError.some(e => e > 1)) throw new Error('Blade lighting changed material response');
     log('Grass height preserved sunlight, coating and flower lighting');
+    // Check a range of instance heights and track pressures. A side
+    // normal stays perpendicular to both deformed surface tangents.
+    unpack.fragmentNode = Fn(() => {
+      const scale = v.x.add(0.5), pressure = v.y;
+      const axis = vec3(0, scale, 0), side = vec3(1, 0, 0);
+      const n = pressedBladeNormal(side, vec4(axis, pressure));
+      const tangent = vec3(pressure.mul(0.22), scale.mul(pressure.mul(-0.97).add(1)), pressure.mul(0.24));
+      const upright = pressedBladeNormal(side, vec4(axis, 0));
+      return vec4(n.dot(tangent), n.z, n.length().sub(1), upright.sub(side).length()).abs().mul(10);
+    })();
+    unpack.needsUpdate = true;
+    new QuadMesh(unpack).render(renderer);
+    const bendError = await renderer.readRenderTargetPixelsAsync(target, 0, 0, 128, 128);
+    if (bendError.some(e => e > 1)) throw new Error('Normal detached from pressed blade');
+    log('Grass lighting followed the track pressure and instance height');
     // Sweep every roughness and green sun value on retroreflective paint.
     pack.fragmentNode = Fn(() => vec4(packResponse(v.x, float(0), vec3(v.y), null, float(PAVEMENT_LAYER), true), 1))();
     unpack.fragmentNode = Fn(() => {

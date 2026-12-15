@@ -1,3 +1,4 @@
+import { pressedBladeNormal } from './forest.js';
 import { captureVehicle } from './trace-vehicle.js';
 import { followTraceBounds, traceCoverage } from './trace-range.js';
 import { beamDepths } from './beam-depth.js';
@@ -336,7 +337,9 @@ export function resolveLightingStops(filtered, surface, motion, shift, viewZ, dr
       .and(surface.z.greaterThanEqual(3)).and(surface.w.greaterThan(0)).and(surface.w.lessThan(1))
       .and(n.y.greaterThan(0.60)).toVar();
     const nearBody = float(0).toVar();
-    If(soil, () => { nearBody.assign(contact); });
+    const blades = drivingCombined.and(groundCutout).and(surface.z.lessThan(0))
+      .and(motion.z.greaterThan(0)).and(motion.w.equal(0));
+    If(soil.or(blades), () => { nearBody.assign(contact); });
     If(metal.not(), () => {
       // A patch smaller than a ray cell may have no ground hit at all.
       // Positive depth marks filtered light on a ground cutout. Reuse
@@ -389,9 +392,12 @@ export function resolveLightingStops(filtered, surface, motion, shift, viewZ, dr
       .and(motion.z.greaterThan(0)).and(motion.w.equal(0));
     // A sliver of bodywork may disappear between ray columns. Fade
     // in the wider search before one stray reflection dominates it.
-    // Soil next to the wheels needs multiple opaque hits to anchor
-    // the sharp change in skylight across the edge of the car.
-    const threshold = panel.select(0.22, mix(0.05, 0.75, nearBody)).toVar();
+    // Flattened grass can also have just one weak hit near the wheels.
+    // Seek more samples across the shadow edge on the same layer.
+    // The wider search keeps blades and opaque soil separate.
+    // A whole cell can hit a single grass clump. Even four matching
+    // taps may all be from that clump at full contact.
+    const threshold = panel.select(0.22, mix(0.05, groundCutout.select(1.5, 0.75), nearBody)).toVar();
     If(metal.or(drivingCombined.and(matte.or(panel)).and(weight.lessThan(threshold))), () => {
       const anchor = p.add(0.5).floor().toVar();
       const fill = metal.select(float(1), smoothstep(0, threshold, weight).oneMinus().mul(threshold)).toVar();
@@ -470,6 +476,7 @@ export function makeTraceLighting(renderer, scene, camera, landscape, requestFra
       const eye = viewToWorld.mul(vec4(positionViewDirection, 0)).xyz;
       return pavementNormal(normalWorldGeometry, normalWorld, eye);
     }
+    if (material.userData.traceBlade) return drivingCombined.select(pressedBladeNormal(normalWorld), normalWorld);
     return material.traceNormal ?? normalWorld;
   }, 'vec3');
   const fog = landscape.weather.transmission;
