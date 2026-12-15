@@ -900,6 +900,7 @@ export function makeTraceLighting(renderer, scene, camera, landscape, requestFra
       // Stones and reflector posts may have no compatible neighbors. Two
       // directions can both hit the ground, or the same fold of a rail.
       const snow = landscape.winter.greaterThan(0).and(response.layer.equal(SNOW_LAYER));
+      const rail = contact.and(metal).and(layered.not()).and(response.layer.greaterThan(0)).toVar();
       const extra = contact.and(layered.not()).and(snow.or(response.layer.equal(SMALL_PROP_LAYER)).or(metal));
       // A broad upward cone can see the same flat ground that launched
       // it. Narrow dry, rough ground samples as the surface levels out.
@@ -917,8 +918,11 @@ export function makeTraceLighting(renderer, scene, camera, landscape, requestFra
       // Fir cards use opaque shading. Two pavement-style directions
       // can both miss the gaps in a cluster of needles.
       const fir = ground.and(response.layer.equal(CONIFER_LAYER)).toVar();
-      const dense = tuft.or(crown.and(highSun)).or(fir);
-      const diffuseCount = dense.select(int(8), extra.or(foliage).select(int(4), rayCount)).toVar();
+      // A single sample can shade the entire width of a narrow rail.
+      // Spend the extra directions only on the tagged beam and posts.
+      const dense = tuft.or(crown.and(highSun)).or(fir).or(rail);
+      const diffuseCount = dense.select(rail.select(int(6), int(8)),
+        extra.or(foliage).select(int(4), rayCount)).toVar();
       const sampleCount = diffuseCount.add(detailLevel.greaterThan(0).select(int(contactRays), int(0))).toVar();
       const totalWeight = float(diffuseCount).add(detailLevel.mul(contactRays)).toVar();
       // Integrate a cosine-weighted hemisphere. A hit replaces the corresponding
@@ -1046,10 +1050,11 @@ export function makeTraceLighting(renderer, scene, camera, landscape, requestFra
       const v = eye.negate();
       const wetRoad = contact.and(layered.not()).and(landscape.weather.rain.greaterThan(0))
         .and(response.layer.equal(PAVEMENT_LAYER));
-      // Narrow panes and guardrails can flash when one sky hit replaces
-      // a dark reflection. Keep the full angular sample set on both.
+      // A single sky hit replacing a dark reflection can flash across
+      // a fold. Sample the glossy lobe more densely on the rail.
       const reflective = contact.and(metal).or(drivingCombined.and(glass));
-      const glossySamples = painted.select(int(2), reflective.select(int(6), glossCount));
+      const glossySamples = painted.select(int(2),
+        reflective.select(rail.select(int(12), int(6)), glossCount));
       const top = vec3(0).toVar();
       const transmission = float(1).toVar();
       If(coating.greaterThan(0), () => {
@@ -1062,7 +1067,6 @@ export function makeTraceLighting(renderer, scene, camera, landscape, requestFra
       const specular = vec3(0).toVar();
       If(response.roughness.lessThan(0.82), () => {
         const glossy = integrateGloss(pos, facing, v, tangent, bitangent, response.roughness, fresnel, phase.add(1.618034), irradiance, glossySamples, wetRoad);
-        const rail = contact.and(metal).and(layered.not()).and(response.layer.greaterThan(0));
         const lip = rail.select(railSkyShare(n.y, response.layer), 0);
         specular.assign(glossy.mul(glossWeight(response.roughness), glossLayer, lip.oneMinus()));
       });
