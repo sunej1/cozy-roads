@@ -904,11 +904,11 @@ export function makeTraceLighting(renderer, scene, camera, landscape, requestFra
       }
       return incident;
     },
-    traceReflection: (fallback, position, normal, direction) => Fn(() => {
+    traceReflection: (fallback, position, normal, direction, share) => Fn(() => {
       const local = position.sub(center).toVar();
       const edge = traceCoverage(local, landscape).mul(landscape.traceEnabled);
       const reflection = fallback.toVar();
-      If(edge.greaterThan(0), () => {
+      If(edge.greaterThan(0).and(share.greaterThan(0)), () => {
         const hit = waterQuery(local, normal, direction, 0.055, 80, method.equal(1)).toVar();
         // The water material applies its own Fresnel factor after this query.
         const eye = reflect(direction, normal).negate();

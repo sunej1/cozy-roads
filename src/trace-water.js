@@ -120,8 +120,10 @@ export function waterLighting(landscape, mesh, sunRGB, skyRGB, shadow, drivingCo
     const n = mix(ripple.xyz, normal, other).normalize().toVar();
     // Unresolved wave slopes broaden both the sun and the reflected sky.
     const variance = ripple.w.mul(other.oneMinus().pow2()).toVar();
-    const reflected = reflection(n, variance.sqrt()).toVar();
-    const result = fallback.toVar();
+    // Keep derivative-dependent wave and mirror samples outside branches.
+    // Only launch the two reflection rays together inside the transition.
+    const reflected = reflection(n, variance.sqrt(), edge).toVar();
+    const result = fallback(edge.oneMinus()).toVar();
     const gravel = texture(gravelMap);
     const footprint = position.xz.fwidth().length().toVar();
     const lod = footprint.mul(gravelMap.image.width*0.5).max(1).log2().toVar();
@@ -181,7 +183,7 @@ export function waterLighting(landscape, mesh, sunRGB, skyRGB, shadow, drivingCo
       const lobe = a2.div(half.dot(n).clamp(0, 1).pow2().mul(a2.sub(1)).add(1).pow2());
       const sparkle = sunRGB.mul(lobe, visible, fresnel(half.dot(view))).div(n.dot(view).max(0.07).mul(4));
       const water = mix(diffuse, reflected, fresnel(n.dot(view))).add(sparkle);
-      result.assign(mix(fallback, mix(water, light.mul(0.78), foam), edge));
+      result.assign(mix(result, mix(water, light.mul(0.78), foam), edge));
     });
     return result;
   };

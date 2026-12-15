@@ -117,8 +117,8 @@ export function skyEnvironment(sky) {
 }
 
 // Sample reflections before water transmission and transparent puddle blending.
-const surfaceReflection = Fn(([fallback, normal, direction], builder) =>
-  builder.context.traceReflection?.(fallback, positionWorld, normal, direction) ?? fallback, 'vec3');
+const surfaceReflection = Fn(([fallback, normal, direction, share], builder) =>
+  builder.context.traceReflection?.(fallback, positionWorld, normal, direction, share) ?? fallback, 'vec3');
 
 export function followPlane(mirror, clock) {
   // Reproject the outgoing wave ray into the view that last rendered
@@ -302,18 +302,18 @@ export function makeWater(sunVisibility, gravelMap, bedrock, skyRadiance, sunlig
   for (const [surface, reflection] of [[material, scenery], [lowMaterial, cheapReflection]]) {
     surface.userData.waterReflection = 0.08;
     surface.traceNormal = waterNormal;
-    const fallback = mix(mix(body.mul(airTint), surfaceReflection(reflection, waterNormal, direction), reflectionWeight), color('#cfdbcf').mul(airTint), currentFoam)
+    const fallback = share => mix(mix(body.mul(airTint), surfaceReflection(reflection, waterNormal, direction, share), reflectionWeight), color('#cfdbcf').mul(airTint), currentFoam)
       .add(color('#ffdfb4').mul(glint, airTint));
     surface.colorNode = Fn((_, { context }) => context.traceWater?.({
       // The water solver fades out this fallback as live hits take over.
-      fallback: fallback.mul(stoneCover.mul(context.traceMotion).oneMinus()),
+      fallback: share => fallback(share).mul(stoneCover.mul(context.traceMotion).oneMinus()),
       position: positionWorld, view, depth, clock, flow, current, wind,
       normal: waterNormal, gravelMap, foam: currentFoam,
       rockAt: (p, n, footprint) => boulderColor(p, n, bedrock, footprint.mul(0.57 * bedrock.image.width).max(1).log2()),
-      reflection: (n, width) => {
+      reflection: (n, width, share) => {
         const ray = view.negate().reflect(n).toVar();
         const distant = environment(ray);
-        if (surface === lowMaterial) return surfaceReflection(distant, n, ray);
+        if (surface === lowMaterial) return surfaceReflection(distant, n, ray, share);
         const sample = mirrorProjection(ray, mirrorView, mirrorClip);
         const capture = vec3(0).toVar();
         const radius = width.mul(vec2(cameraProjectionMatrix.element(0).x.abs().mul(n.dot(view).abs()),
@@ -326,9 +326,9 @@ export function makeWater(sunVisibility, gravelMap, bedrock, skyRadiance, sunlig
         // The lake mirror stays at sea level. Sloping streams use their
         // own banks and above-horizon sky when local triangle rays miss.
         const coverage = sample.z.mul(smoothstep(0, 1, current).oneMinus());
-        return surfaceReflection(mix(distant, capture, coverage), n, ray);
+        return surfaceReflection(mix(distant, capture, coverage), n, ray, share);
       },
-    }) ?? fallback, 'vec3')();
+    }) ?? fallback(float(1)), 'vec3')();
   }
 
   return { anchor, clock, causticDay, material, lowMaterial, setMotion, reflector: planar.reflector };
@@ -411,7 +411,7 @@ export function makePuddles(clock) {
     // Early rejection uses the same cutoff as the material's alpha test.
     // Otherwise a dry lane can launch one reflection ray per road pixel.
     material.opacityNode.lessThan(material.alphaTest).discard();
-    return surfaceReflection(reflected.rgb, poolNormal, direction).mul(reflectance.div(opacity));
+    return surfaceReflection(reflected.rgb, poolNormal, direction, float(1)).mul(reflectance.div(opacity));
   })();
   material.visible = false;
   return { material, mirror, setMotion };
