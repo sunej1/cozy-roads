@@ -1134,6 +1134,36 @@ async function checkClosest(renderer) {
     const [red,,, opacity] = await renderer.readRenderTargetPixelsAsync(target, 0, 0, 4, 4);
     if (Math.abs(red-255*12/13) > 1 || opacity !== 255) throw new Error('Opaque cabin insert');
     log('Vehicle glass, interior occlusion and finite world traces passed');
+    // Compare the visibility shortcut to the opacity of the full colour
+    // path, including the finite segment and tree shadow map exclusion.
+    const shadow = sceneQuery(scenery.blocked, { occlusion: vehicle.cabin },
+      uniform(new Matrix4()), vec3(-1,1,-1), vec3(1,3,1), 0, 0);
+    const skip = uniform(0);
+    const args = [vec3(0), vec3(0), vec3(0,1,0), 0, reach, skip.greaterThan(0)];
+    material.fragmentNode = vec4(shadow(...args).a, query(...args).a, 0, 1);
+    material.needsUpdate = true;
+    for (const [height, limit, tree, skipTrees, insert, expected] of [
+      [0.5, 3, false, false, false, 1],
+      [1.9, 3, false, false, false, 1],
+      [2.8, 3, false, false, false, 1],
+      [2.8, 2, false, false, false, 1 - 12/13],
+      [2.8, 3, true, true, false, 1 - (12/13)**2],
+      [2.8, 3, true, false, false, 1],
+      [4, 3, false, false, true, 1],
+      [4, 1, false, false, false, 0],
+    ]) {
+      reach.value = limit;
+      skip.value = Number(skipTrees);
+      scenery.update(panel(height, 0, 1), tree ? 0 : Infinity);
+      vehicle.updateVehicle(new Float32Array(insert ? [...glass,...panel(1.75*CAR_TRACE_SCALE,1,0)] : glass),panes);
+      quad.render(renderer);
+      const [fast, full] = await renderer.readRenderTargetPixelsAsync(target, 0, 0, 4, 4);
+      if (fast !== full || Math.abs(fast - 255 * expected) > 1) {
+        throw new Error('Sun visibility ' + [height, limit, tree, skipTrees, insert, fast, full]);
+      }
+    }
+    reach.value = 3;
+    log('Sun visibility matched full ray opacity through glass, scenery and mapped trees');
     // Each terminating contribution sees its own path length. Blue
     // encodes distance for the pane, the cabin and the outside surface.
     const path = (p, d, t, rgb, share) => vec3(rgb.xy,t.mul(share).div(4));

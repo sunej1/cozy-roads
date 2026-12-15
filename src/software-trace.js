@@ -368,8 +368,8 @@ export function makeSoftwareTrace() {
     firstDistance(origin, direction, reach) {
       return intersect(origin, direction, 0, reach, false).y;
     },
-    blocked(origin, direction, reach) {
-      return traverse(origin, direction, 0, reach, false, true).x.greaterThanEqual(0).select(1, 0);
+    blocked(origin, direction, reach, skipTrees = false) {
+      return traverse(origin, direction, 0, reach, skipTrees, true).x.greaterThanEqual(0).select(1, 0);
     },
     update: (triangles, treeStart) => upload(packTraceBVH(triangles, treeStart)),
     dispose() { atlas.value.dispose(); },

@@ -58,6 +58,15 @@ export function sceneQuery(worldTrace, vehicle, toCar, boundsMin, boundsMax, wor
     const t0 = boundsMin.sub(p).mul(carInv), t1 = boundsMax.sub(p).mul(carInv);
     const lo = t0.min(t1), hi = t0.max(t1);
     const entry = lo.x.max(lo.y, lo.z, 0), exit = hi.x.min(hi.y, hi.z, reach);
+    if (vehicle.occlusion) {
+      // Any opaque hit along the segment blocks the sun, even behind
+      // glass. Only trace the cabin when scenery leaves the path open.
+      const blocked = worldTrace(origin, dir, end, skipTrees).toVar();
+      If(blocked.equal(0).and(entry.lessThan(exit.min(end))), () => {
+        blocked.assign(vehicle.occlusion(p.mul(CAR_TRACE_SCALE), d, end.mul(CAR_TRACE_SCALE), stratum).a);
+      });
+      return vec4(0, 0, 0, blocked);
+    }
     if (vehicle.cabin) {
       // A rail can pass through the vehicle bounds. Limit every glass
       // crossing to the actual first world hit, not the box entrance.
@@ -478,7 +487,7 @@ export function makeTraceLighting(renderer, scene, camera, landscape, requestFra
   const toCar = uniform(new Matrix4());
   const min = uniform(new Vector3()), max = uniform(new Vector3());
   const rearMount = uniform(new Vector3()), rearPower = uniform(0);
-  const meshShadow = sceneQuery(mesh.closestHit, carMesh, toCar, min, max, 0.025, 0.025);
+  const meshShadow = sceneQuery(mesh.blocked, { occlusion: carMesh.cabin }, toCar, min, max, 0.025, 0.025);
   const coneQuery = sceneQuery(voxels.trace, carVoxels, toCar, min, max, 1.25, 0.07);
   const coneSun = sceneQuery(voxels.sunTrace, carVoxels, toCar, min, max, 1.25, 0.07);
   const projection = uniform(camera.projectionMatrixInverse.clone()), viewToWorld = uniform(camera.matrixWorld);
