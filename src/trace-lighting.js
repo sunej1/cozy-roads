@@ -1210,14 +1210,22 @@ export function makeTraceLighting(renderer, scene, camera, landscape, requestFra
   // A ray sample belongs to one surface. Resolve depth and normal edges
   // from the current camera before accumulating with motion vectors.
   const resolved = full && rtt(Fn(() => {
-    const result = full.output.rgb.toVar();
+    const result = full.output.rgb.toVar(), ground = float(0).toVar();
     If(reconstruct.greaterThan(0), () => {
+      const cutout = pigment.a.lessThan(0), terrain = terrainLayer(pigment.a);
       const stops = resolveLightingStops(filtered, surface, motion, shift, view.z,
-        drivingCombined, landscape.weather, pigment.a.lessThan(0), terrainLayer(pigment.a), chassisProximity(view));
+        drivingCombined, landscape.weather, cutout, terrain, chassisProximity(view));
+      // Carry ground coverage to the detail pass in the spare alpha channel.
+      // Only rough soil and grass need the close-range filter. Protect paint,
+      // road markings, rain, transparent layers and metallic rail folds.
+      const turf = cutout.and(surface.z.lessThan(0));
+      const soil = terrain.and(surface.z.greaterThanEqual(3));
+      ground.assign(drivingCombined.and(turf.or(soil)).and(motion.z.greaterThan(0)).and(motion.w.equal(0))
+        .and(surface.w.greaterThan(0)).and(surface.w.lessThan(1)).select(1, 0));
       const detail = bladeDetail(surface, pigment.a, motion, view.z, view);
       result.assign(applyLightingStops(base.rgb, stops.add(detail), landscape.traceMotion));
     });
-    return vec4(result, 1);
+    return vec4(result, ground);
   })(), null, null, { depthBuffer: false, generateMipmaps: true, minFilter: LinearMipmapLinearFilter });
   const filmExposure = full ? makeExposure(renderer, mix(base.rgb, resolved.rgb, landscape.night.max(landscape.weather.fog)), landscape.night) : null;
   const finalColor = fxaa(vec4(cameraResponse(shaded, exposure.gain, landscape.night), 1));

@@ -113,13 +113,27 @@ export function restoreDetail(center, average, strength) {
 
 // A single dark sample on an otherwise even patch becomes a black fleck
 // when sharpened. Bound only strong undershoots. A second dark tap along
-// an edge supports the original contrast. Keep nearby detail untouched.
+// an edge supports the original contrast. Fade out on nearby surfaces.
 export function limitDarkFlecks(center, sharpened, average, low, distance) {
   const drop = center.sub(sharpened).div(center.add(0.001));
   const even = low.div(average.add(0.001)).smoothstep(0.70, 0.94);
   const weight = drop.smoothstep(0.035, 0.16).mul(even, distance.smoothstep(10, 23));
   const floor = low.min(center).mul(0.985);
   return mix(sharpened, sharpened.max(floor), weight);
+}
+
+// Nearby grass has genuine dark ridges. Only limit large negative
+// corrections where the centre is darker than nearly every neighbour.
+// Restore mid-contrast texture on the surrounding blades using the same taps.
+export function groundDetail(center, sharpened, average, low, strength) {
+  const base = average.add(0.002);
+  const gap = low.sub(center).div(base);
+  const drop = center.sub(sharpened).div(center.add(0.001));
+  const isolated = gap.smoothstep(-0.075, 0.13).mul(drop.smoothstep(0.08, 0.22));
+  const contrast = average.sub(center).abs().div(base);
+  const mid = contrast.smoothstep(0.025, 0.07).mul(contrast.smoothstep(0.13, 0.26).oneMinus());
+  const enhanced = restoreDetail(center, average, strength.mul(mid.mul(0.32).add(1)));
+  return mix(enhanced, enhanced.max(center.mul(0.985)), isolated);
 }
 
 export function cinematicFinish(renderer, camera, landscape, beauty, fogged, motion, traced = null) {
@@ -156,7 +170,7 @@ export function cinematicFinish(renderer, camera, landscape, beauty, fogged, mot
     highlight = glare.rgb.div(glare.rgb.mul(15).add(1));
   }
   // Reproject the lit scene so the half-resolution lighting samples share the surface's history.
-  const shaded = rtt(vec4(fogged.add(air, highlight), base.a), null, null, { depthBuffer: false });
+  const shaded = rtt(vec4(fogged.add(air, highlight), traced ? traced.source.a : base.a), null, null, { depthBuffer: false });
   // Scope the load policy to this resolve. The scene pass also feeds SSR and GI.
   const resolve = taau(clampFrameLoads(shaded), clampFrameLoads(depth.clone()), clampFrameLoads(motion.clone()), camera);
   resolve.currentFrameWeight = traced ? 0.055 : 0.105;
@@ -182,7 +196,11 @@ export function cinematicFinish(renderer, camera, landscape, beauty, fogged, mot
     }
     const distance = perspectiveDepthToViewZ(depth.r, float(camera.near), float(camera.far)).negate();
     const sharpened = restoreDetail(center, average, strength).toVar();
-    return limitDarkFlecks(center, sharpened, average, low, distance);
+    const detail = limitDarkFlecks(center, sharpened, average, low, distance);
+    // Read current coverage before temporal accumulation so moving blades
+    // cannot leave a sharpened trail on the car or on the pavement.
+    const ground = shaded.a.mul(distance.smoothstep(10, 23).oneMinus());
+    return mix(detail, groundDetail(center, sharpened, average, low, strength), ground);
   })() : resolve.rgb;
   const scene = mix(detail, current, rainMask);
   const result = vec4(traced ? cameraResponse(scene, exposure, landscape.night) : scene, 1);
