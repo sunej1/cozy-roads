@@ -6,6 +6,7 @@ import { rainSlope } from './rain-surface.js';
 import { Fn, If, attribute, bumpMap, cameraPosition, cameraViewMatrix, color, diffuseColor, dot, float, instanceColor, luminance, lightTargetDirection, materialColor, normalMap, normalView, normalWorldGeometry, mix as mixColor, normalViewGeometry, positionWorld, shadow, smoothstep, texture, uniform, uv, varying, vec2, vec3, vec4 } from 'three/tsl';
 import { mountainLight } from './mountain-light.js';
 import { canopyShadowFilter } from './canopy-shadow.js';
+import { CASTER_LAYER, updateTreeCasters } from './tree-casters.js';
 import { solidShadowFilter } from './solid-shadow.js';
 import { canopyShade } from './canopy-shade.js';
 import { plantAspenWoods, WOODS_TREES, WOODS_CORE, WOODS_EDGE, WOODS_INNER_WIDTH, WOODS_OUTER_WIDTH, woodsFloor } from './aspen-woods.js';
@@ -686,7 +687,7 @@ export class WorldView {
     this.sun.shadow.bias = -0.00022;
     this.sun.shadow.radius = 2.12;
     const leafDepth = this.sun.shadow.clone();
-    leafDepth.camera.layers.set(TREE_SHADOW_LAYER);
+    leafDepth.camera.layers.set(CASTER_LAYER);
     if (renderer?.backend?.isWebGPUBackend) leafDepth.mapSize.set(4096, 4096);
     leafDepth.filterNode = canopyShadowFilter(this.canopyPhase);
     const solidDepth = this.sun.shadow.clone();
@@ -1053,6 +1054,13 @@ export class WorldView {
     for (const axis of [right, up]) {
       const projected = target.dot(axis);
       target.addScaledVector(axis, Math.round(projected / texel) * texel - projected);
+    }
+    if (traced && this.weather.rain.value < 1) {
+      const radius = this.sun.shadow.camera.right;
+      for (const { trees, broadleaves } of this.chunks.values()) {
+        updateTreeCasters(trees, target, right, up, radius);
+        for (const batch of broadleaves) updateTreeCasters(batch, target, right, up, radius);
+      }
     }
     this.sun.position.copy(this.sun.target.position).addScaledVector(this.sunDirection.value, 125);
     this.lowSun.position.copy(this.sun.position);
