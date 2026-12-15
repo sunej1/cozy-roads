@@ -111,6 +111,19 @@ export function bladeStops(alpha, normal, incident, near = null) {
   return bladeLayer(code).select(stops, 0);
 }
 
+// A grass ray often supplies all three exposure channels for a tiny
+// petal. Its dark blue pigment makes that channel unreliable on white
+// petals. Use a shared attenuation there, keeping the receiver's colour.
+// Packed diffuse codes sort by paint first, then by sky fraction.
+export function pressedFlowerCorrection(stops, mean, packed, contact) {
+  const weakest = channel(packed.r.min(packed.g, packed.b)).div(128).floor().div(127).pow2();
+  const pale = smoothstep(0.06, 0.44, weakest).mul(smoothstep(0, 0.15, mean.negate()));
+  // Reduce sensitivity to individual hits under the bumper while
+  // retaining the initial shadow and a gradient into deeper shade.
+  const gain = mean.negate().mul(contact.mul(0.15).add(0.55)).sub(contact.mul(0.28)).max(0);
+  return vec3(mean.add(gain)).sub(stops).mul(pale);
+}
+
 // Diffuse view factor from one long flat strip to its opposite fold.
 // u runs from the crease to the lip. Integrating over the length leaves
 // just the two endpoint directions in the cross section.

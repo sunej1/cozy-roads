@@ -16,7 +16,7 @@ import { waterLighting } from './trace-water.js';
 import { makeRearLighting } from './trace-rear.js';
 import { frontEmission, headlightBounce } from './trace-lamps.js';
 import { SCATTER_RANGE, fogTransmission, reflectionAir, solarDepth, traceAir } from './trace-air.js';
-import { PAVEMENT_LAYER, SNOW_LAYER, SMALL_PROP_LAYER, CONIFER_LAYER, TERRAIN_LAYER, terrainLayer, bladeHeightCode, bladeLayer, bladeStops, coatCode, packDiffuse, unpackDiffuse, packResponse, unpackResponse, railFoldCode, railOcclusion, remainingSkyLoss } from './trace-material.js';
+import { PAVEMENT_LAYER, SNOW_LAYER, SMALL_PROP_LAYER, CONIFER_LAYER, TERRAIN_LAYER, terrainLayer, bladeHeightCode, bladeLayer, bladeStops, pressedFlowerCorrection, coatCode, packDiffuse, unpackDiffuse, packResponse, unpackResponse, railFoldCode, railOcclusion, remainingSkyLoss } from './trace-material.js';
 import { cameraResponse, makeExposure } from './exposure.js';
 import { smooth } from './route.js';
 import { daylight } from './climate.js';
@@ -1256,21 +1256,26 @@ export function makeTraceLighting(renderer, scene, camera, landscape, requestFra
       const soil = terrain.and(surface.z.greaterThanEqual(3));
       ground.assign(drivingCombined.and(turf.or(soil)).and(motion.z.greaterThan(0)).and(motion.w.equal(0))
         .and(surface.w.greaterThan(0)).and(surface.w.lessThan(1)).select(1, 0));
-      const detail = bladeDetail(surface, pigment.a, motion, view.z, view);
+      const estimate = stops.add(bladeDetail(surface, pigment.a, motion, view.z, view)).toVar();
       // Flattened blades darken in the material already. A sparse
       // occluder can darken the whole tuft again. Only relax negative
-      // exposure on the actual track, outside the chassis shadow.
+      // exposure on the actual track, preserving contact at the tires.
       If(turf.and(drivingCombined).and(motion.w.equal(0)).and(motion.z.greaterThan(0))
         .and(landscape.tracks.active.greaterThan(0)).and(view.z.greaterThan(-14)), () => {
         const position = viewToWorld.mul(vec4(view, 1));
         const pressure = landscape.tracks.plantPressure(position.xz);
         const blade = bladeLayer(unpackResponse(vec3(surface.zw, pigment.a.abs())).layer);
-        const gain = stops.dot(vec3(0.2126, 0.7152, 0.0722)).negate().mul(0.30).clamp(0, 0.27);
+        const mean = stops.dot(vec3(0.2126, 0.7152, 0.0722)).toVar();
+        const contact = chassisProximity(view).toVar();
         const fade = smoothstep(10, 14, view.z.negate()).oneMinus();
-        detail.addAssign(gain.mul(pressure, blade.select(1, 1.4), chassisProximity(view).oneMinus(),
-          motion.z, landscape.night.oneMinus(), fade));
+        const weight = pressure.mul(motion.z, landscape.night.oneMinus(), fade).toVar();
+        const gain = mean.negate().mul(0.30).clamp(0, 0.27);
+        estimate.addAssign(gain.mul(weight, blade.select(1, 1.4), contact.oneMinus()));
+        If(blade.not().and(weight.greaterThan(0)), () => {
+          estimate.addAssign(pressedFlowerCorrection(stops, mean, pigment.rgb, contact).mul(weight));
+        });
       });
-      result.assign(applyLightingStops(base.rgb, stops.add(detail), landscape.traceMotion));
+      result.assign(applyLightingStops(base.rgb, estimate, landscape.traceMotion));
     });
     return vec4(result, ground);
   })(), null, null, { depthBuffer: false, generateMipmaps: true, minFilter: LinearMipmapLinearFilter });
