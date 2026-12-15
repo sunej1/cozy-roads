@@ -1101,6 +1101,21 @@ async function checkClosest(renderer) {
       if (r !== red || g !== green) throw new Error('Wrong nearest surface at ' + [height, limit, r, g]);
     }
     log('Overlapping vehicle bounds and scenery passed');
+    // Grow the atlas after the query has compiled. The visible triangle
+    // starts in the last two texels of one row and ends in the next.
+    const panels = new Float32Array(130 * 12);
+    for (let i = 0; i < 130; i++) {
+      const x = (i - 128) * 4;
+      panels.set([x-1,1,-1, x,1,1, x+1,1,-1, 0,1,0], i * 12);
+    }
+    const addresses = new Uint32Array(130);
+    scenery.upload(packTraceBVH(panels, Infinity, addresses, true));
+    if ((addresses[128] / 4) % 512 < 510) throw new Error('Expected a triangle crossing an atlas row');
+    reach.value = 3;
+    quad.render(renderer);
+    const texel = await renderer.readRenderTargetPixelsAsync(target, 0, 0, 4, 4);
+    if (texel[0] !== 0 || texel[1] !== 255) throw new Error('Wrong cross-row BVH hit');
+    log('Integer BVH addresses passed across a resized atlas row');
     // Corrupt the otherwise nearer green panel. Invalid escapes and leaf
     // sizes must stop the query before reading the panel as real geometry.
     reach.value = 3;

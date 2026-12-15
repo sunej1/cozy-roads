@@ -181,7 +181,10 @@ function makeAtlas(rows) {
 export function makeSoftwareTrace() {
   const atlas = texture(makeAtlas(1));
   const end = uniform(0, 'int');
-  const load = address => atlas.load(ivec2(address.bitAnd(WIDTH - 1), address.shiftRight(9)));
+  // The atlas stores records at integer addresses. A default UV matrix
+  // would convert every node and triangle lookup to floats and back.
+  const load = address => atlas.load(ivec2(address.bitAnd(WIDTH - 1), address.shiftRight(9)))
+    .setUpdateMatrix(false);
 
   const layout = { origin: 'vec3', direction: 'vec3', aperture: 'float', maxDistance: 'float', skipTrees: 'bool' };
   const traverse = traceFunction(([origin, direction, aperture, maxDistance, skipTrees, anyHit]) => {
