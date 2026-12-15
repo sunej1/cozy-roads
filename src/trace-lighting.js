@@ -29,6 +29,7 @@ import { bakeTraceScene } from './trace-radiance.js';
 import { makeSoftwareTrace } from './software-trace.js';
 import { makeVoxelTrace, MOVING_TRACE_STEP } from './voxel-trace.js';
 import { acceptTraceCenter, buildTraceScene, collectTraceScene, motionBakeSeconds, nearbyTraceChunks, predictTraceCenter, vehicleTraceTriangles, CAR_TRACE_SCALE } from './trace-scene.js';
+import { makeFrameGenerator } from './frame-generation.js';
 import { cinematicFinish, powderPipeline } from './cinematic.js';
 
 // Octahedral packing leaves two full half-float channels for the material response.
@@ -1349,7 +1350,11 @@ export function makeTraceLighting(renderer, scene, camera, landscape, requestFra
       const reuse = driving && method.value === 2 && reconstruct.value;
       if (reuse) grass.prepare(full.output.value.image, camera, reset);
       else grass.invalidate();
-      cinematic.render();
+      if (generate && driving) {
+        generator ??= makeFrameGenerator(renderer, beauty.getTexture('velocity'));
+        if (reset) generator.reset();
+        generator.capture(() => cinematic.render());
+      } else cinematic.render();
       if (reuse) grass.remember(filtered, camera, clip.value);
       return true;
     }
@@ -1578,8 +1583,11 @@ export function makeTraceLighting(renderer, scene, camera, landscape, requestFra
     takeFrameSlot,
     get scale() { return sceneScale; },
     get rayScale() { return lightingScale; },
-    resetHistory() { previousMode = null; lastTime = undefined; },
-    async render(mode, model, useCinematic = false, moving = false) {
+    resetGeneration() { generator?.reset(); },
+    presentGenerated() { return generator?.present(); },
+    resetHistory() { previousMode = null; lastTime = undefined; generator?.reset(); },
+    async render(mode, model, useCinematic = false, moving = false, generate = false) {
+      if (!generate) generator?.reset();
       if (oldest) await takeFrameSlot();
       driving = moving && useCinematic && temporal;
       landscape.traceMotion.value = Number(driving);
@@ -1617,7 +1625,8 @@ export function makeTraceLighting(renderer, scene, camera, landscape, requestFra
         }
         landscape.water.setMotion(driving ? next : null);
         landscape.puddles.setMotion(driving ? next : null);
-        if (!await draw(useCinematic, next !== previousMode)) {
+        if (!await draw(useCinematic, next !== previousMode, generate)) {
+          generator?.reset();
           previousMode = null;
           return false;
         }

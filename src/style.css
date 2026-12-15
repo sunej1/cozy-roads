@@ -114,6 +114,8 @@ kbd {
   top: clamp(64px, calc(3.1vh + 50px), 82px);
   right: clamp(16px, 3vw, 52px);
   width: min(328px, calc(100% - 32px));
+  max-height: calc(100% - 95px);
+  overflow: auto;
   padding: 15px;
   border: 1px solid var(--line);
   border-radius: 12px;

@@ -19,7 +19,7 @@ const canvas = element('view');
 let world;
 const ui = Object.fromEntries([
   'intro', 'intro-title', 'intro-description', 'start', 'auto', 'restart', 'new-world', 'pause', 'vehicle', 'vehicle-description',
-  'performance-toggle', 'performance', 'quality', 'lighting', 'look', 'season', 'time', 'haze', 'fog', 'rain', 'resolution', 'fps', 'median', 'p95',
+  'performance-toggle', 'performance', 'quality', 'lighting', 'framegen', 'generation-status', 'look', 'season', 'time', 'haze', 'fog', 'rain', 'resolution', 'fps', 'median', 'p95',
   'freecam', 'flight-touch', 'flight-hint', 'graph', 'benchmark-status', 'benchmark', 'export', 'distance', 'biome', 'surface', 'seed', 'reverse', 'parking', 'speed', 'touch',
 ].map(id => [id, element(id)]));
 const graph = ui.graph.getContext('2d');
@@ -41,6 +41,8 @@ let touchLookPointer = null;
 let lookX = null, lookY = 0;
 let lookYaw = 0, lookPitch = 0, lastLookTime = 0;
 const recent = new RecentFrames();
+const generated = new RecentFrames();
+let lastGenerated;
 const resolutionBudget = new ResolutionBudget();
 const cameraTarget = new THREE.Vector3();
 const chasePosition = new THREE.Vector3();
@@ -93,6 +95,7 @@ function resetTime() {
   accumulator = 0;
   Object.assign(previousPose, car, { wheelTurn });
   recent.clear();
+  resetGeneration();
   nextUi = 0;
 }
 
@@ -125,6 +128,7 @@ function setMode(next) {
   ui['benchmark'].disabled = mode === 'benchmark';
   ui.quality.disabled = mode === 'benchmark';
   ui.lighting.disabled = mode === 'benchmark' || ui.lighting.options[1].disabled;
+  showLightingMode();
   ui.start.disabled = false;
   ui.auto.disabled = false;
   ui.auto.hidden = !!freecam;
@@ -366,15 +370,43 @@ function applyQuality() {
     resolutionBudget.reset();
     applyRenderScale();
   }
+  showLightingMode();
   landscape.setQuality(low);
   resize();
   landscape.update(freecam ?? car, low, !isMoving());
   resetTime();
 }
 
+function generationEnabled() {
+  return !ui.framegen.disabled && ui.framegen.value === 'on';
+}
+
+function resetGeneration() {
+  traceLighting?.resetGeneration();
+  generated.clear();
+  lastGenerated = undefined;
+}
+
 function showLightingMode() {
-  ui['performance-toggle'].querySelector('span').textContent =
-    ui.lighting.value === 'current' ? 'Performance' : ui.lighting.selectedOptions[0].textContent;
+  ui.framegen.disabled = mode === 'benchmark' || rendererName !== 'WebGPU' ||
+    ui.quality.value !== 'cinematic' || ui.lighting.value === 'current';
+  const label = ui.lighting.value === 'current' ? 'Performance' : ui.lighting.selectedOptions[0].textContent;
+  ui['performance-toggle'].querySelector('span').textContent = label + (generationEnabled() ? ' · 2×' : '');
+  ui['generation-status'].textContent = mode === 'benchmark' ? 'Benchmark uses real frames only.'
+    : ui.framegen.disabled ? 'Requires WebGPU, Cinematic quality and traced lighting.'
+    : generationEnabled() ? 'Active while driving. May add input delay or distort edges.'
+    : 'Press G while driving to compare.';
+}
+
+function switchGeneration() {
+  const url = new URL(location.href);
+  if (ui.framegen.value === 'on') url.searchParams.set('framegen', '1');
+  else url.searchParams.delete('framegen');
+  history.replaceState(history.state, '', url);
+  resetGeneration();
+  recent.clear();
+  showLightingMode();
+  if (mode === 'driving') canvas.focus({ preventScroll: true });
 }
 
 function switchLighting() {
@@ -395,6 +427,7 @@ function switchLighting() {
     applyRenderScale();
   } else showResolution();
   recent.clear();
+  resetGeneration();
   needsRender = true;
 }
 
@@ -483,6 +516,11 @@ function updateHud() {
   const history = recent.values();
   const statistics = history.length ? summarize(history) : result?.summary;
   ui.fps.textContent = statistics ? statistics.fps.toFixed(0) : '—';
+  if (generationEnabled() && mode === 'driving') {
+    const extra = summarize(generated.values());
+    ui['generation-status'].textContent = 'Generated frames submitted per second · ' +
+      (extra ? extra.fps.toFixed(0) : '—') + '. May add input delay or distort edges.';
+  }
   ui.median.textContent = statistics ? statistics.medianMs.toFixed(1) + ' ms' : '—';
   ui.p95.textContent = statistics ? statistics.p95Ms.toFixed(1) + ' ms' : '—';
   drawGraph(history.length ? history : result?.frameTimesMs.slice(-180) ?? []);
@@ -610,7 +648,7 @@ function renderStandard() {
 
 async function renderTraced() {
   const cinematicTrace = ui.quality.value === 'cinematic';
-  const presented = await traceLighting.render(ui.lighting.value, model, cinematicTrace, isMoving());
+  const presented = await traceLighting.render(ui.lighting.value, model, cinematicTrace, isMoving(), mode === 'driving' && generationEnabled());
   if (isMoving() || needsRender) return;
 
   // A rejected frame clears the history. Restart the still sequence from
@@ -633,6 +671,15 @@ async function renderTraced() {
 }
 
 async function frame(now) {
+  // A midpoint only presents completed work. Keep simulation, jitter and
+  // benchmark timing on the real frame clock.
+  if (needsRender || document.hidden) resetGeneration();
+  else if (mode === 'driving' && generationEnabled() && traceLighting?.presentGenerated()) {
+    if (lastGenerated !== undefined && now > lastGenerated) generated.add(now - lastGenerated);
+    lastGenerated = now;
+    requestAnimationFrame(frame);
+    return;
+  }
   // Sample steering after backpressure from the GPU, before advancing
   // physics. Keep the animation clock shared by the camera and effects.
   const slot = mode === 'driving' && ui.lighting.value !== 'current' && ui.quality.value === 'cinematic'
@@ -747,6 +794,7 @@ function bindControls() {
   ui.pause.addEventListener('click', pauseDrive);
   ui.quality.addEventListener('change', applyQuality);
   ui.lighting.addEventListener('change', switchLighting);
+  ui.framegen.addEventListener('change', switchGeneration);
   for (const control of [ui.season, ui.time, ui.haze, ui.fog, ui.rain]) control.addEventListener('change', () => applyClimate(true));
   ui.look.addEventListener('change', () => {
     applyLook();
@@ -766,6 +814,12 @@ function bindControls() {
     }
   });
   document.addEventListener('keydown', event => {
+    if (event.code === 'KeyG' && !event.repeat && !ui.framegen.disabled && !event.metaKey && !event.ctrlKey &&
+        !event.altKey && !(event.target instanceof HTMLSelectElement)) {
+      ui.framegen.value = generationEnabled() ? 'off' : 'on';
+      switchGeneration();
+      return;
+    }
     if (event.code === 'KeyL' && !event.repeat && !ui.lighting.disabled && !event.metaKey && !event.ctrlKey &&
         !event.altKey && !(event.target instanceof HTMLSelectElement)) {
       ui.lighting.selectedIndex = ui.lighting.selectedIndex % 3 + 1;
@@ -900,6 +954,7 @@ async function initialize() {
   for (const option of [...ui.lighting.options].slice(1)) option.disabled = !canTrace;
   if (!canTrace) ui.lighting.title = 'Traced lighting requires floating-point render targets.';
   if (canTrace && ['software', 'voxel', 'hybrid'].includes(query.get('lighting'))) ui.lighting.value = query.get('lighting');
+  if (query.get('framegen') === '1') ui.framegen.value = 'on';
   showLightingMode();
   ui.haze.value = query.get('haze') === 'off' ? 'off' : 'on';
   if (Object.hasOwn(seasons, query.get('season'))) ui.season.value = query.get('season');

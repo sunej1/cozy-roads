@@ -51,10 +51,17 @@
             <option value="hybrid">Combined</option>
           </select>
         </label>
+        <label class="lighting-choice">Frame generation (G)
+          <select id="framegen" aria-keyshortcuts="G" aria-describedby="generation-status">
+            <option value="off">Off</option>
+            <option value="on">2× experimental</option>
+          </select>
+        </label>
+        <p id="generation-status" class="secondary"></p>
         <p id="resolution" class="secondary"></p>
         <p id="seed" class="secondary"></p>
         <dl class="metrics">
-          <div><dt>FPS</dt><dd id="fps">—</dd></div>
+          <div><dt>Rendered FPS</dt><dd id="fps">—</dd></div>
           <div><dt>Median</dt><dd id="median">—</dd></div>
           <div><dt>p95</dt><dd id="p95">—</dd></div>
         </dl>

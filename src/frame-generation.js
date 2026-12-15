@@ -1,0 +1,93 @@
+import { RenderPipeline, RenderTarget } from 'three/webgpu';
+import { Fn, mix, screenUV, smoothstep, texture, vec2, vec4 } from 'three/tsl';
+
+// Interpolate display colours after exposure and antialiasing. The motion
+// attachment belongs to the completed frame. Reading the plain texture here
+// avoids scheduling the scene, jitter or temporal resolve a second time.
+function midpoint(previous, current, velocity) {
+  const flow = texture(velocity);
+  return Fn(() => {
+    const uv = screenUV;
+    // Velocity is the NDC displacement over the entire interval. Find the
+    // endpoint for this midpoint with one correction using the local flow.
+    const halfStep = vec2(0.25, -0.25);
+    const initial = flow.sample(uv).level(0).toVar();
+    const guess = initial.xy.mul(halfStep);
+    const corrected = flow.sample(uv.add(guess).clamp(0, 1)).level(0).toVar();
+    const offset = corrected.xy.mul(halfStep);
+    const a = uv.sub(offset), b = uv.add(offset);
+    const from = previous.sample(a).level(0).rgb.toVar();
+    const to = current.sample(b).level(0).rgb.toVar();
+    const fallback = current.sample(uv).level(0).rgb.toVar();
+
+    // Never drag the background over the car, glass or rain. Reject motion
+    // discontinuities, newly revealed edges and out-of-frame samples.
+    const valid = initial.z.greaterThan(0).and(initial.w.equal(0))
+      .and(corrected.z.greaterThan(0)).and(corrected.w.equal(0));
+    const margin = a.min(b).min(a.oneMinus()).min(b.oneMinus());
+    const border = smoothstep(0, 0.003, margin.x.min(margin.y));
+    const consistent = smoothstep(0.0004, 0.0025, offset.sub(guess).length()).oneMinus();
+    const delta = from.sub(to).abs();
+    const colour = smoothstep(0.065, 0.25, delta.x.max(delta.y, delta.z)).oneMinus();
+    const weight = valid.select(border.mul(consistent, colour), 0);
+    return vec4(mix(fallback, mix(from, to, 0.5), weight), 1);
+  })();
+}
+
+// Only one presentation per animation callback. After showing B we can
+// immediately start drawing C offscreen without replacing B on the canvas.
+export function frameSequence(blit, interpolate) {
+  let pending;
+  return {
+    reset() { pending = undefined; },
+    capture() {
+      if (!pending) blit();
+      pending = pending ? 'midpoint' : 'waiting';
+    },
+    present() {
+      if (pending === 'midpoint') {
+        interpolate();
+        pending = 'endpoint';
+        return true;
+      }
+      if (pending === 'endpoint') {
+        blit();
+        pending = 'waiting';
+      }
+      return false;
+    },
+  };
+}
+
+export function makeFrameGenerator(renderer, velocity) {
+  let back = new RenderTarget(1, 1, { depthBuffer: false });
+  let front = back.clone();
+  const current = texture(front.texture), previous = texture(back.texture);
+  const real = new RenderPipeline(renderer, vec4(current.sample(screenUV).rgb, 1));
+  const between = new RenderPipeline(renderer, midpoint(previous, current, velocity));
+  real.outputColorTransform = between.outputColorTransform = false;
+  const sequence = frameSequence(() => real.render(), () => between.render());
+  return {
+    reset: sequence.reset,
+    present: sequence.present,
+    capture(draw) {
+      const { width, height } = renderer.domElement;
+      if (back.width !== width || back.height !== height) {
+        back.setSize(width, height);
+        front.setSize(width, height);
+        sequence.reset();
+      }
+      const target = renderer.getRenderTarget();
+      try {
+        renderer.setRenderTarget(back);
+        draw();
+      } finally {
+        renderer.setRenderTarget(target);
+      }
+      [front, back] = [back, front];
+      current.value = front.texture;
+      previous.value = back.texture;
+      sequence.capture();
+    },
+  };
+}
