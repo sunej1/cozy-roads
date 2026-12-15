@@ -129,12 +129,16 @@ export function groundDetail(center, sharpened, average, low, strength, night) {
   const base = average.add(0.002);
   const gap = low.sub(center).div(base);
   const drop = center.sub(sharpened).div(center.add(0.001));
-  const isolated = gap.smoothstep(-0.075, 0.13).mul(drop.smoothstep(0.08, 0.22));
+  // A pressed blade can span two similar dark pixels. Taper the
+  // negative correction even when the next pixel is just as dark.
+  // Keep the tighter limit under headlights to retain the beam edges.
+  const isolated = gap.smoothstep(mix(-0.16, -0.075, night), mix(0.04, 0.13, night))
+    .mul(drop.smoothstep(0.08, 0.22));
   const contrast = average.sub(center).abs().div(base);
   const mid = contrast.smoothstep(0.025, 0.07).mul(contrast.smoothstep(0.13, 0.26).oneMinus());
   // Night grass already has strong edges in the headlight beam. Keep
   // the isolated-dip limit without amplifying those edges again.
-  const enhanced = restoreDetail(center, average, strength.mul(mid.mul(0.32, night.oneMinus()).add(1)));
+  const enhanced = restoreDetail(center, average, strength.mul(mid.mul(0.68, night.oneMinus()).add(1)));
   return mix(enhanced, enhanced.max(center.mul(0.985)), isolated);
 }
 
