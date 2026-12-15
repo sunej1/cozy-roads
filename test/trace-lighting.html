@@ -975,7 +975,22 @@ async function checkHorizon(renderer) {
         throw new Error('Reflection horizon at ' + [x,eye,z,r,g]);
       }
     }
-    log('Offscreen terrain, opposite sky, moving probe and parallax passed');
+    // Move the ridge across the seam between +X and +Z. Both faces
+    // must retain it even though its centre lies outside one of them.
+    geometry.translate(0, 0, 118);
+    const eye = new Vector3(0, 0, 20);
+    view.clouds.clock.value = 3;
+    for (let i = 0; i < 6; i++) probe.update(renderer, eye, 'day', true);
+    origin.value.copy(eye);
+    for (const z of [0, 0.88, 1.08]) {
+      direction.value.set(1, 0, z).normalize();
+      quad.render(renderer);
+      const [r, g] = await renderer.readRenderTargetPixelsAsync(target, 0, 0, 4, 4);
+      if (z ? r < 254 || g !== 0 : r !== 0 || Math.abs(g - 122) > 1) {
+        throw new Error('Incremental reflection seam at ' + [z, r, g]);
+      }
+    }
+    log('Offscreen terrain, opposite sky, moving probe, cube seam and parallax passed');
   } finally {
     renderer.setRenderTarget(null);
     target.dispose();

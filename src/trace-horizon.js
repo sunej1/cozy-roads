@@ -1,4 +1,4 @@
-import { CubeCamera, CubeRenderTarget, HalfFloatType, LinearMipmapLinearFilter, Mesh, MeshBasicNodeMaterial,
+import { Frustum, Matrix4, CubeCamera, CubeRenderTarget, HalfFloatType, LinearMipmapLinearFilter, Mesh, MeshBasicNodeMaterial,
   RendererUtils, Scene, Vector3 } from 'three/webgpu';
 import { cameraPosition, cubeTexture, mix, normalWorldGeometry, output, positionWorld, uniform, varying, vec3, vec4 } from 'three/tsl';
 import { atmosphere } from './landscape.js';
@@ -33,6 +33,7 @@ export function terrainReflections(landscape, sunRGB, skyRGB, groundRGB, air) {
   // Borrow only geometry. Reparenting the live chunks would also pull in
   // local objects, mirrors, shadow passes and the car itself.
   const copies = new WeakMap();
+  const frustum = new Frustum(), clip = new Matrix4();
   function include(source) {
     if (!source.visible) return;
     let copy = copies.get(source.geometry);
@@ -74,8 +75,25 @@ export function terrainReflections(landscape, sunRGB, skyRGB, groundRGB, air) {
       if (!face && (key === previous || spread) &&
           eye.value.distanceToSquared(position) < (moving ? 324 : 4) && Math.abs(time - lastCloudTime) < 2) return;
       if (!face) camera.position.copy(position);
+      // Only one cube face is drawn during an incremental refresh. Test
+      // page bounds before attaching hundreds of off-axis meshes. Terrain
+      // vertices already use world coordinates, as do their cached boxes.
+      if (spread) {
+        camera.updateMatrixWorld();
+        const view = camera.children[face];
+        clip.multiplyMatrices(view.projectionMatrix, view.matrixWorldInverse);
+        frustum.setFromProjectionMatrix(clip, view.coordinateSystem, view.reversedDepth);
+      }
       for (const { groundMesh } of landscape.chunks.values()) include(groundMesh);
-      for (const { mesh } of landscape.horizon.pages.values()) include(mesh);
+      for (const { mesh } of landscape.horizon.pages.values()) {
+        if (!mesh.visible) continue;
+        if (spread) {
+          const g = mesh.geometry;
+          if (!g.boundingBox) g.computeBoundingBox();
+          if (!frustum.intersectsBox(g.boundingBox)) continue;
+        }
+        include(mesh);
+      }
       dome.position.copy(camera.position);
       capture.add(dome);
       RendererUtils.resetRendererState(renderer, state);
@@ -85,7 +103,6 @@ export function terrainReflections(landscape, sunRGB, skyRGB, groundRGB, air) {
           // Build into a second cube at a fixed origin. Never sample a
           // mixture of old and new faces, including the roughness mips.
           nextTarget ??= createTarget();
-          camera.updateMatrixWorld();
           nextTarget.texture.mipmapsAutoUpdate = face === 5;
           renderer.setRenderTarget(nextTarget, face);
           renderer.render(capture, camera.children[face]);
