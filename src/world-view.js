@@ -6,6 +6,7 @@ import { rainSlope } from './rain-surface.js';
 import { Fn, If, attribute, bumpMap, cameraPosition, cameraViewMatrix, color, diffuseColor, dot, float, instanceColor, luminance, lightTargetDirection, materialColor, normalMap, normalView, normalWorldGeometry, mix as mixColor, normalViewGeometry, positionWorld, shadow, smoothstep, texture, uniform, uv, varying, vec2, vec3, vec4 } from 'three/tsl';
 import { mountainLight } from './mountain-light.js';
 import { canopyShadowFilter } from './canopy-shadow.js';
+import { solidShadowFilter } from './solid-shadow.js';
 import { canopyShade } from './canopy-shade.js';
 import { plantAspenWoods, WOODS_TREES, WOODS_CORE, WOODS_EDGE, WOODS_INNER_WIDTH, WOODS_OUTER_WIDTH, woodsFloor } from './aspen-woods.js';
 import { GrassTracks } from './grass-tracks.js';
@@ -395,7 +396,7 @@ function delineators(world, start, end) {
     }
   }
   mesh.count = count;
-  mesh.receiveShadow = true;
+  mesh.castShadow = mesh.receiveShadow = true;
   return mesh;
 }
 
@@ -689,6 +690,7 @@ export class WorldView {
     if (renderer?.backend?.isWebGPUBackend) leafDepth.mapSize.set(4096, 4096);
     leafDepth.filterNode = canopyShadowFilter(this.canopyPhase);
     const solidDepth = this.sun.shadow.clone();
+    solidDepth.filterNode = solidShadowFilter;
     // Both cameras share the sun projection. Disjoint layers draw each caster once.
     solidDepth.camera.layers.enable(MEADOW_DETAIL_LAYER);
     this.traceShadows = [leafDepth, solidDepth];
