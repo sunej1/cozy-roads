@@ -269,6 +269,26 @@ test('wind-borne strays follow pavement and banks and skip water', () => {
   assert.ok(bankLitter.active.size > 0, 'gusts also lift loose leaves outside the mixed woods');
 });
 
+test('a gust can carry a leaf into a tire path before the cell settles', () => {
+  const root = new THREE.Object3D();
+  const ground = new SeasonalGround(new THREE.Scene(), world, () => 1);
+  ground.updateAspens({ x: 0, s: 15 }, aspenGrove(), 1);
+  const cell = ground.cells.get('0:0/0/0'), leaf = cell.leaves[0];
+  cell.leaves.length = 1;
+  cell.mesh.geometry.attributes.leafMobility.setX(0, 0.4);
+  ground.gust = { age: 1 };
+  ground.windTravel.value = 1.5;
+  // The resting position is 89 cm outside the tire centerline. Wind
+  // moves the rendered leaf about 89 cm right and 57 cm forward.
+  root.position.set(leaf.x + 0.89, 1.34, leaf.z - 0.65);
+  ground.leaves(root, [wheel], true, 5, 0.03);
+  assert.equal(cell.mesh.userData.windOrigin, 0);
+  assert.equal(leaf.airborne, false);
+  root.position.z += 0.15;
+  ground.leaves(root, [wheel], true, 5, 0.03);
+  assert.ok(leaf.airborne && leaf.vy > 0);
+});
+
 test('tire contact flicks leaves, a fast pass lifts nearby leaves, and loose leaves settle', () => {
   function pass(speed, distance, reverse = false) {
     const scene = new THREE.Scene(), root = new THREE.Object3D();

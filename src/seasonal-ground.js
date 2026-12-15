@@ -581,6 +581,15 @@ export class SeasonalGround {
       wake = { start, tx, tz, length, width: halfWidth * 0.75, reach: halfWidth + 0.55, gain, side: 1 };
       sweeps.push(wake);
     }
+    // Enclose the tire paths and wake, including the rounded ends of each sweep.
+    let minX = Infinity, minZ = Infinity, maxX = -Infinity, maxZ = -Infinity;
+    for (const { start, tx, tz, length, reach } of sweeps) {
+      const x = start.x + tx * length, z = start.z + tz * length;
+      minX = Math.min(minX, Math.min(start.x, x) - reach);
+      minZ = Math.min(minZ, Math.min(start.z, z) - reach);
+      maxX = Math.max(maxX, Math.max(start.x, x) + reach);
+      maxZ = Math.max(maxZ, Math.max(start.z, z) + reach);
+    }
     // Spread terrain resampling across frames while the shader fills the interval.
     const threshold = this.gust ? 2 : 0;
     let oldestCell, oldestBed;
@@ -600,13 +609,19 @@ export class SeasonalGround {
       // Test contact at the shader-displaced positions without resampling the floor of the entire batch.
       const origin = cell.mesh.userData.windOrigin, travel = this.windTravel.value;
       const pending = travel - origin;
+      // scud changes by at most slip * (1 + 1.1 * 0.78) per unit of travel.
+      // groundSlip is at most 0.41, so even a full unit leaves a margin.
+      const padding = Math.abs(pending) + 0.001;
       let changed = false;
       for (const i of swept ? cell.leaves.keys() : cell.active) {
         const leaf = cell.leaves[i];
         if (!leaf.airborne) {
+          if (leaf.x < minX - padding || leaf.x > maxX + padding ||
+              leaf.z < minZ - padding || leaf.z > maxZ + padding) continue;
           const slip = cell.mesh.geometry.attributes.leafMobility.getX(i);
           const drift = pending && slip ? scud(travel, slip) - scud(origin, slip) : 0;
           const x = leaf.x + drift * windX, z = leaf.z + drift * windZ;
+          if (x < minX || x > maxX || z < minZ || z > maxZ) continue;
           let best = 0, push, outward;
           for (const sweep of sweeps) {
             const { start, tx, tz, length, width, reach } = sweep;
@@ -617,13 +632,13 @@ export class SeasonalGround {
             const along = clamp(projection, 0, length);
             const distance = Math.hypot(rx - along * tx, rz - along * tz);
             if (distance >= reach) continue;
-            if (Math.abs(start.y - (drift ? this.floor(x, z) : leaf.y)) > 0.9) continue;
             let impulse = distance < width ? 1 : 0.55 * (1 - (distance - width) / (reach - width));
             if (sweep === wake) {
               const catchWind = 0.5 + 0.5 * leafFold(leaf.scale);
               impulse *= (0.22 + 0.65 * catchWind) * Math.sin(Math.PI * projection / length);
             }
             if (impulse <= best) continue;
+            if (Math.abs(start.y - (drift ? this.floor(x, z) : leaf.y)) > 0.9) continue;
             best = impulse; push = sweep;
             outward = Math.sign(rx * tz - rz * tx) || sweep.side;
           }
@@ -661,8 +676,9 @@ export class SeasonalGround {
         const steps = Math.max(1, Math.ceil(dt * 60)), h = dt / steps;
         for (let j = 0; j < steps && leaf.airborne; j++) {
           this.advect(leaf, h);
+          if (leaf.vy > 0) continue;
           const floor = this.floor(leaf.x, leaf.z);
-          if (leaf.y <= floor && leaf.vy <= 0) {
+          if (leaf.y <= floor) {
             if (!leaf.sliding && leaf.wakeCurl && leaf.vy < -1.25
                 && Math.abs(Math.sin(leaf.tilt)) > 0.55 && Math.hypot(leaf.vx, leaf.vz) > 1.8) {
               leaf.y = floor;
