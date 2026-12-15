@@ -31,6 +31,19 @@ import { windTime, applyMeadowWind, deciduousTree, aspenMaterial, coniferMateria
 import { bandBounds, buildTerrain, buildWater, terrainBand, TERRAIN_STEP as STEP, tileSurface } from './terrain.js';
 
 const TREE_SHADOW_LAYER = 2;
+
+// WebGPU still allocates a color attachment alongside each shadow depth
+// map. Our filters read only depth unless colored transmission is enabled.
+class DepthVisibility extends THREE.ShadowNode {
+  setupRenderTarget(shadow, builder) {
+    const target = super.setupRenderTarget(shadow, builder);
+    const renderer = builder.renderer;
+    if (renderer.backend.isWebGPUBackend && !renderer.shadowMap.transmitted) {
+      target.shadowMap.texture.format = THREE.RedFormat;
+    }
+    return target;
+  }
+}
 const postMaterial = new THREE.MeshStandardMaterial({ vertexColors: true, roughness: 0.91 });
 postMaterial.userData.retro = 'sheet';
 const railMaterial = new THREE.MeshStandardMaterial({ color: 0x939e9c, metalness: 0.67, roughness: 0.58 });
@@ -696,8 +709,8 @@ export class WorldView {
     solidDepth.camera.layers.enable(MEADOW_DETAIL_LAYER);
     this.traceShadows = [leafDepth, solidDepth];
     leafDepth.matrix = solidDepth.matrix = this.sun.shadow.matrix;
-    const solidVisibility = shadow(this.sun, solidDepth);
-    const treeVisibility = shadow(this.sun, leafDepth);
+    const solidVisibility = new DepthVisibility(this.sun, solidDepth);
+    const treeVisibility = new DepthVisibility(this.sun, leafDepth);
     const ordinaryVisibility = shadow(this.sun);
     this.shadowRight = uniform(new THREE.Vector3());
     this.shadowUp = uniform(new THREE.Vector3());
