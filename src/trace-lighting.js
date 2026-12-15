@@ -1480,15 +1480,20 @@ export function makeTraceLighting(renderer, scene, camera, landscape, requestFra
     fromCar.value.copy(toCar.value).invert();
   }
   let previousMode, submitted, oldest;
-  // Schedule the next animation callback without waiting on the GPU.
-  // Retire the oldest submission before encoding a third frame.
+  // Keep two submissions in flight. Interactive driving can retire
+  // the oldest before reading controls. Other modes drain it at render.
+  function takeFrameSlot() {
+    const slot = oldest;
+    oldest = undefined;
+    return slot;
+  }
   return {
+    takeFrameSlot,
     get scale() { return sceneScale; },
     get rayScale() { return lightingScale; },
     resetHistory() { previousMode = null; lastTime = undefined; },
     async render(mode, model, useCinematic = false, moving = false) {
-      if (oldest) await oldest;
-      oldest = undefined;
+      if (oldest) await takeFrameSlot();
       driving = moving && useCinematic && temporal;
       landscape.traceMotion.value = Number(driving);
       landscape.canopyPhase.value = driving ? 2 : -1;

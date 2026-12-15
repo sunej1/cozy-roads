@@ -633,6 +633,12 @@ async function renderTraced() {
 }
 
 async function frame(now) {
+  // Sample steering after backpressure from the GPU, before advancing
+  // physics. Keep the animation clock shared by the camera and effects.
+  const slot = mode === 'driving' && ui.lighting.value !== 'current' && ui.quality.value === 'cinematic'
+    ? traceLighting?.takeFrameSlot() : null;
+  if (slot) await slot;
+
   const delta = previousTime === null ? 0 : now - previousTime;
   previousTime = now;
 
