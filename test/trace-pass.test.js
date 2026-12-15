@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { incompleteRows } from '../src/trace-pass.js';
+import { incompleteRows, makeTracePass } from '../src/trace-pass.js';
 
 test('only interrupted or nonfinite HDR rows need a retry, including right and bottom tails', () => {
   const w = 37, h = 15;
@@ -21,4 +21,51 @@ test('half resolution keeps negative corrections and finite negative view depth'
   pixels[5*4+3] = 0x3c00;
   pixels[pixels.length-1] = 0xfc80;
   assert.deepEqual(incompleteRows(pixels,5,false), [0,1,2]);
+});
+
+test('motion readback recovers after consecutive clean driving frames', async t => {
+  const pass = makeTracePass(null);
+  t.after(() => pass.dispose());
+  const pixels = new Uint16Array(140 * 91 * 4).fill(0xc000);
+  let missing = true, ready, reads;
+  const renderer = {
+    backend: { device: { queue: { async onSubmittedWorkDone() {} } } },
+    getDrawingBufferSize: size => size.set(140, 91),
+    getRenderTarget() {}, getActiveCubeFace() {}, getActiveMipmapLevel() {},
+    getRenderObjectFunction() {}, getPixelRatio() {}, getMRT() {}, getClearColor() {},
+    getClearAlpha() {}, getScissorTest() {}, setMRT() {}, setRenderObjectFunction() {},
+    setClearColor() {}, setRenderTarget() {}, setPixelRatio() {}, setScissorTest() {}, render() {},
+    async readRenderTargetPixelsAsync() {
+      reads++;
+      await Promise.resolve();
+      pixels[3] = missing ? 0 : 0xc000;
+      missing = false;
+      ready = true;
+      return pixels;
+    },
+  };
+  async function frame(moving = true) {
+    ready = false;
+    reads = 0;
+    let waited;
+    const invalidated = () => { waited = ready; return false; };
+    assert.equal(await pass.render(renderer, invalidated, 1, false, moving), true);
+    await new Promise(resolve => setImmediate(resolve)); // Finish any concurrent check.
+    assert.ok(reads > 0);
+    return waited;
+  }
+  assert.equal(await frame(), false);
+  for (let i = 0; i < 15; i++) assert.equal(await frame(), true);
+  assert.equal(await frame(false), true);
+  assert.equal(await frame(), true, 'stationary frames do not count toward recovery');
+  missing = true;
+  assert.equal(await frame(), false, 'motion readback should be concurrent again');
+
+  for (let i = 0; i < 15; i++) assert.equal(await frame(), true);
+  missing = true;
+  assert.equal(await frame(), true);
+  assert.equal(reads, 2, 'the failed row was retried');
+  // Two budget reductions now require two complete clean streaks.
+  for (let i = 0; i < 32; i++) assert.equal(await frame(), true);
+  assert.equal(await frame(), false);
 });

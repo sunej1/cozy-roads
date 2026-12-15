@@ -36,7 +36,12 @@ export function makeTracePass(node, scale = 1) {
   let pixelBudget = maxPixels, cleanFrames = 0;
   // Reconstructed motion frames launch fewer rays per sample. Allow
   // longer bands here without increasing the stationary GPU workload.
-  let motionBudget = 32768, checking = false;
+  const maxMotionPixels = 32768;
+  let motionBudget = maxMotionPixels, cleanMotionFrames = 0, checking = false;
+  function reduceMotionBudget() {
+    motionBudget = Math.max(1024, motionBudget >> 1);
+    cleanMotionFrames = 0;
+  }
   return {
     output: texture(target.texture),
     dispose() { material.dispose(); target.dispose(); },
@@ -73,14 +78,14 @@ export function makeTracePass(node, scale = 1) {
       // Motion reconstruction can reject invalid neighbours on the GPU.
       // Validate a copy concurrently, falling back to the synchronous
       // retry path on the next frame if even one strip failed.
-      if (moving && !full && rows >= height && motionBudget === 32768) {
+      if (moving && !full && rows >= height && motionBudget === maxMotionPixels) {
         if (!checking) {
           checking = true;
           renderer.readRenderTargetPixelsAsync(target, 0, 0, width, height)
             .then(pixels => {
-              if (incompleteRows(pixels, width, false).length) motionBudget >>= 1;
+              if (incompleteRows(pixels, width, false).length) reduceMotionBudget();
             })
-            .catch(() => { motionBudget >>= 1; })
+            .catch(reduceMotionBudget)
             .finally(() => { checking = false; });
         }
         return !invalidated();
@@ -93,6 +98,12 @@ export function makeTracePass(node, scale = 1) {
         if (invalidated()) return false;
         const missing = incompleteRows(pixels, width, full);
         if (!missing.length) {
+          // A failed check forces blocking readbacks even when the reduced
+          // budget fits one strip. Restore one step per clean driving streak.
+          if (moving && !full && !retry && motionBudget < maxMotionPixels && ++cleanMotionFrames >= 16) {
+            motionBudget = Math.min(maxMotionPixels, motionBudget * 2);
+            cleanMotionFrames = 0;
+          }
           if (!moving && !retry && ++cleanFrames >= 16) {
             pixelBudget = Math.min(maxPixels, pixelBudget * 2);
             cleanFrames = 0;
@@ -100,9 +111,11 @@ export function makeTracePass(node, scale = 1) {
           return true;
         }
         if (retry === 4) return false;
-        cleanFrames = 0;
-        if (moving) motionBudget = Math.max(1024, motionBudget >> 1);
-        else pixelBudget = Math.max(1024, pixelBudget >> 1);
+        if (moving) reduceMotionBudget();
+        else {
+          pixelBudget = Math.max(1024, pixelBudget >> 1);
+          cleanFrames = 0;
+        }
         let end = 0;
         for (const y of missing) {
           if (y < end) continue;
