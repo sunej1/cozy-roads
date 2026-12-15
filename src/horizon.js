@@ -84,8 +84,13 @@ export function mountainPage(world, column, page, divisions, rows = new Map()) {
       const indices = [];
       const first = (divisions * strip) / STRIPS,
         end = first + divisions / STRIPS;
-      for (let j = first; j < end; j += step)
-        for (let i = 0; i < divisions; i += step) {
+      // Each strip is eight times wider than it is tall. Walk the short
+      // dimension first so neighbours reuse the same transformed edge.
+      for (let i = 0; i < divisions; i += step)
+        for (let row = first; row < end; row += step) {
+          // The tallest strips also reuse the last edge on the way back.
+          const reverse = divisions === 64 && i % 2 === 1;
+          const j = reverse ? end - step - (row - first) : row;
           const u = uAt(i),
             v = vAt(j),
             w = uAt(i + step),
