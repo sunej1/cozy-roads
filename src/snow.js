@@ -120,13 +120,18 @@ export class SnowSurface {
     this.wheels = [];
     this.travel = [];
     this.blank = new THREE.DataTexture(new Uint8Array([255]), 1, 1, THREE.RedFormat);
+    // Match the tread sampler and bump inputs before the first tire touches
+    // snow. A white texel preserves the colour and has zero height gradient.
+    this.blank.magFilter = this.blank.minFilter = THREE.LinearFilter;
     this.blank.needsUpdate = true;
     this.center = uniform(new THREE.Vector2());
     this.shadowOrigin = uniform(new THREE.Vector2());
     const width = CELLS * SPAN + 1;
     this.shadowHeights = new THREE.DataTexture(new Float32Array(width*width), width, width, THREE.RedFormat, THREE.FloatType);
     this.shadowStep = STEP;
-    this.material = new THREE.MeshStandardNodeMaterial({ roughness: 0.87, map: this.blank, transparent: true });
+    this.material = new THREE.MeshStandardNodeMaterial({
+      roughness: 0.87, map: this.blank, bumpMap: this.blank, bumpScale: 0.23, transparent: true,
+    });
     const cover = attribute('snowCover', 'vec3');
     const distance = positionGeometry.xz.sub(this.center).length();
     const edge = smoothstep(8, 15.6, distance);
@@ -227,7 +232,6 @@ export class SnowSurface {
       const map = new THREE.DataTexture(pixels, TREAD_SIZE, TREAD_SIZE, THREE.RedFormat);
       map.magFilter = map.minFilter = THREE.LinearFilter;
       mesh.material.map = mesh.material.bumpMap = map;
-      mesh.material.bumpScale = 0.23;
     } else if (!pixels && mesh.material !== this.material) {
       mesh.material.map.dispose();
       mesh.material.dispose();

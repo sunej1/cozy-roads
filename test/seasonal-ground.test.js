@@ -105,6 +105,31 @@ test('a completed gust leaves loose litter and bed blades at their downwind posi
   assert.ok(fraction(woodsFloor) > 0.70 && fraction(woodsFloor) < 0.84);
 });
 
+test('fresh and tracked snow share sampler and bump settings without sharing tire marks', () => {
+  const snow = new SnowSurface(new THREE.Scene(), world, () => 1);
+  const tile = snow.tile(1, 0);
+  const fresh = tile.mesh.material;
+  assert.equal(fresh.bumpMap, fresh.map);
+  assert.deepEqual([...fresh.map.image.data], [255]);
+
+  snow.pack.stamp(9, 1, 0, 1, 0.4);
+  snow.pack.tread(9, 1, 0, 1, 1);
+  snow.refresh(tile);
+  const tracked = tile.mesh.material;
+  assert.notEqual(tracked.map, fresh.map);
+  assert.equal(tracked.bumpMap, tracked.map);
+  assert.equal(tracked.bumpScale, fresh.bumpScale);
+  assert.equal(tracked.bumpScale, 0.23);
+  for (const key of ['minFilter', 'magFilter', 'format', 'type']) {
+    assert.equal(fresh.map[key], tracked.map[key], key);
+  }
+
+  snow.pack.treads.clear();
+  snow.refresh(tile);
+  assert.equal(tile.mesh.material, fresh);
+  assert.deepEqual([...fresh.map.image.data], [255]);
+});
+
 test('snow contacts stamp block tread across tile seams and eject loose powder', () => {
   const scene = new THREE.Scene(), root = new THREE.Object3D();
   const snow = new SnowSurface(scene, world, () => 1);
