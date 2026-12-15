@@ -1,7 +1,7 @@
 import { paneOptics } from './trace-gloss.js';
 import { traceFunction } from './trace-function.js';
-import { DataTexture, FloatType, RGBAFormat } from 'three/webgpu';
-import { Break, If, Loop, float, int, ivec2, texture, uniform, vec2, vec3, vec4 } from 'three/tsl';
+import { DataTexture, FloatType, RGBAFormat, StorageBufferAttribute } from 'three/webgpu';
+import { Break, If, Loop, float, int, ivec2, storage, texture, uniform, vec2, vec3, vec4 } from 'three/tsl';
 
 const WIDTH = 512;
 const LEAF_SIZE = 4;
@@ -178,13 +178,16 @@ function makeAtlas(rows) {
   return map;
 }
 
-export function makeSoftwareTrace() {
-  const atlas = texture(makeAtlas(1));
+export function makeSoftwareTrace(useBuffer = false) {
+  // Nodes, triangles and materials share the same linear vec4 addresses.
+  // Read them directly on WebGPU. WebGL 2 maps each address to a texel.
+  const allocate = rows => useBuffer ? new StorageBufferAttribute(WIDTH * rows, 4) : makeAtlas(rows);
+  let capacity = 1;
+  const records = useBuffer ? storage(allocate(capacity), 'vec4').toReadOnly() : texture(allocate(capacity));
   const end = uniform(0, 'int');
-  // The atlas stores records at integer addresses. A default UV matrix
-  // would convert every node and triangle lookup to floats and back.
-  const load = address => atlas.load(ivec2(address.bitAnd(WIDTH - 1), address.shiftRight(9)))
-    .setUpdateMatrix(false);
+  const load = useBuffer
+    ? address => records.element(address)
+    : address => records.load(ivec2(address.bitAnd(WIDTH - 1), address.shiftRight(9))).setUpdateMatrix(false);
 
   const layout = { origin: 'vec3', direction: 'vec3', aperture: 'float', maxDistance: 'float', skipTrees: 'bool' };
   const traverse = traceFunction(([origin, direction, aperture, maxDistance, skipTrees, anyHit]) => {
@@ -366,14 +369,24 @@ export function makeSoftwareTrace() {
   };
 
   function upload(packed, materials) {
-    const rows = Math.ceil((packed.length + (materials?.length ?? 0)) / (4 * WIDTH));
-    if (rows > atlas.value.image.height) {
-      atlas.value.dispose();
-      atlas.value = makeAtlas(2 ** Math.ceil(Math.log2(rows)));
+    const length = packed.length + (materials?.length ?? 0);
+    const rows = Math.ceil(length / (4 * WIDTH));
+    if (rows > capacity) {
+      capacity = 2 ** Math.ceil(Math.log2(rows));
+      records.value.dispose();
+      records.value = allocate(capacity);
     }
-    atlas.value.image.data.set(packed);
-    if (materials) atlas.value.image.data.set(materials, packed.length);
-    atlas.value.needsUpdate = true;
+    const target = records.value;
+    const data = useBuffer ? target.array : target.image.data;
+    data.set(packed);
+    if (materials) data.set(materials, packed.length);
+    if (useBuffer) {
+      // Wheel motion replaces the pack frequently. Leave unused capacity
+      // untouched, with traversal bounded by the current escape address.
+      target.clearUpdateRanges();
+      if (length) target.addUpdateRange(0, length);
+    }
+    target.needsUpdate = true;
     end.value = packed.length / 4;
   }
   return {
@@ -387,7 +400,7 @@ export function makeSoftwareTrace() {
       return traverse(origin, direction, 0, reach, skipTrees, true).x.greaterThanEqual(0).select(1, 0);
     },
     update: (triangles, treeStart) => upload(packTraceBVH(triangles, treeStart)),
-    dispose() { atlas.value.dispose(); },
+    dispose() { records.value.dispose(); },
   };
 }
 

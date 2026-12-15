@@ -1099,8 +1099,8 @@ async function checkReflectionAir(renderer) {
   }
 }
 
-async function checkClosest(renderer) {
-  const scenery = makeSoftwareTrace(), vehicle = makeSoftwareTrace();
+async function checkClosest(renderer, buffer = false) {
+  const scenery = makeSoftwareTrace(buffer), vehicle = makeSoftwareTrace(buffer);
   const panel = (y, r, g) => new Float32Array([-1, y, -1, 0, y, 1, 1, y, -1, r, g, 0]);
   vehicle.update(panel(2 * CAR_TRACE_SCALE, 1, 0));
   const query = sceneQuery(scenery.closestHit, vehicle, uniform(new Matrix4()), vec3(-1, 1, -1), vec3(1, 3, 1), 0, 0);
@@ -1135,7 +1135,8 @@ async function checkClosest(renderer) {
     quad.render(renderer);
     const texel = await renderer.readRenderTargetPixelsAsync(target, 0, 0, 4, 4);
     if (texel[0] !== 0 || texel[1] !== 255) throw new Error('Wrong cross-row BVH hit');
-    log('Integer BVH addresses passed across a resized atlas row');
+    log(buffer ? 'BVH addresses passed after growing the storage buffer' :
+      'Integer BVH addresses passed across a resized atlas row');
     // Corrupt the otherwise nearer green panel. Invalid escapes and leaf
     // sizes must stop the query before reading the panel as real geometry.
     reach.value = 3;
@@ -1484,7 +1485,7 @@ async function checkFogBounce(renderer) {
 }
 
 async function checkHeadlights(renderer) {
-  const mesh = makeSoftwareTrace();
+  const mesh = makeSoftwareTrace(renderer.backend.isWebGPUBackend);
   const weather = new Weather(new Scene());
   for (const { light } of weather.headlights) light.position.set(0, 1, 0);
   const visible = (beam, position, offset) => {
@@ -2441,6 +2442,7 @@ try {
       await checkBranchShadow(renderer);
       await checkHorizon(renderer);
       await checkClosest(renderer);
+      if (renderer.backend.isWebGPUBackend) await checkClosest(renderer, true);
       await checkRearFog(renderer);
       await checkPlateLight(renderer);
       await checkReflectionAir(renderer);
