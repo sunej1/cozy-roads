@@ -718,6 +718,10 @@ export class WorldView {
       // hundreds of metres, so interpolate just this term on its terrain mesh.
       const sky = builder.material === this.terrainMaterial
         ? this.mountainLight.visibility.mul(varying(this.clouds.shadow)) : sunlight;
+      // The backdrop contains only terrain at least 512 m from the eye.
+      // It is outside the local shadow volume. Leave the two depth maps
+      // for the main view so their pipelines stay in the same context.
+      if (builder.context.distantTerrain) return vec3(sky);
       // Preserve high-frequency chassis and branch silhouettes when
       // secondary light is reconstructed from fewer spatial samples.
       // Full rain already attenuates the solar source to zero. Leave

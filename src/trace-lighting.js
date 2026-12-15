@@ -1288,6 +1288,7 @@ export function makeTraceLighting(renderer, scene, camera, landscape, requestFra
   let powder, cinematic, generator, shrubReady = false;
   let sampleIndex = 0;
   const background = temporal ? distantShading(renderer, scene, camera, landscape) : null;
+  const horizonContext = temporal ? context({ ...beauty.contextNode.getFlowContextData(), distantTerrain: true }) : null;
   const draw = async (useCinematic, reset, generate) => {
     if (reset) sampleIndex = 0;
     filmMist.value = Number(useCinematic && temporal && landscape.traceEnabled.value);
@@ -1333,7 +1334,7 @@ export function makeTraceLighting(renderer, scene, camera, landscape, requestFra
       clip.value.copy(camera.projectionMatrix);
       if (driving && landscape.traceEnabled.value && landscape.weather.beam.value) renderer.compute(beams.build);
       if (driving) background.begin(Math.floor(renderer.domElement.width * sceneScale),
-        Math.floor(renderer.domElement.height * sceneScale), climateKey() + '/' + landscape.haze.value, beauty.contextNode);
+        Math.floor(renderer.domElement.height * sceneScale), climateKey() + '/' + landscape.haze.value, horizonContext);
       beauty.updateBefore({ renderer });
       if (shrub) shrubReady = true;
     } finally {
