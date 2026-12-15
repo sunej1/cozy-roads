@@ -246,7 +246,7 @@ export function filterLightingStops(input, surface, motion, enabled, wideGuide =
         .and(terrainLayer(wideGuide.sample(screenUV).a)).toVar();
       // Flattened blades transmit light that the soil in the chassis
       // shadow cannot receive. Prefer opaque samples near the vehicle.
-      const contact = soil && contactAt ? contactAt(screenUV, center.w) : float(0);
+      const contact = wideGuide && contactAt ? contactAt(screenUV, center.w, coarse).toVar() : float(0);
       const reach = soil && smoothstep(16, 27, center.w.negate()).oneMinus().mul(mix(1.15, 0.18, contact)).toVar();
       // Count the center once. A contrast threshold leaves weak outliers
       // at every ray center, and rejecting the center loses isolated hits.
@@ -254,12 +254,17 @@ export function filterLightingStops(input, surface, motion, enabled, wideGuide =
       // Compare neighbouring exposure changes, with a tighter
       // range on tree crowns so sunlit leaves do not fill their shadows.
       // Negative pigment alpha tags the moving ground cutouts.
-      const width = coarse ? float(0.22) : wideGuide ? leaf.and(grass.not()).select(0.095, 0.5).toVar() : null;
+      // Four cells along the ground span considerably more depth than
+      // adjacent hits. Allow more variation across a tuft in open grass,
+      // tightening both tests through the chassis shadow.
+      const width = coarse ? mix(0.42, 0.22, contact).toVar()
+        : wideGuide ? leaf.and(grass.not()).select(0.095, 0.5).toVar() : null;
       // Successive rows can hit the same roof at quite different
       // depths. Keep the tighter range on glass, trim and side panels.
       const panelRange = meta.w.equal(0).and(metal.not()).select(
         mix(0.025, 0.043, smoothstep(0.65, 0.93, normal.y)), 0.025);
-      const range = center.w.abs().mul(matte.select(0.10, vehicle.select(panelRange, 0.04))).add(0.055).toVar();
+      const matteRange = coarse ? mix(0.17, 0.10, contact) : 0.10;
+      const range = center.w.abs().mul(matte.select(matteRange, vehicle.select(panelRange, 0.04))).add(0.055).toVar();
       for (let x = -1; x <= 1; x++) for (let y = -1; y <= 1; y++) {
         if (!x && !y) continue;
         const p = point.add(vec2(x * stride, y * stride)).clamp(0, size.sub(1)).toVar();
@@ -274,7 +279,11 @@ export function filterLightingStops(input, surface, motion, enabled, wideGuide =
           .and(material.w.lessThan(0).equal(neighbor.w.lessThan(0)));
         const cover = soil && soil.and(peer.z.greaterThan(0)).and(peer.w.equal(0))
           .and(neighbor.z.lessThan(0)).and(wideGuide.sample(uv).a.lessThan(0)).toVar();
-        const valid = (soil ? same.or(cover) : same).and(validLightingTap(tap));
+        // The leaf flag also covers shrub and canopy geometry. At the
+        // widest stride require a ground cutout at both ends.
+        const compatible = coarse ? same.and(wideGuide.sample(uv).a.lessThan(0))
+          : soil ? same.or(cover) : same;
+        const valid = compatible.and(validLightingTap(tap));
         const separation = tap.w.sub(center.w).div(range);
         const alignment = normal.dot(decodeNormal(neighbor.xy)).max(0).pow4();
         const affinity = matte.select(alignment.mul(0.36).add(0.64),
@@ -1196,14 +1205,16 @@ export function makeTraceLighting(renderer, scene, camera, landscape, requestFra
   // Use the same vehicle bounds at both resolutions, including in
   // freecam. A screen-space radius would move with the camera.
   const viewToCar = uniform(new Matrix4());
-  const chassisProximity = point => {
+  const chassisProximity = (point, coarse = false) => {
     const local = viewToCar.mul(vec4(point, 1)).xyz;
     const gap = min.sub(local).max(local.sub(max)).max(0).length();
-    return smoothstep(0.04, 0.55, gap).oneMinus();
+    // The four-cell kernel reaches beyond the pressed blades, so
+    // protect the transitions on both sides of the shadow as well.
+    return coarse ? smoothstep(1.25, 2.6, gap).oneMinus() : smoothstep(0.04, 0.55, gap).oneMinus();
   };
-  const contactAt = (uv, z) => {
+  const contactAt = (uv, z, coarse) => {
     const ray = getViewPosition(uv, float(0.5), projection).toVar();
-    return chassisProximity(ray.mul(z.div(ray.z)));
+    return chassisProximity(ray.mul(z.div(ray.z)), coarse);
   };
   // À-trous filtering on the ray grid. The final, four-cell pass only
   // smooths the residual lighting on moving ground cutouts.
@@ -1212,7 +1223,7 @@ export function makeTraceLighting(renderer, scene, camera, landscape, requestFra
   const wide = full && rtt(filterLightingStops(near, surface, motion, drivingCombined, pigment, 2, null, contactAt),
     null, null, { depthBuffer: false });
   const grass = full && grassHistory(renderer, projection);
-  const filtered = full && rtt(filterLightingStops(wide, surface, motion, drivingCombined, pigment, 4, grass),
+  const filtered = full && rtt(filterLightingStops(wide, surface, motion, drivingCombined, pigment, 4, grass, contactAt),
     null, null, { depthBuffer: false });
   // A ray sample belongs to one surface. Resolve depth and normal edges
   // from the current camera before accumulating with motion vectors.

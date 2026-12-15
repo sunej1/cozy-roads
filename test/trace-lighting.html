@@ -227,30 +227,35 @@ async function checkSparseLighting(renderer) {
 
     // Only the four clamped diagonal taps share the centre depth.
     // Their weights test exposure rejection and the two foliage ranges.
-    const guide = map();
+    const guide = map(), proximity = uniform(0);
     try {
       for (const stride of [2, 4]) {
         const wide = filterLightingStops(texture(light), texture(surface), texture(motion),
-          enabled.greaterThan(0), texture(guide), stride);
+          enabled.greaterThan(0), texture(guide), stride, null, () => proximity);
         material.fragmentNode = vec4(wide.rgb, wide.w.mul(-0.125));
         material.needsUpdate = true;
-        for (const mode of ['flat', 'grass', 'canopy', 'vehicle', 'glass', 'rail', 'stripe', 'gloss', 'invalid', 'off']) {
+        const extra = stride === 4 ? ['pressed', 'underTree', 'slope'] : [];
+        for (const mode of ['flat', 'grass', 'canopy', 'vehicle', 'glass', 'rail', 'stripe', 'gloss', 'invalid', 'off', ...extra]) {
+          proximity.value = Number(mode === 'pressed');
           for (let i = 0; i < 9; i++) {
             const center = i === 4;
             const value = center || mode === 'flat' ? 0.7 : i % 2 ? 0.95 : 0.3;
-            light.image.data.set([value, value, !center && mode === 'invalid' ? NaN : value, i % 2 ? -20 : -4], i * 4);
+            light.image.data.set([value, value, !center && mode === 'invalid' ? NaN : value,
+              i % 2 ? -20 : !center && mode === 'slope' ? -4.6 : -4], i * 4);
             const green = mode === 'rail' ? 1 : mode === 'stripe' ? -0.5 : 0.5;
             surface.image.data.set([0, 0, mode === 'gloss' ? 1 : mode === 'stripe' ? 3 : -3, green], i * 4);
             motion.image.data.set([0, 0, mode === 'vehicle' ? -1 : 1, mode === 'glass' ? -4 : 0], i * 4);
-            guide.image.data.set([0, 0, 0, mode === 'grass' ? -1 : 1], i * 4);
+            const grass = mode === 'grass' || mode === 'slope' || mode === 'pressed' || (mode === 'underTree' && center);
+            guide.image.data.set([0, 0, 0, grass ? -1 : 1], i * 4);
           }
           for (const map of [light, surface, motion, guide]) map.needsUpdate = true;
           enabled.value = Number(mode !== 'off');
           quad.render(renderer);
           const pixels = await renderer.readRenderTargetPixelsAsync(target, 0, 0, 3, 3);
-          const width = stride === 4 ? 0.22 : mode === 'grass' ? 0.5 : 0.095;
-          const active = mode === 'grass' || (stride === 2 && mode === 'canopy');
-          const corners = active ? 2 / (1 + (0.4 / width) ** 2) : 0;
+          const width = stride === 4 ? (mode === 'pressed' ? 0.22 : 0.42) : mode === 'grass' ? 0.5 : 0.095;
+          const active = ['grass', 'pressed', 'slope'].includes(mode) || (stride === 2 && mode === 'canopy');
+          const separation = mode === 'slope' ? 0.6 / (4 * 0.17 + 0.055) : 0;
+          const corners = active ? 2 / ((1 + (0.4 / width) ** 2) * (1 + separation ** 2)) : 0;
           const expected = 255 * (0.7 + 0.3 * corners) / (1 + corners);
           if (pixels.slice(16, 19).some(v => Math.abs(v - expected) > 1) || Math.abs(pixels[19] - 128) > 1) {
             throw new Error('Wide lighting ' + stride + ' ' + mode + ' ' + pixels.slice(16, 20));
@@ -262,7 +267,6 @@ async function checkSparseLighting(renderer) {
       // A lone soil sample receives indirect light from the blades
       // around it. The same pattern on a road or under a crown must
       // retain the original value. Encode a zero sun share and one layer.
-      const proximity = uniform(0);
       const soilLight = filterLightingStops(texture(light), texture(surface), texture(motion),
         bool(true), texture(guide), 2, null, () => proximity);
       material.fragmentNode = vec4(soilLight.rgb, 1);
