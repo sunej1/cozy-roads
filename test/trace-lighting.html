@@ -28,7 +28,7 @@ import { terrainReflections } from '../src/trace-horizon.js';
 import { glossyLobe, paneOptics, vehicleReflection } from '../src/trace-gloss.js';
 import { PAVEMENT_LAYER, SNOW_LAYER, SMALL_PROP_LAYER, CONIFER_LAYER, TERRAIN_LAYER, terrainLayer, bladeHeightCode, bladeStops, coatCode, packDiffuse, unpackDiffuse, packResponse, unpackResponse, railFoldCode, railOcclusion, remainingSkyLoss } from '../src/trace-material.js';
 import { makeTracePass } from '../src/trace-pass.js';
-import { connectSun, filteredWave, mirrorProjection, waveNormal } from '../src/trace-water.js';
+import { connectSun, filteredWave, mirrorProjection, waterCoverage, waveNormal } from '../src/trace-water.js';
 import { cameraResponse, makeExposure } from '../src/exposure.js';
 import { makeSoftwareTrace, packTraceBVH } from '../src/software-trace.js';
 import { applyLightingStops, canopyConeShare, filterLightingStops, resolveLightingStops, groundSkyShare, lightingStops, pavementNormal, sceneQuery, traceFacing } from '../src/trace-lighting.js';
@@ -822,6 +822,28 @@ async function checkWater(renderer) {
       }
       log((height ? 'Ripples' : 'Flat water') + ' gain ' + [min, max] + ', misses ' + misses.length + '/1024');
     }
+
+    // Move the local field across the same water in a single row.
+    // Only the geometry weight may change in motion. A still view
+    // retains its original outer fade and full local geometry.
+    const distance = uniform(0);
+    const moving = waterCoverage(distance, screenUV.x, bool(true));
+    const still = waterCoverage(distance, screenUV.x, bool(false));
+    material.fragmentNode = vec4(moving, still);
+    material.needsUpdate = true;
+    for (const [depth, expected] of [[54, 255], [66, 128], [78, 0]]) {
+      distance.value = depth;
+      quad.render(renderer);
+      const pixels = await renderer.readRenderTargetPixelsAsync(target, 0, 0, 32, 1);
+      for (let x = 0; x < 32; x++) {
+        const cache = (x + 0.5) * 255 / 32;
+        const row = pixels.slice(4*x, 4*x+4);
+        if (row.some((v, i) => Math.abs(v - [expected, cache, cache, 255][i]) > 1)) {
+          throw new Error('Water coverage ' + [depth, x, ...row]);
+        }
+      }
+    }
+    log('Moving water retained its surface reflection across cache changes');
   } finally {
     renderer.setRenderTarget(null);
     material.dispose();

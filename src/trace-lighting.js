@@ -816,7 +816,7 @@ export function makeTraceLighting(renderer, scene, camera, landscape, requestFra
   const filmMist = uniform(0);
   beauty.contextNode = context({
     filmMist, traceMotion: landscape.traceMotion,
-    traceWater: waterLighting(landscape, mesh, sunRGB, skyRGB, sunOcclusion),
+    traceWater: waterLighting(landscape, mesh, sunRGB, skyRGB, sunOcclusion, drivingCombined),
     traceBeam: (beam, origin, offset) => beamQuery(beam, origin, offset),
     traceRain: (p, toEye) => {
       // Broad sky reflection plus the nearby rear lenses, in linear HDR.

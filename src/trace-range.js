@@ -30,6 +30,12 @@ export function followTraceBounds(lo, hi, center, forecast, eye, dt, moving) {
   }
 }
 
+// Surface waves and mirror projection need no local geometry. Give
+// them the same transition width, measured along the viewing direction.
+export function viewCoverage(depth, lead) {
+  return smoothstep(radius + lead - fadeWidth, radius + lead, depth).oneMinus();
+}
+
 // Use the same factor when removing the probe and adding its replacement.
 // Taking the smaller weight avoids attenuating a distant crown twice.
 export function traceCoverage(local, landscape) {

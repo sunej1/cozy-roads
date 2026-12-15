@@ -1,5 +1,6 @@
-import { traceCoverage } from './trace-range.js';
-import { If, Loop, float, mix, smoothstep, texture, vec2, vec3, vec4 } from 'three/tsl';
+import { MOVING_TRACE_STEP } from './voxel-trace.js';
+import { traceCoverage, viewCoverage } from './trace-range.js';
+import { If, Loop, float, mix, positionView, smoothstep, texture, vec2, vec3, vec4 } from 'three/tsl';
 import { riverStoneAlbedo } from './trace-scene.js';
 import { traceFunction } from './trace-function.js';
 
@@ -95,11 +96,22 @@ function fresnel(cosine) {
   return power(c.mul(eta), t).add(power(t.mul(eta), c)).mul(0.5);
 }
 
-export function waterLighting(landscape, mesh, sunRGB, skyRGB, shadow) {
+// During a drive the cache can jump by a full cell. Keep the wave
+// field and Fresnel reflection steady across that swap. Only the
+// measured riverbed and occluders follow the cache. In still views
+// the original outer fade already attenuates the entire solution.
+export function waterCoverage(depth, cache, drivingCombined) {
+  const surface = viewCoverage(depth, MOVING_TRACE_STEP);
+  return drivingCombined.select(vec2(surface, cache), vec2(cache, 1));
+}
+
+export function waterLighting(landscape, mesh, sunRGB, skyRGB, shadow, drivingCombined) {
   const { traceCenter, sunDirection: sun, mountainLight, clouds } = landscape;
   return ({ fallback, position, view, depth, clock, flow, current, wind, normal, reflection, gravelMap, rockAt, foam }) => {
     const local = position.sub(traceCenter).toVar();
-    const edge = traceCoverage(local, landscape).mul(landscape.traceEnabled);
+    const cache = traceCoverage(local, landscape);
+    const weights = waterCoverage(positionView.z.negate(), cache, drivingCombined).toVar();
+    const edge = weights.x.mul(landscape.traceEnabled), geometry = weights.y;
     const strength = wind.mul(0.57).add(0.78).toVar();
     const drift = flow.mul(clock.mul(0.41).sin(), 0.45);
     const point = position.xz.sub(drift).toVar();
@@ -116,14 +128,24 @@ export function waterLighting(landscape, mesh, sunRGB, skyRGB, shadow) {
     const extinction = vec3(-0.45, -0.18, -0.135);
     If(edge.greaterThan(0), () => {
       const ray = bend(view, n).toVar();
-      const { normal: surface, distance: hit, material } = mesh.surfaceHit(local, ray, 17);
-      const path = hit.greaterThan(0).select(hit, depth.div(ray.y.negate().max(0.25))).toVar();
+      // Follow the interpolated bed outside the mesh. Fade the depth
+      // and slope together so the transmitted light follows the bed.
+      const path = depth.div(ray.y.negate().max(0.25)).toVar();
+      const surface = vec3(0, 1, 0).toVar(), material = vec4(0).toVar();
+      If(geometry.greaterThan(0), () => {
+        const hit = mesh.surfaceHit(local, ray, 17);
+        If(hit.distance.greaterThan(0), () => {
+          path.assign(mix(path, hit.distance, geometry));
+          surface.assign(mix(up, hit.normal, geometry).normalize());
+          material.assign(hit.material);
+        });
+      });
       const drop = path.mul(ray.y.negate()).max(0).toVar();
       const floor = position.add(ray.mul(path)).toVar();
       const bed = gravel.sample(floor.xz.mul(0.5)).level(lod).rgb.mul(0.87).toVar();
       If(material.a.equal(-1), () => {
         const tint = material.rgb.div(vec3(...riverStoneAlbedo.toArray()));
-        bed.assign(rockAt(floor, surface, footprint).mul(tint));
+        bed.assign(mix(bed, rockAt(floor, surface, footprint).mul(tint), geometry));
       });
       const direct = vec3(0).toVar();
       If(drop.lessThan(10).and(sunRGB.r.greaterThan(0.001)), () => {
@@ -135,16 +157,22 @@ export function waterLighting(landscape, mesh, sunRGB, skyRGB, shadow) {
         // submerged leg separately so a rock can occlude a neighbouring shoal.
         const toward = entry.sub(floor).div(link.w.max(0.0001)).toVar();
         const slope = toward.dot(surface).max(0).div(toward.y.max(0.25));
-        const obstruction = mesh.blocked(floor.sub(traceCenter).add(surface.mul(0.006)),
-          toward, link.w.sub(0.01).max(0));
-        const visible = mountainLight.visibilityAt(entry).mul(clouds.shadowAt(entry),
-          shadow(entry.sub(traceCenter), up, sun, false).oneMinus());
+        const obstruction = float(0).toVar(), shade = float(0).toVar();
+        If(geometry.greaterThan(0), () => {
+          obstruction.assign(mesh.blocked(floor.sub(traceCenter).add(surface.mul(0.006)),
+            toward, link.w.sub(0.01).max(0)).mul(geometry));
+          shade.assign(shadow(entry.sub(traceCenter), up, sun, false).mul(geometry));
+        });
+        const visible = mountainLight.visibilityAt(entry).mul(clouds.shadowAt(entry), shade.oneMinus());
         direct.assign(sunRGB.mul(visible, obstruction.oneMinus(), slope, sun.y.max(0), fresnel(sun.dot(incident)).oneMinus(), focus,
           extinction.mul(link.w).exp(), smoothstep(8, 10, drop).oneMinus()));
       });
       const ambient = skyRGB.mul(surface.y.mul(0.5).add(0.5), extinction.mul(drop, 1.32).exp());
-      const visible = mountainLight.visibilityAt(position).mul(clouds.shadowAt(position),
-        shadow(local, up, sun, false).oneMinus()).toVar();
+      const shade = float(0).toVar();
+      If(geometry.greaterThan(0), () => {
+        shade.assign(shadow(local, up, sun, false).mul(geometry));
+      });
+      const visible = mountainLight.visibilityAt(position).mul(clouds.shadowAt(position), shade.oneMinus()).toVar();
       const light = skyRGB.add(sunRGB.mul(visible, sun.y.max(0))).toVar();
       const haze = mix(vec3(0.035, 0.19, 0.21), vec3(0.12, 0.20, 0.14), current).mul(light);
       const diffuse = mix(haze, bed.mul(ambient.add(direct)), extinction.mul(path).exp());
