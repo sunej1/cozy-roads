@@ -324,6 +324,11 @@ export function resolveLightingStops(filtered, surface, motion, shift, viewZ, dr
       .and(motion.z.greaterThan(0)).toVar();
     const floor = crown.select(0.14, 0.04);
     const vehicle = motion.z.lessThan(0).and(motion.w.equal(0)).toVar();
+    // On a shallow roof slope, adjacent rows can be several centimetres
+    // apart in view depth. Keep glass, metallic trim and doors tight.
+    const panel = drivingCombined.and(vehicle).and(surface.w.greaterThan(0)).and(surface.w.lessThan(1)).toVar();
+    const panelRange = mix(0.025, 0.052, smoothstep(0.65, 0.93, n.y));
+    const localRange = z.abs().mul(panel.select(panelRange, 0.025)).add(0.035).toVar();
     If(metal.not(), () => {
       // A patch smaller than a ray cell may have no ground hit at all.
       // Positive depth marks filtered light on a ground cutout. Reuse
@@ -341,7 +346,7 @@ export function resolveLightingStops(filtered, surface, motion, shift, viewZ, dr
         const uv = at.add(0.5, shift).div(size);
         const neighbor = surface.sample(uv).toVar();
         const peer = decodeNormal(neighbor.xy);
-        const slope = tap.w.max(limit).sub(z).abs().div(z.abs().mul(0.025).add(0.035));
+        const slope = tap.w.max(limit).sub(z).abs().div(localRange);
         const alignment = n.dot(peer).max(0).pow4().toVar();
         const normalWeight = mix(floor, float(1), alignment);
         const neighborMotion = motion.sample(uv).toVar();
@@ -355,7 +360,12 @@ export function resolveLightingStops(filtered, surface, motion, shift, viewZ, dr
         const sameFinish = vehicle.not().or(surface.w.greaterThanEqual(1).equal(neighbor.w.greaterThanEqual(1)));
         const sameLayer = motion.z.mul(neighborMotion.z).greaterThanEqual(0)
           .and(drivingCombined.not().or(sameLeaf.and(samePane).and(samePaint).and(sameFinish)));
-        const ordinary = normalWeight.mul(sameLayer.select(1, 0)).div(slope.pow2().add(1));
+        // The black trim and painted body can both be nonmetallic.
+        // Roughness code 76 starts at 3. Downweight a mismatched
+        // neighbour here and exclude it from the wider search below.
+        const finish = vehicle.and(drivingCombined)
+          .and(surface.z.greaterThanEqual(3).notEqual(neighbor.z.greaterThanEqual(3))).select(0.20, 1);
+        const ordinary = normalWeight.mul(finish, sameLayer.select(1, 0)).div(slope.pow2().add(1));
         const gap = tap.w.sub(viewZ).abs().div(viewZ.abs().mul(0.07).add(0.06)).toVar();
         const cover = reach.mul(1.2, smoothstep(0.8, 2, gap).oneMinus()).div(gap.pow2().add(1));
         const confidence = soil.and(raw.w.greaterThan(0)).select(cover, ordinary);
@@ -372,11 +382,13 @@ export function resolveLightingStops(filtered, surface, motion, shift, viewZ, dr
     const matte = surface.z.lessThan(0).and(groundCutout).or(surface.z.greaterThanEqual(3))
       .and(surface.w.greaterThan(0)).and(surface.w.lessThan(1))
       .and(motion.z.greaterThan(0)).and(motion.w.equal(0));
-    const threshold = 0.05;
-    If(metal.or(drivingCombined.and(matte).and(weight.lessThan(threshold))), () => {
+    // A sliver of bodywork may disappear between ray columns. Fade
+    // in the wider search before one stray reflection dominates it.
+    const threshold = panel.select(0.22, 0.05);
+    If(metal.or(drivingCombined.and(matte.or(panel)).and(weight.lessThan(threshold))), () => {
       const anchor = p.add(0.5).floor().toVar();
       const fill = metal.select(float(1), smoothstep(0, threshold, weight).oneMinus().mul(threshold)).toVar();
-      const range = z.abs().mul(metal.select(0.04, 0.065)).add(0.035).toVar();
+      const range = panel.select(localRange, z.abs().mul(metal.select(0.04, 0.065)).add(0.035)).toVar();
       Loop(25, ({ i }) => {
         const d = vec2(i.mod(5), i.div(int(5))).sub(2);
         const at = anchor.add(d).clamp(0, size.sub(1)).toVar();
@@ -392,11 +404,12 @@ export function resolveLightingStops(filtered, surface, motion, shift, viewZ, dr
           If(slope.lessThan(3).and(validLightingTap(tap)), () => {
             const uv = at.add(0.5, shift).div(size);
             const neighbor = surface.sample(uv).level(0).toVar(), peer = motion.sample(uv).level(0).toVar();
-            const valid = peer.z.greaterThan(0).and(peer.w.equal(0))
+            const likePanel = peer.z.lessThan(0).and(surface.z.greaterThanEqual(3).equal(neighbor.z.greaterThanEqual(3)));
+            const valid = panel.select(likePanel, peer.z.greaterThan(0)).and(peer.w.equal(0))
               .and(neighbor.w.greaterThan(0)).and(neighbor.w.greaterThanEqual(1).equal(metal))
               .and(neighbor.z.lessThan(0).equal(surface.z.lessThan(0)));
             const alignment = n.dot(decodeNormal(neighbor.xy)).max(0).pow4().toVar();
-            const affinity = metal.select(alignment.pow4(), alignment.mul(0.36).add(0.64));
+            const affinity = metal.or(panel).select(alignment.pow4(), alignment.mul(0.36).add(0.64));
             const w = kernel.mul(fill, affinity, smoothstep(1, 3, slope).oneMinus())
               .div(slope.pow2().add(1)).toVar();
             sum.addAssign(valid.select(tap.rgb.mul(w), vec3(0)));
@@ -523,9 +536,11 @@ export function makeTraceLighting(renderer, scene, camera, landscape, requestFra
     .mul(railOcclusion(layer).oneMinus().pow4(), 0.22);
   // A ray cell may miss an entire strip of trim. Keep a fraction of
   // filtered specular sky there and deduct it from both traced lobes.
-  // Leave mirror finishes and the grazing reflection entirely traced.
+  // Keep grazing rays on polished paint. On rough trim, retain
+  // filtered sky even at grazing angles to bridge missing samples.
   const bodySkyShare = (r, cosine) => smoothstep(0.05, 0.16, r)
-    .mul(smoothstep(0.58, 0.82, r).oneMinus(), smoothstep(0.06, 0.35, cosine.abs()), 0.28);
+    .mul(smoothstep(0.58, 0.82, r).oneMinus(),
+      mix(smoothstep(0.06, 0.35, cosine.abs()).mul(0.28), float(0.15), smoothstep(0.47, 0.64, r)));
   const withoutProbe = Fn((_, { material }) => {
     if (!physical(material)) return output;
     let probe = specularSky.mul(glossWeight(roughness));

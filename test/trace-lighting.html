@@ -389,6 +389,25 @@ async function checkSparseLighting(renderer) {
         throw new Error('Vehicle finish mismatch ' + [finish, paint[16]]);
       }
     }
+    // Simulate a thin roof rail between ray columns. Both bilinear
+    // taps miss, leaving just the right-hand column within reach.
+    material.fragmentNode = vec4(resolveLightingStops(texture(light), texture(surface), texture(motion),
+      vec2(0.4, 0), float(-4), enabled.greaterThan(0), { rain: float(0), fog: float(0) }, bool(false)), 1);
+    material.needsUpdate = true;
+    for (const mode of ['like', 'glass', 'metal', 'matte', 'scenery', 'depth', 'disabled']) {
+      enabled.value = Number(mode !== 'disabled');
+      for (let i = 0; i < 9; i++) {
+        const right = i % 3 === 2;
+        light.image.data.set([right ? 0.6 : 0, 0, 0, right ? (mode === 'depth' ? -12 : -4) : 0], i*4);
+        surface.image.data.set([0, 1, right && mode === 'matte' ? 3 : 1, right && mode === 'metal' ? 1 : 0.5], i*4);
+        motion.image.data.set([0, 0, right && mode === 'scenery' ? 1 : -1, right && mode === 'glass' ? -4 : 0], i*4);
+      }
+      for (const map of [light, surface, motion]) map.needsUpdate = true;
+      quad.render(renderer);
+      const r = (await renderer.readRenderTargetPixelsAsync(target, 0, 0, 3, 3))[16];
+      if (Math.abs(r - (mode === 'like' ? 153 : 0)) > 1) throw new Error('Vehicle gap ' + mode + ' ' + r);
+    }
+    log('Vehicle gaps isolated from glass, metal, scenery and unrelated depth');
   } finally {
     renderer.setRenderTarget(null);
     for (const resource of [light, surface, motion, target, material]) resource.dispose();
