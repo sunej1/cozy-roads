@@ -719,10 +719,16 @@ test('canopy shade follows planted trees across chunk and field boundaries', asy
   for (const x of [0, 32]) {
     canopy.update({ x, s: 128 }, chunks, 1);
     const { data, width } = map.image;
-    const u = Math.floor((7.5 - x) / 1.25 + width / 2);
-    const v = Math.floor(-1 / 1.25 + width / 2);
-    assert.ok(data[v * width + u] > 120);
-    assert.equal(data[v * width + u + 6], 0);
+    // The field scrolls in 24-texel steps. Check both the local ground
+    // cover and the broader, weaker occlusion of diffuse skylight.
+    const u = Math.floor((7.5 - Math.round(x / 30) * 30) / 1.25 + width / 2);
+    const v = Math.floor((120 - 129) / 1.25 + width / 2);
+    const index = 2 * (v * width + u);
+    assert.ok(data[index] > 120);
+    assert.equal(data[index + 2 * 6], 0);
+    assert.ok(data[index + 1] > data[index + 2 * 3 + 1]);
+    assert.ok(data[index + 2 * 3 + 1] > 0);
+    assert.equal(data[index + 2 * 8 + 1], 0);
     const version = map.version;
     canopy.update({ x, s: 128 }, chunks, 1);
     assert.equal(map.version, version);
