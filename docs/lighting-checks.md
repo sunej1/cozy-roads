@@ -5,6 +5,7 @@ Include a manual off-road run alongside the on-road run. Auto-drive keeps the ca
 | Route | Seed | Start in metres | Time | Turn | Watch for |
 | --- | ---: | ---: | --- | --- | --- |
 | Summer meadow | 275 | 6330 | Day | Right | Grass between the wheels, wildflowers, contact shadows and reflections along the river |
+| Spring woodland | 83472 | 485 | Dawn | Right | Circular dark patches at the base of trunks near 501–524 m, grass in tree shade and roadside posts |
 | Autumn woodland | 83472 | 465 | Dusk | Left | Orange and gold crowns, headlights on leaf litter, flicker at the guardrail and tree trunks |
 | Winter hillside | 83472 | 1250 | Dawn | Right | First powder spray at the road edge, terrain shadows, tire tracks and snow highlights |
 | Summer hillside with rain and fog | 83472 | 3426 | Night | Left | Headlight reach on the slope, taillights, fog and reflections on wet grass |
