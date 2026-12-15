@@ -251,6 +251,9 @@ export function filterLightingStops(input, surface, motion, enabled, wideGuide =
       // Count the center once. A contrast threshold leaves weak outliers
       // at every ray center, and rejecting the center loses isolated hits.
       const sum = center.rgb.toVar(), support = float(1).toVar();
+      // Only the first pass sees independent samples. Reapplying this
+      // correction after each blur would brighten a real shadow edge.
+      const secondMoment = !wideGuide && contactAt && center.rgb.pow2().toVar();
       // Compare neighbouring exposure changes, with a tighter
       // range on tree crowns so sunlit leaves do not fill their shadows.
       // Negative pigment alpha tags the moving ground cutouts.
@@ -296,9 +299,20 @@ export function filterLightingStops(input, surface, motion, enabled, wideGuide =
         const w = affinity.mul(confidence, x && y ? 0.5 : 1, smoothstep(1, 3, separation.abs()).oneMinus())
           .div(separation.pow2().add(1)).toVar();
         sum.addAssign(valid.select(tap.rgb.mul(w), vec3(0)));
+        if (secondMoment) secondMoment.addAssign(valid.select(tap.rgb.pow2().mul(w), vec3(0)));
         support.addAssign(valid.select(w, 0));
       }
       result.assign(vec4(sum.div(support), center.w));
+      if (secondMoment) {
+        If(diffuse.and(leaf.not()).and(center.w.greaterThan(-14)), () => {
+          // Averaging log exposure underestimates the light on soil
+          // between the wheels. Approximate log2(mean(2^stops)) to
+          // second order. A single bounded gain preserves the hue.
+          const variance = secondMoment.div(support).sub(result.rgb.pow2()).max(0);
+          const bias = variance.dot(vec3(0.2126, 0.7152, 0.0722)).mul(Math.LN2 / 2).min(0.24);
+          result.rgb.addAssign(bias.mul(contactAt(screenUV, center.w)));
+        });
+      }
       if (coarse && history) reprojectGrass(result, size, history);
     });
     return result;
@@ -403,10 +417,10 @@ export function resolveLightingStops(filtered, surface, motion, shift, viewZ, dr
     // in the wider search before one stray reflection dominates it.
     // Flattened grass can also have just one weak hit near the wheels.
     // Seek more samples across the shadow edge on the same layer.
-    // The wider search keeps blades and opaque soil separate.
-    // A whole cell can hit a single grass clump. Even four matching
-    // taps may all be from that clump at full contact.
-    const threshold = panel.select(0.22, mix(0.05, groundCutout.select(1.5, 0.75), nearBody)).toVar();
+    // A whole cell can hit a single clump. Near the chassis even a
+    // full bilinear footprint (weight 1) needs independent samples.
+    // Keep blades and opaque soil separate in the wider search.
+    const threshold = panel.select(0.22, mix(0.05, groundCutout.select(3.5, 2.5), nearBody)).toVar();
     If(metal.or(drivingCombined.and(matte.or(panel)).and(weight.lessThan(threshold))), () => {
       const anchor = p.add(0.5).floor().toVar();
       const fill = metal.select(float(1), smoothstep(0, threshold, weight).oneMinus().mul(threshold)).toVar();
@@ -1218,7 +1232,9 @@ export function makeTraceLighting(renderer, scene, camera, landscape, requestFra
   };
   // À-trous filtering on the ray grid. The final, four-cell pass only
   // smooths the residual lighting on moving ground cutouts.
-  const near = full && rtt(filterLightingStops(full.output, surface, motion, drivingCombined),
+  const soilContact = (uv, z) => terrainLayer(pigment.sample(uv).level(0).a).select(
+    contactAt(uv, z).mul(landscape.night.oneMinus(), smoothstep(10, 14, z.negate()).oneMinus()), 0);
+  const near = full && rtt(filterLightingStops(full.output, surface, motion, drivingCombined, null, 1, null, soilContact),
     null, null, { depthBuffer: false });
   const wide = full && rtt(filterLightingStops(near, surface, motion, drivingCombined, pigment, 2, null, contactAt),
     null, null, { depthBuffer: false });
@@ -1241,6 +1257,19 @@ export function makeTraceLighting(renderer, scene, camera, landscape, requestFra
       ground.assign(drivingCombined.and(turf.or(soil)).and(motion.z.greaterThan(0)).and(motion.w.equal(0))
         .and(surface.w.greaterThan(0)).and(surface.w.lessThan(1)).select(1, 0));
       const detail = bladeDetail(surface, pigment.a, motion, view.z, view);
+      // Flattened blades darken in the material already. A sparse
+      // occluder can darken the whole tuft again. Only relax negative
+      // exposure on the actual track, outside the chassis shadow.
+      If(turf.and(drivingCombined).and(motion.w.equal(0)).and(motion.z.greaterThan(0))
+        .and(landscape.tracks.active.greaterThan(0)).and(view.z.greaterThan(-14)), () => {
+        const position = viewToWorld.mul(vec4(view, 1));
+        const pressure = landscape.tracks.plantPressure(position.xz);
+        const blade = bladeLayer(unpackResponse(vec3(surface.zw, pigment.a.abs())).layer);
+        const gain = stops.dot(vec3(0.2126, 0.7152, 0.0722)).negate().mul(0.30).clamp(0, 0.27);
+        const fade = smoothstep(10, 14, view.z.negate()).oneMinus();
+        detail.addAssign(gain.mul(pressure, blade.select(1, 1.4), chassisProximity(view).oneMinus(),
+          motion.z, landscape.night.oneMinus(), fade));
+      });
       result.assign(applyLightingStops(base.rgb, stops.add(detail), landscape.traceMotion));
     });
     return vec4(result, ground);

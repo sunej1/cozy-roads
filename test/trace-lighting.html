@@ -225,10 +225,37 @@ async function checkSparseLighting(renderer) {
       if (Math.abs(r - expected) > 1) throw new Error('Panel depth range ' + kind + ' ' + r);
     }
 
-    // Only the four clamped diagonal taps share the centre depth.
-    // Their weights test exposure rejection and the two foliage ranges.
     const guide = map(), proximity = uniform(0);
     try {
+      // A one-stop impulse has mean 1/7 and variance 6/49. The
+      // contact correction must not change flat lighting or use
+      // invalid taps when estimating the variance.
+      const contactLight = filterLightingStops(texture(light), texture(surface), texture(motion),
+        bool(true), null, 1, null, () => proximity);
+      material.fragmentNode = vec4(contactLight.rgb, 1);
+      material.needsUpdate = true;
+      for (const mode of ['soil', 'clear', 'blade', 'flat', 'invalid', 'extreme']) {
+        proximity.value = Number(mode !== 'clear');
+        const peak = mode === 'extreme' ? 3 : 1;
+        for (let i = 0; i < 9; i++) {
+          const v = mode === 'flat' ? 0.4 : i === 4 ? peak : mode === 'invalid' ? NaN : 0;
+          light.image.data.set([v, v, v, -4], 4 * i);
+          surface.image.data.set([0, 1, mode === 'blade' ? -3 : 3, 0.5], 4 * i);
+          motion.image.data.set([0, 0, 1, 0], 4 * i);
+        }
+        light.needsUpdate = surface.needsUpdate = motion.needsUpdate = true;
+        quad.render(renderer);
+        const pixels = await renderer.readRenderTargetPixelsAsync(target, 0, 0, 3, 3);
+        const expected = { soil: 1 / 7 + Math.LN2 * 3 / 49, invalid: 1,
+          flat: 0.4, extreme: 3 / 7 + 0.24 }[mode] ?? 1 / 7;
+        if (pixels.slice(16, 19).some(v => Math.abs(v - 255 * expected) > 1)) {
+          throw new Error('Soil exposure ' + mode + ' ' + pixels.slice(16, 19));
+        }
+      }
+      log('Soil corrected log exposure only at contact and bounded high variance');
+
+      // Only the four clamped diagonal taps share the centre depth.
+      // Their weights test exposure rejection and the two foliage ranges.
       for (const stride of [2, 4]) {
         const wide = filterLightingStops(texture(light), texture(surface), texture(motion),
           enabled.greaterThan(0), texture(guide), stride, null, () => proximity);
@@ -414,21 +441,22 @@ async function checkSparseLighting(renderer) {
       vec2(0.45, 0), float(-4), enabled.greaterThan(0), { rain: float(0), fog: float(0) },
       cutout.greaterThan(0), bool(false), contact), 1);
     material.needsUpdate = true;
-    for (const mode of ['pressed', 'standing', 'canopy', 'soil', 'far', 'off']) {
-      contact.value = Number(mode !== 'standing');
+    for (const mode of ['pressed', 'partial', 'standing', 'canopy', 'soil', 'far', 'off']) {
+      contact.value = mode === 'partial' ? 0.5 : Number(mode !== 'standing');
       enabled.value = Number(mode !== 'off');
       cutout.value = Number(mode !== 'canopy');
       for (let i = 0; i < 9; i++) {
         const center = i === 4;
-        const depth = center ? 4 : i === 3 ? 0 : mode === 'far' ? 20 : 4;
-        light.image.data.set([center ? 0.8 : 0.2, 0, 0, depth], 4*i);
+        const direct = center || (mode === 'partial' && i === 3);
+        const depth = direct ? 4 : i === 3 ? 0 : mode === 'far' ? 20 : 4;
+        light.image.data.set([direct ? 0.8 : 0.2, 0, 0, depth], 4*i);
         surface.image.data.set([0, 1, !center && mode === 'soil' ? 3 : -3, 0.5], 4*i);
         motion.image.data.set([0, 0, 1, 0], 4*i);
       }
       light.needsUpdate = surface.needsUpdate = motion.needsUpdate = true;
       quad.render(renderer);
       const pixels = await renderer.readRenderTargetPixelsAsync(target, 0, 0, 3, 3);
-      const valid = mode === 'pressed' ? pixels[16] > 51 && pixels[16] < 190 : Math.abs(pixels[16] - 204) <= 1;
+      const valid = mode === 'pressed' || mode === 'partial' ? pixels[16] > 51 && pixels[16] < 190 : Math.abs(pixels[16] - 204) <= 1;
       if (!valid) throw new Error('Blade resolve ' + mode + ' ' + pixels[16]);
     }
     log('Pressed blades recovered weak lighting without borrowing from soil or distant grass');
