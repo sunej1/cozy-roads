@@ -30,7 +30,7 @@ function sample(x, y, z, channel) {
   for (let k = 0; k < 2; k++)
     for (let j = 0; j < 2; j++)
       for (let i = 0; i < 2; i++) {
-        const index = ((((iz + k) & 63) * 64 + ((iy + j) & 63)) * 64 + ((ix + i) & 63)) * 4;
+        const index = ((((iz + k) & 63) * 64 + ((iy + j) & 63)) * 64 + ((ix + i) & 63)) * 2;
         value += noise[index + channel] * (i ? fx : 1 - fx) * (j ? fy : 1 - fy) * (k ? fz : 1 - fz);
       }
   return value / 255;

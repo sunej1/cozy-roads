@@ -34,6 +34,7 @@ export function cloudLayer(sky, sun, field, rain, clearNight, moonlit) {
   // the sun moves and the sky receives a new optical depth field.
   const volume = cloudTexture(), noise = cloudTexture();
   const detail = new THREE.Data3DTexture(cloudNoise(), 64, 64, 64);
+  detail.format = THREE.RGFormat;
   detail.wrapS = detail.wrapT = detail.wrapR = THREE.RepeatWrapping;
   detail.minFilter = detail.magFilter = THREE.LinearFilter;
   detail.needsUpdate = true;
@@ -57,9 +58,13 @@ export function cloudLayer(sky, sun, field, rain, clearNight, moonlit) {
   const detailedDensity = Fn(([point, coarse, spacing]) => {
     const q = point.add(wind);
     const broad = texture3D(detail, q.div(920)).level(0).rg.toVar();
-    const fine = texture3D(detail, q.div(305)).level(0).rg.toVar();
     const billow = broad.r.sub(0.5).add(broad.g.sub(0.45).mul(0.84));
-    const erosion = fine.g.sub(0.45).add(fine.r.sub(0.5).mul(0.53));
+    // The fine octave has zero weight once a step spans 60 metres.
+    const erosion = float(0).toVar();
+    If(spacing.lessThan(60), () => {
+      const fine = texture3D(detail, q.div(305)).level(0).rg.toVar();
+      erosion.assign(fine.g.sub(0.45).add(fine.r.sub(0.5).mul(0.53)));
+    });
     // Redistribute density inside a coarse voxel. Keep dense cores,
     // fading frequencies too fine for the current integration step.
     const offset = billow.mul(2.7).add(erosion.mul(smoothstep(15, 60, spacing).oneMinus(), 2.05));
@@ -69,12 +74,20 @@ export function cloudLayer(sky, sun, field, rain, clearNight, moonlit) {
   // the eye ray. Continue with the pre-integrated field at its endpoint.
   const towardSun = Fn(([point]) => {
     const tau = float(0).toVar(), t = float(0).toVar(), ds = float(17).toVar();
-    Loop({start: int(0), end: lightSteps, type: 'int'}, () => {
+    // Unroll the two samples used while driving so the GPU can issue
+    // both sets of texture reads without waiting on the loop counter.
+    const advance = () => {
       const q = point.add(sunlight.mul(t.add(ds.mul(0.5)))).toVar();
       const coarse = sampleCloud(q).r.mul(2);
       tau.addAssign(detailedDensity(q, coarse, ds).mul(ds));
       t.addAssign(ds);
       ds.mulAssign(1.42);
+    };
+    If(lightSteps.equal(2), () => {
+      advance();
+      advance();
+    }).Else(() => {
+      Loop({start: int(0), end: lightSteps, type: 'int'}, advance);
     });
     const beyond = sampleCloud(point.add(sunlight.mul(t))).g;
     return tau.mul(-CLOUD_EXTINCTION).exp().mul(beyond);

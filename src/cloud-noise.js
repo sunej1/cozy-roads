@@ -1,13 +1,14 @@
 import { randomFor } from './route.js';
 
 // Share a seamless tile of value and cellular noise between the density
-// bake and the smaller eddies resolved along a viewing ray.
+// bake and the smaller eddies resolved along a viewing ray. Store only
+// the two sampled channels (broad noise and cellular erosion) as RG8.
 export function cloudNoise() {
   const size = 64,
     cells = 6,
     rng = randomFor(31715);
   const values = Float32Array.from({ length: cells ** 3 * 4 }, () => rng());
-  const pixels = new Uint8Array(size ** 3 * 4);
+  const pixels = new Uint8Array(size ** 3 * 2);
   const wrap = (n) => (n + cells) % cells;
   const point = (x, y, z) => ((wrap(z) * cells + wrap(y)) * cells + wrap(x)) * 4;
   for (let z = 0; z < size; z++)
@@ -34,10 +35,9 @@ export function cloudNoise() {
               };
               broad += values[n + 3] * weight(px - i, dx) * weight(py - j, dy) * weight(pz - k, dz);
             }
-        const at = ((z * size + y) * size + x) * 4;
+        const at = ((z * size + y) * size + x) * 2;
         pixels[at] = Math.round(255 * broad);
         pixels[at + 1] = Math.round(255 * Math.max(0, 1 - Math.sqrt(distance)));
-        pixels[at + 3] = 255;
       }
   return pixels;
 }
