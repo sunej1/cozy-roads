@@ -793,7 +793,7 @@ export class WorldView {
 
     const { trees, broadleaves, rocks, nearStones, scanned, shrubs } = scatter(world, tile, id, band, start, band === 0 ? this.rockModels : [], this.conifer, this.rockMaterial);
     for (const batch of [trees, ...broadleaves]) batch.layers.set(TREE_SHADOW_LAYER);
-    trees.castShadow = rocks.castShadow = true;
+    trees.castShadow = rocks.castShadow = shrubs.castShadow = true;
     trees.receiveShadow = rocks.receiveShadow = shrubs.receiveShadow = true;
     chunk.add(trees, ...broadleaves, rocks, nearStones, ...scanned, shrubs);
     this.chunks.set(id + ':' + band, { id, band, tile, chunk, groundMesh, outcrops: new Map(), road, lines, pools, posts, rails, detail, trees, broadleaves, rocks, nearStones, scanned, shrubs, treeCount: trees.count });
@@ -852,7 +852,7 @@ export class WorldView {
             dummy.updateMatrix();
             stones.setMatrixAt(i, dummy.matrix);
           }
-          stones.receiveShadow = true;
+          stones.castShadow = stones.receiveShadow = true;
           mesh.add(stones);
         }
         this.scene.add(mesh);

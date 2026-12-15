@@ -27,18 +27,28 @@ test('solid shadow filter generates four depth comparisons without per-pixel rot
   assert.doesNotMatch(shader, /\b(?:sin|cos)\(/);
 });
 
-test('roadside delineators and rails cast and receive shadows on the solid layer', () => {
+test('roadside delineators, shrubs and rails cast and receive shadows on the solid layer', () => {
   const world = createWorld(275, new Uint16Array(RELIEF_SIZE ** 2));
   const view = {
     world, scene: new Scene(), chunks: new Map(), terrainRevision: 0,
     puddles: {}, rockModels: [], conifer: new BoxGeometry(),
   };
   WorldView.prototype.build.call(view, 49, 0, buildTerrain(world, 49, 0));
-  const { posts, rails } = view.chunks.get('49:0');
+  const { posts, rails, shrubs } = view.chunks.get('49:0');
   assert.ok(posts.count > 0 && rails.length > 0);
-  for (const mesh of [posts, ...rails]) {
+  for (const mesh of [posts, shrubs, ...rails]) {
     assert.ok(mesh.layers.isEnabled(0));
     assert.equal(mesh.castShadow, true);
     assert.equal(mesh.receiveShadow, true);
   }
+});
+
+test('river boulders cast shadows onto nearby solid surfaces', () => {
+  const world = createWorld(275, new Uint16Array(RELIEF_SIZE ** 2));
+  const view = { world, scene: new Scene(), waterStrips: new Map(), water: {} };
+  WorldView.prototype.updateWater.call(view, 2, 2, 2);
+  const [stones] = view.waterStrips.get(2).children;
+  assert.ok(stones.count > 0);
+  assert.equal(stones.castShadow, true);
+  assert.equal(stones.receiveShadow, true);
 });
