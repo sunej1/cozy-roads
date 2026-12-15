@@ -231,6 +231,7 @@ export class Horizon {
             );
             geometry.computeBoundingSphere();
             const mesh = new THREE.Mesh(geometry, this.material);
+            mesh.matrixAutoUpdate = false; // Page vertices are in world space.
             mesh.receiveShadow = true;
             this.scene.add(mesh);
             entry = { data, mesh, divisions, signature: -1 };

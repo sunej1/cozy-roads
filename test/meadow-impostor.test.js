@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { Scene, Texture, Vector2 } from 'three/webgpu';
+import { PlaneGeometry, Scene, Texture, Vector2, Vector3 } from 'three/webgpu';
 import { float } from 'three/tsl';
 import { Meadow } from '../src/meadow.js';
 import { meadowImpostor } from '../src/meadow-impostor.js';
@@ -54,6 +54,43 @@ test('far meadow cells stream independently of the detailed grass and rebuild de
   assert.equal(proxy.flowering.value, 0);
   assert.deepEqual(proxy.range.value, new Vector2(110, 145));
   assert.deepEqual(meadow.farCells.get('2,0').mesh.instanceMatrix.array, matrices);
+});
+
+test('collapsed grass and flower instances reappear without rewriting the batches', () => {
+  const world = { seed: 17, centerX: () => -1000, turnoutWidth: () => 0, section: () => ({ x: -1000 }) };
+  const patch = new PlaneGeometry();
+  const eye = new Vector3(0, 42, 0);
+  const meadow = new Meadow(new Scene(), world, () => 40, [patch, patch, patch], eye);
+  for (const low of [false, true]) {
+    const start = { x: 1.25, s: 2.75 };
+    meadow.update(start, low, true);
+    const saved = new Map();
+    for (const cell of meadow.cells.values()) {
+      for (const group of [...cell.flowers, ...(cell.blades ?? [])]) {
+        if (group.visible) saved.set(group, [group.count, group.instanceMatrix.version]);
+      }
+    }
+    const away = { x: 14, s: 15 };
+    meadow.update(away, low, true);
+    const trimmed = new Set();
+    for (const [group, [before]] of saved) {
+      if (group.count >= before) continue;
+      const flower = !!group.userData.flower;
+      const range = flower ? (low ? 35 : 55) : (low ? 16 : 29);
+      const { array, count } = group.instanceMatrix;
+      for (let i = group.count; i < count; i++) {
+        assert.ok(Math.hypot(array[i*16+12] - away.x, array[i*16+14] + away.s) > range);
+      }
+      trimmed.add(flower ? 'flowers' : 'blades');
+    }
+    assert.deepEqual(trimmed, new Set(['flowers', 'blades']));
+    meadow.update(start, low, true);
+    for (const [group, [count, version]] of saved) {
+      assert.ok(group.visible);
+      assert.equal(group.count, count);
+      assert.equal(group.instanceMatrix.version, version);
+    }
+  }
 });
 
 test('distant grass footprints cover an open meadow across a cell boundary', () => {

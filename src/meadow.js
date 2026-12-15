@@ -26,6 +26,23 @@ function writeTuft(mesh, index, pose, dx, ds, color) {
   mesh.setColorAt(index, color);
 }
 
+// Wind and plant size both fade to zero at the outer radius. Beyond
+// it every vertex lands on its root. Skip only a trailing run so the
+// remaining instances keep their order, colors and motion history.
+function trimCollapsed(group, radius) {
+  const { array, count } = group.instanceMatrix;
+  const x = Math.fround(meadowCenter.value.x), z = Math.fround(meadowCenter.value.y);
+  const limit = (radius + 0.01) ** 2;
+  let n = count;
+  while (n > 0) {
+    const root = (n - 1) * 16 + 12;
+    if ((array[root] - x) ** 2 + (array[root + 2] - z) ** 2 <= limit) break;
+    n--;
+  }
+  group.count = n;
+  group.visible = n > 0;
+}
+
 // A cell owns its samples in world space, so turning around reproduces each blade.
 export class Meadow {
   constructor(scene, world, height, leafLevels = [], cameraPosition, footslope, impostor) {
@@ -205,6 +222,9 @@ export class Meadow {
         writeTuft(mesh, count++, pose, dx, ds, tint.setScalar(shade));
       });
     }
+    // Placement comes from the instance matrices. Wind and tire tracks
+    // move vertices in the shader, leaving the batch transform fixed.
+    mesh.matrixAutoUpdate = false;
     mesh.count = count;
     mesh.computeBoundingSphere();
     mesh.receiveShadow = true;
@@ -213,6 +233,7 @@ export class Meadow {
     for (const [kind, matrices] of blooms.entries()) {
       if (!matrices.length) continue;
       const group = new THREE.InstancedMesh(species[kind].near, flowerMaterial, matrices.length);
+      group.matrixAutoUpdate = false;
       group.userData.flower = species[kind];
       matrices.forEach((matrix, i) => group.setMatrixAt(i, matrix));
       group.computeBoundingSphere();
@@ -312,6 +333,7 @@ export class Meadow {
       for (const group of cell.flowers) {
         group.visible = this.showFlowers && mesh.visible;
         if (!group.visible) continue;
+        trimCollapsed(group, reach);
         const distance = this.cameraPosition ? group.boundingSphere.distanceToPoint(this.cameraPosition) : Math.sqrt(d2);
         const flower = group.userData.flower;
         const range = (low ? 3 : 6) + (group.geometry === flower.near ? 1 : 0);
@@ -324,6 +346,7 @@ export class Meadow {
         const center = group.boundingSphere.center;
         const distance2 = (car.x - center.x) ** 2 + (car.s + center.z) ** 2;
         group.visible = distance2 < leafDistance2;
+        if (group.visible) trimCollapsed(group, bladeRange.value.y);
         if (group.visible) {
           const eye2 = (this.cameraPosition.x - center.x) ** 2 + (this.cameraPosition.z - center.z) ** 2;
           group.geometry = this.leafLevels[eye2 < near2 ? 0 : eye2 < middle2 ? 1 : 2];
@@ -362,6 +385,7 @@ export class Meadow {
         group.setMatrixAt(i, tuft.matrix);
         group.setColorAt(i, tint);
       }
+      group.matrixAutoUpdate = false;
       group.layers.set(MEADOW_DETAIL_LAYER);
       group.computeBoundingSphere();
       group.receiveShadow = true;

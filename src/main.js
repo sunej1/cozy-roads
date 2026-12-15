@@ -960,6 +960,9 @@ async function initialize() {
   renderer.toneMapping = THREE.NeutralToneMapping;
   renderer.toneMappingExposure = 0.96;
   scene = new THREE.Scene();
+  // The root stays at the origin. Rebuilding its identity matrix on each
+  // pass forces even stationary children to recompute their world matrices.
+  scene.matrixAutoUpdate = false;
   scene.background = new THREE.Color('#aec5c6');
   camera = new THREE.PerspectiveCamera(59, 1, 0.25, 16800);
   camera.rotation.order = 'YXZ';
