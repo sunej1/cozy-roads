@@ -2,7 +2,7 @@ import { distantShading } from './distant-shading.js';
 import { apertureSpread, diffraction } from './aperture.js';
 import { cameraResponse } from './exposure.js';
 import { RenderPipeline } from 'three/webgpu';
-import { Fn, color, context, float, ivec2, mix, mrt, normalView, output, pass, rtt, screenUV, texture, uniform, velocity, vec2, vec3, vec4 } from 'three/tsl';
+import { Fn, color, context, float, ivec2, mix, mrt, normalView, output, pass, perspectiveDepthToViewZ, rtt, screenUV, texture, uniform, velocity, vec2, vec3, vec4 } from 'three/tsl';
 import { bloom } from 'three/addons/tsl/display/BloomNode.js';
 import { godrays } from 'three/addons/tsl/display/GodraysNode.js';
 import { ssr } from 'three/addons/tsl/display/SSRNode.js';
@@ -111,6 +111,17 @@ export function restoreDetail(center, average, strength) {
   return center.add(center.sub(average).mul(strength).clamp(limit.negate(), limit));
 }
 
+// A single dark sample on an otherwise even patch becomes a black fleck
+// when sharpened. Bound only strong undershoots. A second dark tap along
+// an edge supports the original contrast. Keep nearby detail untouched.
+export function limitDarkFlecks(center, sharpened, average, low, distance) {
+  const drop = center.sub(sharpened).div(center.add(0.001));
+  const even = low.div(average.add(0.001)).smoothstep(0.70, 0.94);
+  const weight = drop.smoothstep(0.035, 0.16).mul(even, distance.smoothstep(10, 23));
+  const floor = low.min(center).mul(0.985);
+  return mix(sharpened, sharpened.max(floor), weight);
+}
+
 export function cinematicFinish(renderer, camera, landscape, beauty, fogged, motion, traced = null) {
   const base = beauty.getTextureNode(), depth = beauty.getTextureNode('depth');
   const exposure = traced?.exposure ?? 1, rainMask = traced ? motion.w.max(0) : motion.w;
@@ -163,11 +174,15 @@ export function cinematicFinish(renderer, camera, landscape, beauty, fogged, mot
     // Follow the footprint of the blur as the scene resolution changes.
     const step = vec2(1).div(shaded.size().xy.toVec2());
     const center = resolve.rgb.toVar();
-    const average = vec3(0).toVar();
+    const average = vec3(0).toVar(), low = vec3(65504).toVar();
     for (const [x, y] of [[0, 1], [0, -1], [1, 0], [-1, 0]]) {
-      average.addAssign(image.sample(screenUV.add(step.mul(vec2(x, y)))).rgb.mul(0.25));
+      const tap = image.sample(screenUV.add(step.mul(vec2(x, y)))).rgb.toVar();
+      average.addAssign(tap.mul(0.25));
+      low.assign(low.min(tap));
     }
-    return restoreDetail(center, average, strength);
+    const distance = perspectiveDepthToViewZ(depth.r, float(camera.near), float(camera.far)).negate();
+    const sharpened = restoreDetail(center, average, strength).toVar();
+    return limitDarkFlecks(center, sharpened, average, low, distance);
   })() : resolve.rgb;
   const scene = mix(detail, current, rainMask);
   const result = vec4(traced ? cameraResponse(scene, exposure, landscape.night) : scene, 1);
