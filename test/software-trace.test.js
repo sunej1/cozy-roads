@@ -24,8 +24,13 @@ for (const kind of ['vehicle', 'scenery']) test(kind + ' BVH has enclosing bound
       }
     }
     if (count === 0) {
-      const right = visit(node + 2, node);
-      assert.equal(visit(right, node), escape);
+      let next = node + 2, children = 0;
+      while (next < escape) {
+        next = visit(next, node);
+        children++;
+      }
+      assert.equal(next, escape);
+      assert.ok(children >= 2 && children <= 4);
     } else {
       assert.equal(escape, node + 2 + count * 3);
       for (let i = 0; i < count; i++) {
@@ -49,6 +54,26 @@ for (const kind of ['vehicle', 'scenery']) test(kind + ' BVH has enclosing bound
   assert.equal(visit(0, null), tree.length / 4);
   assert.equal(seen.size, 47);
   assert.equal(packTraceBVH(new Float32Array()).length, 0);
+});
+
+test('overlapping boxes collapse to four ordered leaves with distinct material addresses', () => {
+  const faces = new Float32Array(16 * 12);
+  for (let i = 0; i < 16; i++) {
+    faces.set([0, 0, 0, 1, 0, 0, 0, 1, 0, i, 1, 1], i * 12);
+  }
+  for (const scenery of [false, true]) {
+    const addresses = new Uint32Array(16);
+    const tree = packTraceBVH(faces, 8, addresses, scenery);
+    assert.equal(tree.length, 5 * 8 + faces.length);
+    let header = 8;
+    for (let i = 0; i < 16; i++) {
+      assert.equal(tree[header + 7], 4);
+      assert.equal(addresses[i], header + 8 + (i % 4) * 12);
+      assert.equal(tree[addresses[i] + 3], i < 8 ? i : -1 - i);
+      if (i % 4 === 3) header = tree[header + 3] * 4;
+    }
+    assert.equal(header, tree.length);
+  }
 });
 
 test('long vehicle panels split along their centres and visit the exterior first', () => {

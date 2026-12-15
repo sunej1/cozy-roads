@@ -88,7 +88,7 @@ export function packTraceBVH(triangles, treeStart = Infinity, addresses, staticS
   // move, so collect face centres during the existing bounds pass.
   const partition = staticScene && surfacePartition(order, bounds, packed);
   let next = 0;
-  function build(start, end) {
+  function build(start, end, parentArea = Infinity) {
     const header = next;
     next += 8;
     let axis = 0, split = 0, width = 0;
@@ -143,15 +143,27 @@ export function packTraceBVH(triangles, treeStart = Infinity, addresses, staticS
         }
       }
       if (Math.min(end - middle, middle - start) < (end - start) / 16) middle = (end + start) >>> 1;
+      // An internal child costs one box test plus two more on a hit.
+      // If its area predicts a hit more than half the time, skip its
+      // header and visit its children directly, in the same order.
+      // Keep the next level to limit the fanout to four.
+      const dx = packed[header + 4] - packed[header];
+      const dy = packed[header + 5] - packed[header + 1];
+      const dz = packed[header + 6] - packed[header + 2];
+      const area = dx * dy + dy * dz + dz * dx;
+      const promote = area > 0.5 * parentArea;
+      if (promote) next = header;
+      const limit = promote ? Infinity : area;
       // In vehicle coordinates most rays arrive from outside the car.
       // Visit the outboard child first so a nearby hit can prune the rest.
       if (!staticScene && split > 0) {
-        build(middle, end);
-        build(start, middle);
+        build(middle, end, limit);
+        build(start, middle, limit);
       } else {
-        build(start, middle);
-        build(middle, end);
+        build(start, middle, limit);
+        build(middle, end, limit);
       }
+      if (promote) return;
     }
     packed[header + 3] = next / 4;
   }
