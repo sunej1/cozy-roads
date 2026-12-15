@@ -639,11 +639,28 @@ function advance(seconds) {
   landscape.update(car, low);
 }
 
+// The initial preview and standard renderer allocate a full-size MSAA
+// framebuffer. Cinematic and traced pipelines have their own attachments.
+let standardTarget;
+function renderDirect() {
+  renderer.render(scene, camera);
+  if (rendererName === 'WebGPU') standardTarget = renderer.getCanvasTarget();
+}
+
+function releaseStandardTarget() {
+  if (!standardTarget) return;
+  // Reattach the canvas so resize and disposal still work if the player
+  // switches back to standard rendering.
+  standardTarget.dispose();
+  renderer.setCanvasTarget(standardTarget);
+  standardTarget = null;
+}
+
 function renderStandard() {
   if (landscape.seasonalGround.puffs.count) {
     standardPowder ??= makeStandardPowder(renderer, scene, camera, landscape);
     standardPowder.render();
-  } else renderer.render(scene, camera);
+  } else renderDirect();
 }
 
 async function renderTraced() {
@@ -753,6 +770,7 @@ async function frame(now) {
     const time = ui.lighting.value === 'current' ? now / 1000 : landscape.clouds.clock.value + dt;
     landscape.clouds.setMotion(isMoving() && ui.quality.value === 'cinematic');
     landscape.animate(time, camera, focus, model, ui.lighting.value !== 'current');
+    if (useCinematic || ui.lighting.value !== 'current') releaseStandardTarget();
     if (useCinematic) {
       if (isMoving() && resolutionBudget.observe(delta)) applyRenderScale();
       cinematic.setScale(renderScale());
@@ -969,8 +987,11 @@ async function initialize() {
   await renderer.compileAsync(scene, camera);
   landscape.animate(performance.now() / 1000, camera, car, model, ui.lighting.value !== 'current');
   // Initialize the shadow map and PBR lookups before the depth-dependent effects.
-  renderer.render(scene, camera);
-  if (useCinematic) cinematic.render();
+  renderDirect();
+  if (useCinematic) {
+    releaseStandardTarget();
+    cinematic.render();
+  }
   bindControls();
   setMode('ready');
   requestAnimationFrame(frame);
