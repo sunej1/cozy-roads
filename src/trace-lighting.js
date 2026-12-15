@@ -15,14 +15,14 @@ import { waterLighting } from './trace-water.js';
 import { makeRearLighting } from './trace-rear.js';
 import { frontEmission, headlightBounce } from './trace-lamps.js';
 import { SCATTER_RANGE, fogTransmission, reflectionAir, solarDepth, traceAir } from './trace-air.js';
-import { PAVEMENT_LAYER, SNOW_LAYER, SMALL_PROP_LAYER, CONIFER_LAYER, bladeHeightCode, bladeLayer, bladeStops, coatCode, packDiffuse, unpackDiffuse, packResponse, unpackResponse, railFoldCode, railOcclusion, remainingSkyLoss } from './trace-material.js';
+import { PAVEMENT_LAYER, SNOW_LAYER, SMALL_PROP_LAYER, CONIFER_LAYER, TERRAIN_LAYER, terrainLayer, bladeHeightCode, bladeLayer, bladeStops, coatCode, packDiffuse, unpackDiffuse, packResponse, unpackResponse, railFoldCode, railOcclusion, remainingSkyLoss } from './trace-material.js';
 import { cameraResponse, makeExposure } from './exposure.js';
 import { smooth } from './route.js';
 import { daylight } from './climate.js';
 import { traceFunction } from './trace-function.js';
 import { fxaa } from 'three/addons/tsl/display/FXAANode.js';
 import { AdditiveBlending, AgXToneMapping, Color, HalfFloatType, LinearMipmapLinearFilter, Matrix4, NearestFilter, NodeUpdateType, RenderPipeline, RenderTarget, Vector2, Vector3, Vector4 } from 'three/webgpu';
-import { F_Schlick, Fn, If, Loop, attribute, clearcoat, clearcoatNormalView, clearcoatRoughness, context, diffuseColor, float, getViewPosition, int, metalness, mix, mrt, normalGeometry, normalWorld, normalWorldGeometry, output, pass, positionGeometry, positionView, positionViewDirection, positionWorld,
+import { F_Schlick, Fn, If, Loop, attribute, bool, clearcoat, clearcoatNormalView, clearcoatRoughness, context, diffuseColor, float, getViewPosition, int, metalness, mix, mrt, normalGeometry, normalWorld, normalWorldGeometry, output, pass, positionGeometry, positionView, positionViewDirection, positionWorld,
   reflect, roughness, rtt, screenSize, screenUV, smoothstep, texture, uniform, vec2, vec3, vec4, velocity } from 'three/tsl';
 import { bakeTraceScene } from './trace-radiance.js';
 import { makeSoftwareTrace } from './software-trace.js';
@@ -238,6 +238,12 @@ export function filterLightingStops(input, surface, motion, enabled, wideGuide =
     const active = coarse ? diffuse.and(grass) : wideGuide ? diffuse : enabled;
     If(active.and(validLightingTap(center)), () => {
       const normal = decodeNormal(material.xy).toVar();
+      // Soil visible through a narrow gap may be the only terrain hit.
+      // Let nearby blades anchor its indirect light on the second pass.
+      // Keep this one-way so the ground never shades a blade or flower.
+      const soil = wideGuide && !coarse && leaf.not().and(normal.y.greaterThan(0.60))
+        .and(terrainLayer(wideGuide.sample(screenUV).a)).toVar();
+      const reach = soil && smoothstep(16, 27, center.w.negate()).oneMinus();
       // Count the center once. A contrast threshold leaves weak outliers
       // at every ray center, and rejecting the center loses isolated hits.
       const sum = center.rgb.toVar(), support = float(1).toVar();
@@ -262,14 +268,19 @@ export function filterLightingStops(input, surface, motion, enabled, wideGuide =
           .and(leaf.equal(neighbor.z.lessThan(0)))
           .and(metal.equal(neighbor.w.greaterThanEqual(1)))
           .and(material.w.lessThan(0).equal(neighbor.w.lessThan(0)));
-        const valid = same.and(validLightingTap(tap));
+        const cover = soil && soil.and(peer.z.greaterThan(0)).and(peer.w.equal(0))
+          .and(neighbor.z.lessThan(0)).and(wideGuide.sample(uv).a.lessThan(0)).toVar();
+        const valid = (soil ? same.or(cover) : same).and(validLightingTap(tap));
         const separation = tap.w.sub(center.w).div(range);
         const alignment = normal.dot(decodeNormal(neighbor.xy)).max(0).pow4();
         const affinity = matte.select(alignment.mul(0.36).add(0.64),
           vehicle.or(metal).select(alignment.pow4(), alignment));
         const similarity = wideGuide ? tap.rgb.sub(center.rgb).dot(vec3(0.2126, 0.7152, 0.0722))
           .div(width).pow2().add(1).reciprocal() : float(1);
-        const w = affinity.mul(similarity, x && y ? 0.5 : 1, smoothstep(1, 3, separation.abs()).oneMinus())
+        // A contrast test against the lone hit would reject the very
+        // samples needed to correct it. Keep the depth and angle tests.
+        const confidence = soil ? cover.select(reach.mul(1.15), similarity) : similarity;
+        const w = affinity.mul(confidence, x && y ? 0.5 : 1, smoothstep(1, 3, separation.abs()).oneMinus())
           .div(separation.pow2().add(1)).toVar();
         sum.addAssign(valid.select(tap.rgb.mul(w), vec3(0)));
         support.addAssign(valid.select(w, 0));
@@ -293,7 +304,7 @@ function readLightingTap(filtered, at) {
 
 // Reconstruct the exposure at the current pixel. A bilinear footprint
 // can miss every blade in a tuft of grass, or every face of a thin rail.
-export function resolveLightingStops(filtered, surface, motion, shift, viewZ, drivingCombined, weather, groundCutout) {
+export function resolveLightingStops(filtered, surface, motion, shift, viewZ, drivingCombined, weather, groundCutout, terrain = bool(false)) {
   return Fn(() => {
     const size = filtered.size().xy.toVec2().toVar();
     const p = screenUV.mul(size).sub(0.5, shift).toVar();
@@ -314,10 +325,18 @@ export function resolveLightingStops(filtered, surface, motion, shift, viewZ, dr
     const floor = crown.select(0.14, 0.04);
     const vehicle = motion.z.lessThan(0).and(motion.w.equal(0)).toVar();
     If(metal.not(), () => {
+      // A patch smaller than a ray cell may have no ground hit at all.
+      // Positive depth marks filtered light on a ground cutout. Reuse
+      // just the exposure on nearby soil, never its colour or blade detail.
+      const soil = terrain.and(drivingCombined).and(motion.z.greaterThan(0)).and(motion.w.equal(0))
+        .and(surface.z.greaterThanEqual(3)).and(surface.w.greaterThan(0)).and(surface.w.lessThan(1))
+        .and(n.y.greaterThan(0.60)).toVar();
+      const reach = smoothstep(16, 27, viewZ.negate()).oneMinus().toVar();
       const f = p.fract();
       for (const [x,y] of [[0,0],[0,1],[1,0],[1,1]]) {
         const at = p.floor().add(vec2(x,y)).clamp(0, size.sub(1));
-        const tap = readLightingTap(filtered, at);
+        const raw = filtered.load(at.toIVec2()).toVar();
+        const tap = vec4(raw.rgb, raw.w.abs().negate());
         const valid = validLightingTap(tap);
         const uv = at.add(0.5, shift).div(size);
         const neighbor = surface.sample(uv).toVar();
@@ -336,8 +355,11 @@ export function resolveLightingStops(filtered, surface, motion, shift, viewZ, dr
         const sameFinish = vehicle.not().or(surface.w.greaterThanEqual(1).equal(neighbor.w.greaterThanEqual(1)));
         const sameLayer = motion.z.mul(neighborMotion.z).greaterThanEqual(0)
           .and(drivingCombined.not().or(sameLeaf.and(samePane).and(samePaint).and(sameFinish)));
-        const w = (x ? f.x : f.x.oneMinus()).mul(y ? f.y : f.y.oneMinus(), normalWeight, sameLayer.select(1, 0))
-          .div(slope.pow2().add(1)).toVar();
+        const ordinary = normalWeight.mul(sameLayer.select(1, 0)).div(slope.pow2().add(1));
+        const gap = tap.w.sub(viewZ).abs().div(viewZ.abs().mul(0.07).add(0.06)).toVar();
+        const cover = reach.mul(1.2, smoothstep(0.8, 2, gap).oneMinus()).div(gap.pow2().add(1));
+        const confidence = soil.and(raw.w.greaterThan(0)).select(cover, ordinary);
+        const w = (x ? f.x : f.x.oneMinus()).mul(y ? f.y : f.y.oneMinus(), confidence).toVar();
         sum.addAssign(valid.select(tap.rgb.mul(w), vec3(0)));
         weight.addAssign(valid.select(w, 0));
       }
@@ -582,6 +604,9 @@ export function makeTraceLighting(renderer, scene, camera, landscape, requestFra
       const groundLayer = material.userData.snow ? SNOW_LAYER : material.userData.pavement ? PAVEMENT_LAYER : 0;
       const small = material === landscape.rockMaterial || material.userData.retro === 'sheet';
       let code = material.userData.railFold ? foldLayer : float(small ? SMALL_PROP_LAYER : groundLayer);
+      if (material === landscape.terrainMaterial || material === landscape.lowTerrainMaterial) {
+        code = drivingCombined.select(TERRAIN_LAYER, code);
+      }
       const fir = landscape.treeImpostors.fir;
       if (material === fir.material || material === fir.meshMaterial) code = drivingCombined.select(CONIFER_LAYER, code);
       if (material.userData.traceBlade) code = drivingCombined.select(bladeHeightCode(positionGeometry.y), code);
@@ -845,7 +870,8 @@ export function makeTraceLighting(renderer, scene, camera, landscape, requestFra
       .and(meta.z.greaterThan(0)).and(meta.w.equal(0)), () => {
       const normal = point && decodeNormal(face.xy);
       const eye = point && viewToWorld.mul(vec4(point, 0)).xyz.normalize();
-      detail.assign(bladeStops(alpha, normal, eye).mul(meta.z, smoothstep(18, 30, z.negate()).oneMinus()));
+      const near = smoothstep(6, 16, z.negate()).oneMinus();
+      detail.assign(bladeStops(alpha, normal, eye, near).mul(meta.z, smoothstep(18, 30, z.negate()).oneMinus()));
     });
     return detail;
   };
@@ -895,7 +921,7 @@ export function makeTraceLighting(renderer, scene, camera, landscape, requestFra
       // behind the wheels. Add a separate stratum of short mesh rays.
       // Fade only the extra samples so the original directions stay fixed.
       const contactRays = 4;
-      const detailLevel = contact.select(smoothstep(0.45, 1.8, gap).oneMinus()
+      const chassis = contact.select(smoothstep(0.45, 1.8, gap).oneMinus()
         .mul(smoothstep(0.25, 0.65, facing.y)), float(0)).toVar();
       // Stones and reflector posts may have no compatible neighbors. Two
       // directions can both hit the ground, or the same fold of a rail.
@@ -923,8 +949,16 @@ export function makeTraceLighting(renderer, scene, camera, landscape, requestFra
       const dense = tuft.or(crown.and(highSun)).or(fir).or(rail);
       const diffuseCount = dense.select(rail.select(int(6), int(8)),
         extra.or(foliage).select(int(4), rayCount)).toVar();
-      const sampleCount = diffuseCount.add(detailLevel.greaterThan(0).select(int(contactRays), int(0))).toVar();
-      const totalWeight = float(diffuseCount).add(detailLevel.mul(contactRays)).toVar();
+      // A ground ray near a tuft can hit any of several moving blades.
+      // Add a pair of directions over the same range as the fine geometry
+      // query. Fade the pair out before the chassis contact rays start.
+      const terrain = ground.and(response.layer.equal(TERRAIN_LAYER));
+      const cover = terrain.select(smoothstep(16, 27, sampleView.z.negate()).oneMinus()
+        .mul(smoothstep(1.8, 2.35, gap)), 0);
+      const detailLevel = chassis.max(cover).toVar();
+      const extraCount = chassis.greaterThan(0).select(int(contactRays), int(2)).toVar();
+      const sampleCount = diffuseCount.add(detailLevel.greaterThan(0).select(extraCount, int(0))).toVar();
+      const totalWeight = float(diffuseCount).add(detailLevel.mul(float(extraCount))).toVar();
       // Integrate a cosine-weighted hemisphere. A hit replaces the corresponding
       // part of the sky and hemisphere lights, including when the hit is black.
       const reflectedSky = vec3(0).toVar();
@@ -932,7 +966,7 @@ export function makeTraceLighting(renderer, scene, camera, landscape, requestFra
       Loop({ start: int(0), end: sampleCount, type: 'int' }, ({ i }) => {
         const additional = i.greaterThanEqual(diffuseCount);
         const share = additional.select(detailLevel, float(1)).toVar();
-        const r2 = additional.select(float(i.sub(diffuseCount)).add(radial).div(contactRays),
+        const r2 = additional.select(float(i.sub(diffuseCount)).add(radial).div(float(extraCount)),
           float(i).add(radial).div(float(diffuseCount))).toVar();
         const angle = float(i).mul(2.39996323).add(phase).toVar();
         const dir = facing.mul(r2.oneMinus().sqrt()).add(
@@ -945,7 +979,7 @@ export function makeTraceLighting(renderer, scene, camera, landscape, requestFra
         // direction so it cannot black out the interior of the tree.
         const nearLeaf = tuft.select(i.mod(4).greaterThan(0), crown.and(i.mod(2).equal(1)))
           .or(fir.and(i.equal(2)));
-        If(method.equal(2).and(landscape.traceMotion.equal(0).or(additional).or(metal).or(nearLeaf.and(coneShare.lessThan(1)))), () => {
+        If(method.equal(2).and(landscape.traceMotion.equal(0).or(additional.and(chassis.greaterThan(0))).or(metal).or(nearLeaf.and(coneShare.lessThan(1)))), () => {
           // Split the path: triangle detail for nearby contacts, filtered radiance further away.
           hit.assign(meshQuery(pos, facing, dir, 0, 5, false));
           If(hit.a.lessThan(0.001), () => {
@@ -982,7 +1016,7 @@ export function makeTraceLighting(renderer, scene, camera, landscape, requestFra
       const blockedSky = occluded.div(open.max(0.00001)).min(1).toVar();
       // Contact rays contribute to every lobe that shares this hemisphere.
       // Normalize once so the rough reflection cannot gain energy as the
-      // four extra samples fade in beside the car.
+      // extra ground and contact samples fade in.
       const meanBounce = bounce.div(totalWeight).toVar();
       delta.addAssign(meanBounce.mul(albedo, 0.96));
       If(response.leaf, () => {
@@ -1140,7 +1174,7 @@ export function makeTraceLighting(renderer, scene, camera, landscape, requestFra
     const result = full.output.rgb.toVar();
     If(reconstruct.greaterThan(0), () => {
       const stops = resolveLightingStops(filtered, surface, motion, shift, view.z,
-        drivingCombined, landscape.weather, pigment.a.lessThan(0));
+        drivingCombined, landscape.weather, pigment.a.lessThan(0), terrainLayer(pigment.a));
       const detail = bladeDetail(surface, pigment.a, motion, view.z, view);
       result.assign(applyLightingStops(base.rgb, stops.add(detail), landscape.traceMotion));
     });

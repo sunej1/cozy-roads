@@ -77,6 +77,12 @@ export const SMALL_PROP_LAYER = 3; // Loose stones and reflective roadside marke
 // Only on opaque, nonmetallic scenery without leaf transmission.
 // Grass and rail folds reuse this value in different material classes.
 export const CONIFER_LAYER = 4;
+export const TERRAIN_LAYER = 5;
+
+// Use only on opaque, nonmetallic receivers. The sign tags cutouts.
+export function terrainLayer(alpha) {
+  return alpha.greaterThan(0).and(channel(alpha.abs()).mod(128).equal(TERRAIN_LAYER));
+}
 
 // On uncoated grass, codes 4–15 hold the height above the root. The
 // renderer distinguishes these from rail folds by the cutout and leaf flags.
@@ -91,10 +97,13 @@ export function bladeLayer(code) {
 // The ray grid estimates illumination on the upward side. Apply the
 // underside loss on the visible blade, fading through grazing incidence.
 // Flipping a two-sided normal reverses both factors in the product.
-export function bladeStops(alpha, normal, incident) {
+export function bladeStops(alpha, normal, incident, near = null) {
   const code = channel(alpha.abs()).mod(128);
   const tip = code.sub(4).div(11);
   let stops = tip.sub(0.5).mul(0.56);
+  // Close to the road, retain the stronger root-to-tip contrast of
+  // individual blades. Keep the underside term independent of height.
+  if (near) stops = stops.mul(near.mul(0.15).add(1));
   if (incident) {
     const underside = smoothstep(-0.05, 0.05, normal.dot(incident).mul(normal.y));
     stops = stops.sub(underside.mul(0.22));
