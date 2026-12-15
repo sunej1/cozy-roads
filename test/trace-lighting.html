@@ -880,7 +880,7 @@ async function checkWater(renderer) {
 }
 
 async function checkSun(renderer) {
-  const volume = makeVoxelTrace(true);
+  const volume = makeVoxelTrace(true, null, renderer.backend);
   const slab = y => [-10, y, -10, 0, y, 20, 10, y, -10, 1, 1, 1];
   const trace = skipTrees => volume.sunTrace(vec3(0), vec3(0,1,0), 0.0093, 48, skipTrees).a;
   const material = new NodeMaterial();
@@ -914,6 +914,26 @@ async function checkSun(renderer) {
       if (g < 128 || g !== a || Math.abs(r/g*48-y)>2) throw new Error('Reflected cone range ' + [y,r,g,a]);
     }
     log('Cone opacity and weighted reflection distance passed');
+    // Exercise packed coarse levels and a replacement bake across depth slices.
+    const reference = makeVoxelTrace();
+    try {
+      const dir = vec3(screenUV.x.sub(0.5), 1, screenUV.y.sub(0.5)).normalize();
+      const sample = v => v.trace(vec3(0), dir, 0.6, 64, false);
+      material.fragmentNode = sample(volume).sub(sample(reference)).abs().mul(1024);
+      material.needsUpdate = true;
+      for (const y of [8, 32]) {
+        const data = new Float32Array([...slab(y), ...slab(y + 6)]);
+        data.set([0.25, 1.5, 0.7], 9);
+        volume.update(data, 1);
+        reference.update(data);
+        quad.render(renderer);
+        const delta = await renderer.readRenderTargetPixelsAsync(target, 0, 0, 4, 4);
+        if (delta.some(x => x !== 0)) throw new Error('Packed volume upload changed radiance');
+      }
+      log('Packed volume uploads match reference');
+    } finally {
+      reference.dispose();
+    }
   } finally {
     renderer.setRenderTarget(null);
     material.dispose();

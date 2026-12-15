@@ -161,7 +161,19 @@ export function bakeVoxels(triangles, data = volumeBytes(), { solids, treeStart 
 
 export const solidOpacityBytes = () => new Uint8Array(WIDTH * SIZE * SIZE);
 
-export function makeVoxelTrace(splitTreeShadows = false, drivingCombined = null) {
+// The packed volume is contiguous, including the coarser levels. Write
+// all depth slices together when the worker supplies a new lighting bake.
+function uploadVolume(texture, backend) {
+  if (!backend?.isWebGPUBackend) return;
+  const bytesPerRow = WIDTH * (texture.format === RedFormat ? 1 : 4);
+  texture.source.dataReady = false;
+  texture.onUpdate = () => {
+    backend.device.queue.writeTexture({ texture: backend.get(texture).texture },
+      texture.image.data, { bytesPerRow, rowsPerImage: SIZE }, [WIDTH, SIZE, SIZE]);
+  };
+}
+
+export function makeVoxelTrace(splitTreeShadows = false, drivingCombined = null, backend = null) {
   const volume = new Data3DTexture(volumeBytes(), WIDTH, SIZE, SIZE);
   volume.magFilter = volume.minFilter = LinearFilter;
   volume.needsUpdate = true;
@@ -171,6 +183,8 @@ export function makeVoxelTrace(splitTreeShadows = false, drivingCombined = null)
     solids.magFilter = solids.minFilter = LinearFilter;
     solids.needsUpdate = true;
   }
+  uploadVolume(volume, backend);
+  if (solids) uploadVolume(solids, backend);
   const sampleLevel = (uv, level, skipTrees) => {
     const size = float(SIZE).mul(level.negate().exp2());
     // Clamp to texel centers so filtering cannot bleed into a neighboring packed level.
