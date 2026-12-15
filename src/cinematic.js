@@ -2,7 +2,7 @@ import { distantShading } from './distant-shading.js';
 import { apertureSpread, diffraction } from './aperture.js';
 import { cameraResponse } from './exposure.js';
 import { RenderPipeline } from 'three/webgpu';
-import { Fn, color, context, float, ivec2, mix, mrt, normalView, output, pass, perspectiveDepthToViewZ, rtt, screenUV, texture, uniform, velocity, vec2, vec3, vec4 } from 'three/tsl';
+import { Fn, If, color, context, float, ivec2, mix, mrt, normalView, output, pass, perspectiveDepthToViewZ, rtt, screenUV, texture, uniform, velocity, vec2, vec3, vec4 } from 'three/tsl';
 import { bloom } from 'three/addons/tsl/display/BloomNode.js';
 import { godrays } from 'three/addons/tsl/display/GodraysNode.js';
 import { ssr } from 'three/addons/tsl/display/SSRNode.js';
@@ -144,7 +144,7 @@ export function groundDetail(center, sharpened, average, low, strength, night) {
 
 export function cinematicFinish(renderer, camera, landscape, beauty, fogged, motion, traced = null) {
   const base = beauty.getTextureNode(), depth = beauty.getTextureNode('depth');
-  const exposure = traced?.exposure ?? 1, rainMask = traced ? motion.w.max(0) : motion.w;
+  const exposure = traced?.exposure ?? 1;
   let air = float(0);
   if (!traced) {
     const sunbeams = godrays(depth, camera, landscape.sun);
@@ -180,15 +180,11 @@ export function cinematicFinish(renderer, camera, landscape, beauty, fogged, mot
   // Scope the load policy to this resolve. The scene pass also feeds SSR and GI.
   const resolve = taau(clampFrameLoads(shaded), clampFrameLoads(depth.clone()), clampFrameLoads(motion.clone()), camera);
   resolve.currentFrameWeight = traced ? 0.055 : 0.105;
-  // Moving drops need current-frame color; the scene depth behind them belongs to the background.
-  // A drop over a lit shaft still sees the volume in front of the road.
-  // Using bare surface colour here cuts black lines through the shaft.
-  const current = traced ? shaded.rgb : base.rgb.add(highlight);
   // Restore contrast after the Gaussian reconstruction, in scene light.
   // Use a bounded local correction so the sun and lamps cannot produce
   // dark halos or introduce negative radiance along a silhouette.
   const strength = uniform(0);
-  const detail = traced ? Fn(() => {
+  const scene = traced ? Fn(() => {
     const image = resolve.getTextureNode();
     // One input texel, measured in the UVs of the reconstructed frame.
     // Follow the footprint of the blur as the scene resolution changes.
@@ -205,10 +201,16 @@ export function cinematicFinish(renderer, camera, landscape, beauty, fogged, mot
     const detail = limitDarkFlecks(center, sharpened, average, low, distance);
     // Read current coverage before temporal accumulation so moving blades
     // cannot leave a sharpened trail on the car or on the pavement.
-    const ground = shaded.a.mul(distance.smoothstep(10, 23).oneMinus());
-    return mix(detail, groundDetail(center, sharpened, average, low, strength, landscape.night), ground);
-  })() : resolve.rgb;
-  const scene = mix(detail, current, rainMask);
+    const current = shaded.toVar();
+    const ground = current.a.mul(distance.smoothstep(10, 23).oneMinus());
+    const color = mix(detail, groundDetail(center, sharpened, average, low, strength, landscape.night), ground).toVar();
+    // Only rain writes positive coverage. Keep current-frame scatter on
+    // moving drops whose depth and motion belong to the background.
+    If(landscape.weather.rain.greaterThan(0), () => {
+      color.assign(mix(color, current.rgb, motion.level(0).w.max(0)));
+    });
+    return color;
+  })() : mix(resolve.rgb, base.rgb.add(highlight), motion.w);
   const result = vec4(traced ? cameraResponse(scene, exposure, landscape.night) : scene, 1);
   const pipeline = new RenderPipeline(renderer, result);
   let powder;

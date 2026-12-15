@@ -1244,7 +1244,7 @@ export function makeTraceLighting(renderer, scene, camera, landscape, requestFra
   // A ray sample belongs to one surface. Resolve depth and normal edges
   // from the current camera before accumulating with motion vectors.
   const resolved = full && rtt(Fn(() => {
-    const result = full.output.rgb.toVar(), ground = float(0).toVar();
+    const result = vec3(0).toVar(), ground = float(0).toVar();
     If(reconstruct.greaterThan(0), () => {
       const cutout = pigment.a.lessThan(0), terrain = terrainLayer(pigment.a);
       const stops = resolveLightingStops(filtered, surface, motion, shift, view.z,
@@ -1276,16 +1276,18 @@ export function makeTraceLighting(renderer, scene, camera, landscape, requestFra
         });
       });
       result.assign(applyLightingStops(base.rgb, estimate, landscape.traceMotion));
+    }).Else(() => {
+      result.assign(full.output.level(0).rgb);
     });
     return vec4(result, ground);
   })(), null, null, { depthBuffer: false, generateMipmaps: true, minFilter: LinearMipmapLinearFilter });
   const filmExposure = full ? makeExposure(renderer, mix(base.rgb, resolved.rgb, landscape.night.max(landscape.weather.fog)), landscape.night) : null;
   const finalColor = fxaa(vec4(cameraResponse(shaded, exposure.gain, landscape.night), 1));
   const main = new RenderPipeline(renderer, finalColor);
-  let powder, cinematic, shrubReady = false;
+  let powder, cinematic, generator, shrubReady = false;
   let sampleIndex = 0;
   const background = temporal ? distantShading(renderer, scene, camera, landscape) : null;
-  const draw = async (useCinematic, reset) => {
+  const draw = async (useCinematic, reset, generate) => {
     if (reset) sampleIndex = 0;
     filmMist.value = Number(useCinematic && temporal && landscape.traceEnabled.value);
     rayCount.value = driving ? 2 : useCinematic ? 12 : 4;
