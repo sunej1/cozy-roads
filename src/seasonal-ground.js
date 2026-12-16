@@ -1,8 +1,57 @@
 import * as THREE from 'three/webgpu';
-import { Fn, Loop, attribute, cameraFar, cameraNear, cameraPosition, diffuseColor, dot, float, mx_noise_float, normalLocal, perspectiveDepthToViewZ, positionGeometry, positionLocal, positionView, positionWorld, reference, referenceAttribute, smoothstep, uniform, uv, vec2, vec3 } from 'three/tsl';
+import { Fn, Loop, attribute, cameraFar, cameraNear, cameraPosition, diffuseColor, dot, float, ivec2, mix, normalLocal, perspectiveDepthToViewZ, positionGeometry, positionLocal, positionView, positionWorld, reference, referenceAttribute, smoothstep, texture, uniform, uv, vec2, vec3 } from 'three/tsl';
 import { CHUNK_LENGTH, clamp, randomFor, ROAD_EDGE, smooth } from './route.js';
 import { woodsDensity, woodsFloor, WOODS_OUTER_WIDTH } from './aspen-woods.js';
 import { CROWN_SWAY, prevailingWind, woodsWind } from './forest.js';
+
+// Powder uses MaterialX 3D Perlin noise at two frequencies. The seed
+// translates all three axes together, so only a thin diagonal band of
+// the gradient lattice is reachable. Cache gradients, not filtered noise.
+// |p| <= 1 inside a plume. The high octave scales p by 2.2 * 2.7
+// and the seed (0..53 + age/4) by 2.7. Including both lattice corners,
+// z fits [-8,155] and x-z, y-z fit [-12,11] since |p.x-p.z| <= sqrt(2).
+export function powderGradients() {
+  const data = new Uint16Array(24 * 24 * 164 * 4);
+  const rot = (x, n) => (x << n) | (x >>> (32 - n));
+  // MaterialX mx_hash_int(x,y,z) and mx_gradient_float.
+  const base = 0xdeadbeef + 3 * 4 + 13;
+  const plus = THREE.DataUtils.toHalfFloat(1), minus = THREE.DataUtils.toHalfFloat(-1);
+  let i = 0;
+  for (let z = -8; z < 156; z++) {
+    for (let y = z - 12; y < z + 12; y++) {
+      for (let x = z - 12; x < z + 12; x++) {
+        let a = base + x, b = base + y, c = base + z;
+        c = (c ^ b) - rot(b, 14);
+        a = (a ^ c) - rot(c, 11);
+        b = (b ^ a) - rot(a, 25);
+        c = (c ^ b) - rot(b, 16);
+        a = (a ^ c) - rot(c, 4);
+        b = (b ^ a) - rot(a, 14);
+        const h = ((c ^ b) - rot(b, 24)) & 15;
+        data[i + (h < 8 ? 0 : 1)] = h & 1 ? minus : plus;
+        data[i + (h < 4 ? 1 : h === 12 || h === 14 ? 0 : 2)] = h & 2 ? minus : plus;
+        i += 4;
+      }
+    }
+  }
+  const map = new THREE.DataTexture(data, 24 * 24, 164, THREE.RGBAFormat, THREE.HalfFloatType);
+  map.needsUpdate = true;
+  return texture(map);
+}
+
+export function powderNoise(gradients, point) {
+  const cell = point.floor().toVar();
+  const f = point.sub(cell).toVar();
+  const w = f.mul(f, f, f.mul(f.mul(6).sub(15)).add(10)).toVar();
+  const at = vec2(cell.x.sub(cell.z).add(12, cell.y.sub(cell.z).add(12).mul(24)), cell.z.add(8)).toIVec2().toVar();
+  const corner = (x, y, z) => {
+    const g = gradients.load(at.add(ivec2(x + 24 * y - 25 * z, z))).xyz;
+    return dot(g, f.sub(vec3(x, y, z)));
+  };
+  const row = (y, z) => mix(corner(0, y, z), corner(1, y, z), w.x);
+  const plane = z => mix(row(0, z), row(1, z), w.y);
+  return mix(plane(0), plane(1), w.z).mul(0.982);
+}
 
 const PUFFS = 384;
 const LITTER_RANGE = 38;
@@ -116,7 +165,9 @@ export class SeasonalGround {
     const material = new THREE.MeshBasicNodeMaterial({ side: THREE.BackSide, transparent: true,
       blending: THREE.AdditiveBlending, depthWrite: false, depthTest: false, fog: false });
     const field = attribute('puffField', 'vec3');
+    let gradients;
     material.colorNode = Fn((_, builder) => {
+      gradients ??= powderGradients();
       const ray = positionWorld.sub(cameraPosition).normalize().toVar();
       const local = positionGeometry.mul(2);
       const along = dot(local, ray);
@@ -134,7 +185,7 @@ export class SeasonalGround {
       Loop(6, ({ i }) => {
         const p = closest.add(ray.mul(start.add(float(i).add(0.5).mul(step)))).toVar();
         const noiseAt = p.mul(2.2).add(field.y);
-        const eddy = mx_noise_float(noiseAt).mul(0.48).add(mx_noise_float(noiseAt.mul(2.7)).mul(0.14));
+        const eddy = powderNoise(gradients, noiseAt).mul(0.48).add(powderNoise(gradients, noiseAt.mul(2.7)).mul(0.14));
         const envelope = p.dot(p).oneMinus().max(0);
         density.addAssign(smoothstep(0.04, 0.62, p.length().oneMinus().add(eddy)).mul(envelope));
       });

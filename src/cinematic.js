@@ -216,7 +216,9 @@ export function cinematicFinish(renderer, camera, landscape, beauty, fogged, mot
   let powder;
   return {
     render() {
-      if (landscape.seasonalGround.puffs.count) {
+      // Prepare the powder pipeline once on the winter start screen.
+      // With no plumes the cleared density is zero and transmission is one.
+      if (landscape.seasonalGround.puffs.count || (!powder && landscape.winter.value)) {
         powder ??= powderPipeline(renderer, camera, beauty, result, landscape, exposure);
         powder.render();
       } else pipeline.render();

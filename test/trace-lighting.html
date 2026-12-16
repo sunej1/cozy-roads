@@ -5,11 +5,12 @@
 <pre></pre>
 <script type="module">
 import { Color, Vector4, Data3DTexture, RGFormat, RepeatWrapping, PlaneGeometry, DataUtils, LinearFilter, DataTexture, RedFormat, FloatType, Vector2, PerspectiveCamera, Vector3, WebGLCoordinateSystem, Matrix4, Scene, HalfFloatType, NearestFilter, NodeMaterial, QuadMesh, RenderTarget, WebGPURenderer } from 'three/webgpu';
-import { getViewPosition, cameraPosition, positionWorld, bool, float, Fn, int, ivec2, Loop, screenUV, texture, uniform, vec2, vec3, vec4 } from 'three/tsl';
+import { SeasonalGround, powderGradients, powderNoise } from '../src/seasonal-ground.js';
+import { pass, mx_noise_float, getViewPosition, cameraPosition, positionWorld, bool, float, Fn, int, ivec2, Loop, screenUV, texture, uniform, vec2, vec3, vec4 } from 'three/tsl';
 import { pressedBladeNormal } from '../src/forest.js';
 import { accumulateSky } from '../src/sky-radiance.js';
 import { plateLight, addPlateLight } from '../src/plate-light.js';
-import { clampFrameLoads, groundDetail, limitDarkFlecks, restoreDetail } from '../src/cinematic.js';
+import { powderPipeline, clampFrameLoads, groundDetail, limitDarkFlecks, restoreDetail } from '../src/cinematic.js';
 import { apertureSpread, diffraction } from '../src/aperture.js';
 import { SOLAR_RADIUS, solarOffset, solarProfile } from '../src/solar-disc.js';
 import { starLight } from '../src/night-sky.js';
@@ -42,6 +43,68 @@ import { makeVoxelTrace } from '../src/voxel-trace.js';
 // Run with the Vite dev server. Testing the compiled fragment shader catches
 // unexpected returns inside a march that a CPU-only volume test cannot see.
 const log = message => document.querySelector('pre').textContent += message + '\n';
+// Exercise both octaves, including seeds near the ends of the lattice
+// and opposite signs on the two axes used to pack each slice.
+async function checkPowderNoise(renderer) {
+  const gradients = powderGradients();
+  const target = new RenderTarget(256, 64, { depthBuffer: false });
+  const material = new NodeMaterial();
+  material.fragmentNode = Fn(() => {
+    const seed = screenUV.x.mul(53.45);
+    const point = vec3(screenUV.y.mul(2).sub(1), 0.17, screenUV.y.mul(-2).add(1))
+      .normalize().mul(2.2).add(seed).toVar();
+    const error = p => powderNoise(gradients, p).sub(mx_noise_float(p)).abs();
+    return vec4(error(point), error(point.mul(2.7)), 0, 0).mul(1000);
+  })();
+  try {
+    renderer.setRenderTarget(target);
+    new QuadMesh(material).render(renderer);
+    const pixels = await renderer.readRenderTargetPixelsAsync(target, 0, 0, 256, 64);
+    if (pixels.some(value => value > 2)) throw new Error('Powder noise differs from MaterialX');
+    log('Powder gradients matched both noise octaves');
+  } finally {
+    renderer.setRenderTarget(null);
+    target.dispose();
+    gradients.value.dispose();
+    material.dispose();
+  }
+}
+
+async function checkPowderBlend(renderer) {
+  const scene = new Scene(), camera = new PerspectiveCamera(55, 1, 0.1, 100);
+  scene.background = new Color(0);
+  const ground = new SeasonalGround(scene, { seed: 1 }, () => 0);
+  const { puffs, puffField } = ground;
+  const beauty = pass(scene, camera, { samples: 0 });
+  const pipeline = powderPipeline(renderer, camera, beauty, beauty.getTextureNode(),
+    { seasonalGround: ground, airTint: vec3(1) });
+  const target = new RenderTarget(64, 64, { depthBuffer: false });
+  const stamp = new Matrix4().makeScale(2, 2, 2).setPosition(0, 0, -3);
+  for (let i = 0; i < 2; i++) {
+    puffs.setMatrixAt(i, stamp);
+    puffField.setXYZ(i, 0.45, 13, 1);
+  }
+  try {
+    renderer.setRenderTarget(target);
+    const sample = async count => {
+      // PassNode updates at most once per animation frame.
+      await new Promise(requestAnimationFrame);
+      puffs.count = count;
+      pipeline.render();
+      const pixels = await renderer.readRenderTargetPixelsAsync(target, 0, 0, 64, 64);
+      return pixels[(32 * 64 + 32) * 4];
+    };
+    const empty = await sample(0), one = await sample(1), two = await sample(2), cleared = await sample(0);
+    if (empty || one < 10 || two <= one || cleared) {
+      throw new Error('Snow plume blending ' + [empty, one, two, cleared]);
+    }
+    log('Snow plumes accumulated after warmup and cleared after settling');
+  } finally {
+    renderer.setRenderTarget(null);
+    for (const resource of [pipeline, beauty, target, puffs, puffs.geometry, puffs.material]) resource.dispose();
+  }
+}
+
 async function checkFrameEdges(renderer) {
   const map = new DataTexture(new Uint8Array([23,0,0,255, 76,0,0,255, 135,0,0,255, 240,0,0,255]), 2, 2);
   map.needsUpdate = true;
@@ -2526,6 +2589,8 @@ try {
       await checkSkyDistribution(renderer);
       await checkStars(renderer);
       await checkCloudCover(renderer);
+      await checkPowderNoise(renderer);
+      await checkPowderBlend(renderer);
       await checkFrameEdges(renderer);
       await checkSparseLighting(renderer);
       await checkBands(renderer);
