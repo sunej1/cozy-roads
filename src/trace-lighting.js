@@ -340,9 +340,31 @@ function readLightingTap(filtered, at) {
   return vec4(tap.rgb, tap.w.abs().negate());
 }
 
+// Store the two original normal components and signed transmission
+// verbatim. All seven layer tests fit exactly in the fourth half float.
+const LEAF = 1, PANE = 2, MARKING = 4, METAL = 8, ROUGH = 16, OPAQUE = 32, POSITIVE = 64;
+function resolveFlags(s, m) {
+  return int(s.z.lessThan(0).select(LEAF, 0).add(m.w.lessThan(0).select(PANE, 0),
+    s.w.lessThan(0).select(MARKING, 0), s.w.greaterThanEqual(1).select(METAL, 0),
+    s.z.greaterThanEqual(3).select(ROUGH, 0), m.w.equal(0).select(OPAQUE, 0),
+    s.w.greaterThan(0).select(POSITIVE, 0)));
+}
+
+function lightingGuide(surface, motion, uv) {
+  const s = surface.sample(uv).level(0).toVar(), m = motion.sample(uv).level(0).toVar();
+  return vec4(s.xy, m.z, float(resolveFlags(s, m)));
+}
+
+export function raySurfaceGuide(surface, motion, shift) {
+  return Fn(() => {
+    const uv = screenUV.mul(screenSize).floor().add(0.5, shift).div(screenSize);
+    return lightingGuide(surface, motion, uv);
+  })();
+}
+
 // Reconstruct the exposure at the current pixel. A bilinear footprint
 // can miss every blade in a tuft of grass, or every face of a thin rail.
-export function resolveLightingStops(filtered, surface, motion, shift, viewZ, drivingCombined, weather, groundCutout, terrain = bool(false), contact = float(0)) {
+export function resolveLightingStops(filtered, surface, motion, shift, viewZ, drivingCombined, weather, groundCutout, terrain = bool(false), contact = float(0), guide = null) {
   return Fn(() => {
     const size = filtered.size().xy.toVec2().toVar();
     const p = screenUV.mul(size).sub(0.5, shift).toVar();
@@ -374,6 +396,15 @@ export function resolveLightingStops(filtered, surface, motion, shift, viewZ, dr
     const blades = drivingCombined.and(groundCutout).and(surface.z.lessThan(0))
       .and(motion.z.greaterThan(0)).and(motion.w.equal(0));
     If(soil.or(blades), () => { nearBody.assign(contact); });
+    // Use the original ray centre including its jitter. Only the response
+    // of the receiving pixel needs to be evaluated at full scene resolution.
+    const guideAt = at => guide ? guide.load(at.toIVec2())
+      : lightingGuide(surface, motion, at.add(0.5, shift).div(size));
+    const flags = resolveFlags(surface, motion).toVar();
+    // Keep panes separate inside the vehicle and paint separate in rain.
+    // A zero mask preserves the transmission-only test in other modes.
+    const mask = int(drivingCombined.select(motion.z.lessThan(0).select(LEAF | PANE, LEAF)
+      .add(weather.rain.equal(0).select(0, MARKING), vehicle.select(METAL, 0)), 0)).toVar();
     If(metal.not(), () => {
       // A patch smaller than a ray cell may have no ground hit at all.
       // Positive depth marks filtered light on a ground cutout. Reuse
@@ -385,28 +416,14 @@ export function resolveLightingStops(filtered, surface, motion, shift, viewZ, dr
         const raw = filtered.load(at.toIVec2()).toVar();
         const tap = vec4(raw.rgb, raw.w.abs().negate());
         const valid = validLightingTap(tap);
-        const uv = at.add(0.5, shift).div(size);
-        const neighbor = surface.sample(uv).toVar();
-        const peer = decodeNormal(neighbor.xy);
+        const data = guideAt(at).toVar();
+        const diff = int(data.w).bitXor(flags).toVar();
         const slope = tap.w.max(limit).sub(z).abs().div(localRange);
-        const alignment = n.dot(peer).max(0).pow4().toVar();
+        const alignment = n.dot(decodeNormal(data.xy)).max(0).pow4().toVar();
         const normalWeight = mix(floor, float(1), alignment);
-        const neighborMotion = motion.sample(uv).toVar();
-        const sameLeaf = surface.z.lessThan(0).equal(neighbor.z.lessThan(0));
-        const samePane = motion.z.greaterThanEqual(0).or(motion.w.lessThan(0).equal(neighborMotion.w.lessThan(0)));
-        // The wet stripe and road share a depth and normal, but can need
-        // opposite exposure changes. Never spread one across the other.
-        const samePaint = weather.rain.equal(0).or(surface.w.lessThan(0).equal(neighbor.w.lessThan(0)));
-        // Separate vehicle paint and metal trim.
-        // Both can share the same depth and nearly the same normal.
-        const sameFinish = vehicle.not().or(surface.w.greaterThanEqual(1).equal(neighbor.w.greaterThanEqual(1)));
-        const sameLayer = motion.z.mul(neighborMotion.z).greaterThanEqual(0)
-          .and(drivingCombined.not().or(sameLeaf.and(samePane).and(samePaint).and(sameFinish)));
-        // The black trim and painted body can both be nonmetallic.
-        // Roughness code 76 starts at 3. Downweight a mismatched
-        // neighbour here and exclude it from the wider search below.
-        const finish = vehicle.and(drivingCombined)
-          .and(surface.z.greaterThanEqual(3).notEqual(neighbor.z.greaterThanEqual(3))).select(0.20, 1);
+        const sameLayer = motion.z.mul(data.z).greaterThanEqual(0).and(diff.bitAnd(mask).equal(0));
+        // Downweight rough trim here and exclude it from the wider search.
+        const finish = vehicle.and(drivingCombined).and(diff.bitAnd(ROUGH).notEqual(0)).select(0.20, 1);
         const ordinary = normalWeight.mul(finish, sameLayer.select(1, 0)).div(slope.pow2().add(1));
         const gap = tap.w.sub(viewZ).abs().div(viewZ.abs().mul(0.07).add(0.06)).toVar();
         const cover = reach.mul(smoothstep(0.8, 2, gap).oneMinus()).div(gap.pow2().add(1));
@@ -449,13 +466,14 @@ export function resolveLightingStops(filtered, surface, motion, shift, viewZ, dr
           const tap = readLightingTap(filtered, at);
           const slope = tap.w.max(limit).sub(z).abs().div(range).toVar();
           If(slope.lessThan(3).and(validLightingTap(tap)), () => {
-            const uv = at.add(0.5, shift).div(size);
-            const neighbor = surface.sample(uv).level(0).toVar(), peer = motion.sample(uv).level(0).toVar();
-            const likePanel = peer.z.lessThan(0).and(surface.z.greaterThanEqual(3).equal(neighbor.z.greaterThanEqual(3)));
-            const valid = panel.select(likePanel, peer.z.greaterThan(0)).and(peer.w.equal(0))
-              .and(neighbor.w.greaterThan(0)).and(neighbor.w.greaterThanEqual(1).equal(metal))
-              .and(neighbor.z.lessThan(0).equal(surface.z.lessThan(0)));
-            const alignment = n.dot(decodeNormal(neighbor.xy)).max(0).pow4().toVar();
+            const data = guideAt(at).toVar();
+            const other = int(data.w).toVar();
+            const diff = other.bitXor(flags).toVar();
+            const valid = panel.select(data.z.lessThan(0).and(diff.bitAnd(ROUGH).equal(0)), data.z.greaterThan(0))
+              .and(other.bitAnd(OPAQUE | POSITIVE).equal(OPAQUE | POSITIVE))
+              .and(diff.bitAnd(LEAF).equal(0))
+              .and(other.bitAnd(METAL).notEqual(0).equal(metal));
+            const alignment = n.dot(decodeNormal(data.xy)).max(0).pow4().toVar();
             const affinity = metal.or(panel).select(alignment.pow4(), alignment.mul(0.36).add(0.64));
             // Favor the same row to avoid dragging the contact shadow
             // down the foreshortened ground behind the rear wheels.
@@ -1255,12 +1273,13 @@ export function makeTraceLighting(renderer, scene, camera, landscape, requestFra
     null, null, { depthBuffer: false });
   // A ray sample belongs to one surface. Resolve depth and normal edges
   // from the current camera before accumulating with motion vectors.
+  const guide = full && rtt(raySurfaceGuide(surface, motion, shift), null, null, { depthBuffer: false });
   const resolved = full && rtt(Fn(() => {
     const result = vec3(0).toVar(), ground = float(0).toVar();
     If(reconstruct.greaterThan(0), () => {
       const cutout = pigment.a.lessThan(0), terrain = terrainLayer(pigment.a);
       const stops = resolveLightingStops(filtered, surface, motion, shift, view.z,
-        drivingCombined, landscape.weather, cutout, terrain, chassisProximity(view));
+        drivingCombined, landscape.weather, cutout, terrain, chassisProximity(view), guide);
       // Carry ground coverage to the detail pass in the spare alpha channel.
       // Only rough soil and grass need the close-range filter. Protect paint,
       // road markings, rain, transparent layers and metallic rail folds.
@@ -1325,6 +1344,7 @@ export function makeTraceLighting(renderer, scene, camera, landscape, requestFra
       near.setResolutionScale(lightingScale);
       wide.setResolutionScale(lightingScale);
       filtered.setResolutionScale(lightingScale);
+      guide.setResolutionScale(lightingScale);
       reconstruct.value = Number(lightingScale < 1);
       if (reconstruct.value && !driving) traceOffset(sampleIndex - 1, shift.value);
       else shift.value.set(0, 0);

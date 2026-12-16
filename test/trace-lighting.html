@@ -32,7 +32,7 @@ import { makeTracePass } from '../src/trace-pass.js';
 import { connectSun, filteredWave, mirrorProjection, waterCoverage, waveNormal } from '../src/trace-water.js';
 import { cameraResponse, makeExposure } from '../src/exposure.js';
 import { makeSoftwareTrace, packTraceBVH, shortRayRanges, SHORT_RAY_FLOATS } from '../src/software-trace.js';
-import { applyLightingStops, canopyConeShare, filterLightingStops, resolveLightingStops, groundSkyShare, lightingStops, pavementNormal, sceneQuery, traceFacing } from '../src/trace-lighting.js';
+import { applyLightingStops, canopyConeShare, filterLightingStops, raySurfaceGuide, resolveLightingStops, groundSkyShare, lightingStops, pavementNormal, sceneQuery, traceFacing } from '../src/trace-lighting.js';
 import { CAR_TRACE_SCALE } from '../src/trace-scene.js';
 import { mistColumns, Weather } from '../src/weather.js';
 import { frontEmission, headlightBounce } from '../src/trace-lamps.js';
@@ -244,6 +244,10 @@ async function checkSparseLighting(renderer) {
   const light = map(), surface = map(), motion = map();
   const enabled = uniform(1);
   const material = new NodeMaterial();
+  const rayData = new RenderTarget(3, 3, { type: HalfFloatType, depthBuffer: false });
+  const rayMaterial = new NodeMaterial();
+  rayMaterial.fragmentNode = raySurfaceGuide(texture(surface), texture(motion), vec2(0));
+  const rayQuad = new QuadMesh(rayMaterial);
   const filtered = filterLightingStops(texture(light), texture(surface), texture(motion), enabled.greaterThan(0));
   material.fragmentNode = vec4(filtered.rgb, filtered.w.mul(-0.125));
   const quad = new QuadMesh(material), target = new RenderTarget(3, 3, { depthBuffer: false });
@@ -437,7 +441,8 @@ async function checkSparseLighting(renderer) {
     // underlying fold shading, even when it is directly under the pixel.
     const ground = uniform(0);
     const stops = resolveLightingStops(texture(light), texture(surface), texture(motion),
-      vec2(0), float(-4), enabled.greaterThan(0), { rain: float(0), fog: float(0) }, ground.greaterThan(0));
+      vec2(0), float(-4), enabled.greaterThan(0), { rain: float(0), fog: float(0) }, ground.greaterThan(0),
+      bool(false), float(0), texture(rayData.texture));
     material.fragmentNode = vec4(stops, 1);
     material.needsUpdate = true;
     for (const mode of ['gap', 'grass', 'history', 'canopy', 'leaf', 'road', 'pane', 'car', 'depth', 'metal', 'invalid', 'off']) {
@@ -456,6 +461,9 @@ async function checkSparseLighting(renderer) {
       }
       for (const map of [light, surface, motion]) map.needsUpdate = true;
       enabled.value = Number(mode !== 'off');
+      renderer.setRenderTarget(rayData);
+      rayQuad.render(renderer);
+      renderer.setRenderTarget(target);
       quad.render(renderer);
       const pixels = await renderer.readRenderTargetPixelsAsync(target, 0, 0, 3, 3);
       const expected = (mode === 'gap' || ground.value) ? 153 : mode === 'metal' ? 153 / Math.hypot(1, 1.15) : 0;
@@ -582,7 +590,7 @@ async function checkSparseLighting(renderer) {
     log('Vehicle gaps isolated from glass, metal, scenery and unrelated depth');
   } finally {
     renderer.setRenderTarget(null);
-    for (const resource of [light, surface, motion, target, material]) resource.dispose();
+    for (const resource of [light, surface, motion, target, material, rayMaterial, rayData]) resource.dispose();
   }
 }
 
