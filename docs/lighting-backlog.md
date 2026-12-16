@@ -14,6 +14,10 @@ Start with the [winter hillside drive](lighting-checks.md) in Combined lighting.
 
 - [ ] **Tree shadows look like dark circles directly beneath the trunks.** Reproduce on the [spring woodland drive](lighting-checks.md). The `47d28a2` recording shows dark ovals beside the car at 4.0–5.8 seconds, particularly under the pale trunks between the car and the road. At 513 m the camera follows the car about 12 m right of center. Check whether the shadow follows the sun direction, canopy shape and terrain slope. Compare matched driving videos at midday and dusk in both open meadows and dense woodland. Look for contact near the trunk, light through canopy gaps and a softer shadow as the distance from the branches increases.
 
+## Near-camera trees
+
+- [ ] On the [summer meadow drive](lighting-checks.md), steer right and then return to the road at about 50 km/h. The camera can pass through two nearby trunks. The lower trunks fade while the crowns remain visible, making the branches appear to float. This also occurs with the original uncropped tree batches. Check the camera clearance fade in `forest.js` before changing shadow or tree visibility distances. Keep a clear view of the road when crossing under low branches.
+
 ## Deferred frame generation
 
 Leave interpolation off by default. The current implementation spends every other animation callback presenting a midpoint while driving. If revisited, measure the real frame rate, generated submissions, displayed frames and steering latency separately. Compare with the same drive and resolution with interpolation off. A drop in rendered FPS alone cannot distinguish scheduling overhead from extra GPU work.
