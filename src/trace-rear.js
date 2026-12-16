@@ -1,5 +1,5 @@
 import { Vector4 } from 'three/webgpu';
-import { If, Loop, float, int, uniform, uniformArray, vec3, vec4 } from 'three/tsl';
+import { If, Loop, float, int, smoothstep, uniform, uniformArray, vec3, vec4 } from 'three/tsl';
 import { traceFunction } from './trace-function.js';
 
 const COUNT = 16;
@@ -49,6 +49,7 @@ export function makeRearLighting(toCar, center, visibility) {
   const integral = (stride, first, shadowed) => traceFunction(([pos, n, view, albedo, f0, rough, glossy]) => {
     const local = toCar.mul(vec4(pos, 1)).xyz.toVar();
     const light = vec3(0).toVar();
+    const tint = vec3(1, 0.012, 0.004);
     If(lenses.element(0).w.greaterThan(0).and(local.z.greaterThan(1)).and(local.length().lessThan(18)), () => {
       const normal = toCar.mul(vec4(n, 0)).xyz.toVar();
       const eye = toCar.mul(vec4(view, 0)).xyz.toVar();
@@ -78,14 +79,27 @@ export function makeRearLighting(toCar, center, visibility) {
           // segment and inhomogeneous fog as the dipped beam.
           let visible = float(1);
           if (shadowed) {
-            const delta = toCar.transpose().mul(vec4(offset, 0)).xyz.toVar();
-            visible = visibility(float(1), pos.add(center, delta), delta.negate());
+            // Bound the entire diffuse return before tracing this stratum.
+            // Each lens represents stride / COUNT of this estimate. Even if
+            // every ray is skipped, the total omitted linear light in any
+            // channel stays below twice the cutoff. Keep direct and glossy
+            // lighting exact, including partial shadows across the lens.
+            const tinted = brdf.mul(tint);
+            const peak = tinted.r.max(tinted.g, tinted.b)
+              .mul(lens.w, COUNT, projected, nl).div(r2.add(0.003));
+            const cutoff = 1 / 65536;
+            const weight = glossy.or(stride.equal(1)).select(1, smoothstep(cutoff, 2 * cutoff, peak)).toVar();
+            visible = float(0).toVar();
+            If(weight.greaterThan(0), () => {
+              const delta = toCar.transpose().mul(vec4(offset, 0)).xyz.toVar();
+              visible.assign(weight.mul(visibility(float(1), pos.add(center, delta), delta.negate())));
+            });
           }
           light.addAssign(brdf.mul(lens.w, float(stride), projected, nl, visible).div(r2.add(0.003)));
         });
       });
     });
-    return light.mul(vec3(1, 0.012, 0.004));
+    return light.mul(tint);
   }, { pos: 'vec3', n: 'vec3', view: 'vec3', albedo: 'vec3', f0: 'vec3', rough: 'float', glossy: 'bool', return: 'vec3' });
   const integrate = integral(step, start, true);
   const fullLens = integral(int(1), int(0), false);
