@@ -261,29 +261,39 @@ export function createWorld(seed = DEFAULT_SEED, elevations) {
     return knot.grade;
   }
 
-  function alignment(s, field) {
-    const station = s / spacing, i = Math.floor(station), t = station - i;
-    const u = 1 - t;
-    return (u ** 3 * knotValue(i - 1, field) + (4 - 6 * t * t + 3 * t ** 3) * knotValue(i, field)
-      + (4 - 6 * u * u + 3 * u ** 3) * knotValue(i + 1, field) + t ** 3 * knotValue(i + 2, field)) / 6;
+  // Nearby terrain and contact queries sample the same 32 m span
+  // repeatedly. Keep its four control values for each spline.
+  function spline(field) {
+    let previous, a, b, c, d;
+    return s => {
+      const station = s / spacing, i = Math.floor(station), t = station - i;
+      if (i !== previous) {
+        a = knotValue(i - 1, field);
+        b = knotValue(i, field);
+        c = knotValue(i + 1, field);
+        d = knotValue(i + 2, field);
+        previous = i;
+      }
+      const u = 1 - t, u3 = u ** 3, t3 = t ** 3;
+      return (u3 * a + (4 - 6 * t * t + 3 * t3) * b
+        + (4 - 6 * u * u + 3 * u3) * c + t3 * d) / 6;
+    };
   }
 
-  function centerX(s) {
-    return alignment(s, 'x');
-  }
+  const centerX = spline('x'), gradeAt = spline('grade');
 
   function crown(lateral) {
     return 0.085 * (1 - (lateral / ROAD_EDGE) ** 2);
   }
 
   function roadHeight(s, lateral = 0) {
-    return alignment(s, 'grade') + crown(lateral);
+    return gradeAt(s) + crown(lateral);
   }
 
   function section(s) {
     const row = landSection(s);
     row.x = centerX(s);
-    row.grade = alignment(s, 'grade');
+    row.grade = gradeAt(s);
     // Rendering and wheels take road-relative offsets. Keep the watershed fixed in world space.
     const shift = row.axis - row.x;
     for (const lake of row.lakes) lake.lateral += shift;

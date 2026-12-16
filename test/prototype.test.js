@@ -45,6 +45,19 @@ test('auto-drive is repeatable and keeps moving past the previous route boundary
   assert.ok(Math.abs(car.distance - 3600) < 1e-7);
 });
 
+test('road position and grade stay independent through reversals and long jumps', () => {
+  const world = createWorld(275);
+  for (const s of [31.99, 32, 32.25, -0.25, -32, 40000, 32.25, 0]) {
+    const fresh = createWorld(275);
+    const height = fresh.roadHeight(s, 1.4), x = fresh.centerX(s);
+    assert.equal(world.centerX(s), x);
+    assert.equal(world.roadHeight(s, 1.4), height);
+    world.roadHeight(s - 200);
+    assert.equal(world.centerX(s), x);
+    assert.equal(world.roadHeight(s, 1.4), height);
+  }
+});
+
 test('the seed fixes the road, all terrain types recur, and lakes close off the roadway', () => {
   assert.equal(parseSeed('?seed=0'), 0);
   assert.equal(parseSeed('?seed=4294967295'), 4294967295);
