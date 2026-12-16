@@ -89,6 +89,8 @@ const pose = new THREE.Object3D();
 const tint = new THREE.Color();
 const up = new THREE.Vector3(0, 1, 0);
 const normal = new THREE.Vector3();
+const tiltAxis = new THREE.Vector3(1, 0, 0);
+const leafRotation = new THREE.Quaternion(), leafTurn = new THREE.Quaternion();
 
 function leafGeometry() {
   // Three rows in texture space follow the midrib. Their third coordinate lifts the rims in meters.
@@ -211,7 +213,7 @@ export class SeasonalGround {
     const lateral = x - this.world.centerX(-z);
     if (Math.abs(lateral) < ROAD_EDGE)
       return this.world.roadHeight(-z, lateral) + 0.07;
-    return this.height(-z, x) + 0.015;
+    return this.height(-z, x, lateral) + 0.015;
   }
 
   groundSlip(i, x, z) {
@@ -568,13 +570,15 @@ export class SeasonalGround {
 
   place(mesh, index, leaf) {
     pose.position.set(leaf.x, leaf.y, leaf.z);
-    pose.quaternion.setFromUnitVectors(up, normal.set(leaf.slopeX, 1, leaf.slopeZ).normalize());
-    pose.rotateY(leaf.yaw);
-    pose.rotateX(leaf.tilt);
+    // Compose in local order without synchronizing Object3D's Euler
+    // angles three times per leaf. Only the instance matrix is consumed.
+    leafRotation.setFromUnitVectors(up, normal.set(leaf.slopeX, 1, leaf.slopeZ).normalize());
+    leafRotation.multiply(leafTurn.setFromAxisAngle(up, leaf.yaw));
+    leafRotation.multiply(leafTurn.setFromAxisAngle(tiltAxis, leaf.tilt));
     // Reuse the seed-derived scale so the fold stays consistent as each leaf tumbles and lands.
     const fold = leafFold(leaf.scale);
     pose.scale.set(leaf.scale * (0.93 - 0.11 * fold), leaf.scale * (1 + 0.42 * fold), leaf.scale);
-    pose.updateMatrix();
+    pose.matrix.compose(pose.position, leafRotation, pose.scale);
     mesh.setMatrixAt(index, pose.matrix);
     const grade = mesh.geometry.attributes.leafGrade;
     if (grade) grade.setXY(index, leaf.airborne ? 0 : clamp(-leaf.slopeX * windX - leaf.slopeZ * windZ, -1, 1), 0);

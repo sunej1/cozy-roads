@@ -11,6 +11,28 @@ const world = {
 };
 const wheel = { pivot: new THREE.Object3D(), halfWidth: 0.13 };
 
+test('a tumbling leaf turns about its own axes on sloped ground', () => {
+  const ground = new SeasonalGround(new THREE.Scene(), world, () => 1);
+  const mesh = ground.litterMesh(1);
+  mesh.boundingSphere = new THREE.Sphere(new THREE.Vector3(), 0);
+  const leaf = { x: 7, y: 1, z: -10, slopeX: -0.4, slopeZ: 0.7, yaw: 1.2, scale: 0.91 };
+  const expected = new THREE.Object3D(), matrix = new THREE.Matrix4(), axis = new THREE.Vector3();
+  for (const tilt of [0.73, -2.5, 0]) {
+    ground.place(mesh, 0, { ...leaf, tilt, airborne: tilt !== 0 });
+    mesh.getMatrixAt(0, matrix);
+    expected.quaternion.setFromUnitVectors(new THREE.Vector3(0, 1, 0),
+      new THREE.Vector3(leaf.slopeX, 1, leaf.slopeZ).normalize());
+    expected.rotateY(leaf.yaw);
+    expected.rotateX(tilt);
+    expected.updateMatrix();
+    for (let i = 0; i < 3; i++) {
+      axis.setFromMatrixColumn(matrix, i).normalize();
+      const reference = new THREE.Vector3().setFromMatrixColumn(expected.matrix, i);
+      assert.ok(axis.distanceTo(reference) < 1e-6);
+    }
+  }
+});
+
 test('warming airborne leaves reuses the batch without spawning a leaf or overwriting live instances', () => {
   const scene = new THREE.Scene(), ground = new SeasonalGround(scene, world, () => 1);
   const camera = new THREE.PerspectiveCamera();

@@ -514,7 +514,7 @@ export class WorldView {
     this.skyTint = uniform(new THREE.Color(0xffffff));
     this.airTint = uniform(new THREE.Color(0xffffff));
     this.night = uniform(0);
-    this.seasonalGround = new SeasonalGround(scene, world, (s,x) => this.surfaceHeight(s,x), assets.leaf);
+    this.seasonalGround = new SeasonalGround(scene, world, (s, x, lateral) => this.surfaceHeight(s, x, lateral), assets.leaf);
     this.snow = new SnowSurface(scene, world, (s,x) => this.surfaceHeight(s,x));
     // The snow skirt and the terrain meet at the same height. Match their
     // sky occlusion there, then transition to the raised surface's lighting.
@@ -814,9 +814,8 @@ export class WorldView {
     this.terrainRevision++;
   }
 
-  surfaceHeight(s, x) {
+  surfaceHeight(s, x, lateral = x - this.world.centerX(s)) {
     const id = Math.floor(s / CHUNK_LENGTH);
-    const lateral = x - this.world.centerX(s);
     const band = terrainBand(lateral);
     const chunk = this.chunks.get(id + ':' + band);
     if (!chunk) return this.world.terrainHeight(s, lateral);
