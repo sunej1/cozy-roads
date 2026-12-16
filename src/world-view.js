@@ -817,7 +817,14 @@ export class WorldView {
   surfaceHeight(s, x, lateral = x - this.world.centerX(s)) {
     const id = Math.floor(s / CHUNK_LENGTH);
     const band = terrainBand(lateral);
-    const chunk = this.chunks.get(id + ':' + band);
+    // Grass, loose leaves and tire contacts query many points in one
+    // tile. A terrain revision invalidates any removed or replaced tile.
+    let chunk = this.heightChunk;
+    if (!chunk || chunk.id !== id || chunk.band !== band || this.heightRevision !== this.terrainRevision) {
+      chunk = this.chunks.get(id + ':' + band);
+      this.heightChunk = chunk;
+      this.heightRevision = this.terrainRevision;
+    }
     if (!chunk) return this.world.terrainHeight(s, lateral);
     const ground = tileSurface(chunk.tile, id, s, x, band);
     const patch = chunk.outcrops.get(Math.floor(x / CHUNK_LENGTH));

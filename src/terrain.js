@@ -213,6 +213,14 @@ export function buildTerrain(world, id, band = 0) {
   return { position, normal, relief, groundOffsets, footslope, index };
 }
 
+// Start each query at the right edge of the interval containing the
+// integer metre. Fractional shoulder offsets still use the exact comparison.
+const roadColumns = new Uint16Array(2 * MAIN_EDGE + 1);
+for (let i = 0, right = 1; i < roadColumns.length; i++) {
+  while (right < TERRAIN_COLUMNS.length - 1 && TERRAIN_COLUMNS[right] <= i - MAIN_EDGE) right++;
+  roadColumns[i] = right;
+}
+
 export function tileSurface(data, id, s, x, band = 0, field = null) {
   const offsets = bandColumns(band);
   const columns = offsets.length;
@@ -220,21 +228,27 @@ export function tileSurface(data, id, s, x, band = 0, field = null) {
   const row = Math.min(rows - 2, Math.floor(local));
   const v = local - row;
   const lateral = x - mix(data.position[row * columns * 3], data.position[(row + 1) * columns * 3], v) + offsets[0];
-  let lo = 1, right = columns - 1;
-  while (lo < right) {
-    const mid = (lo + right) >>> 1;
-    if (offsets[mid] <= lateral) lo = mid + 1;
-    else right = mid;
+  let right;
+  if (band === 0) {
+    const metre = Math.max(-MAIN_EDGE, Math.min(MAIN_EDGE, Math.floor(lateral)));
+    right = roadColumns[metre + MAIN_EDGE];
+    while (right < columns - 1 && offsets[right] <= lateral) right++;
+  } else {
+    const step = offsets[1] - offsets[0];
+    right = Math.max(1, Math.min(columns - 1, Math.floor((lateral - offsets[0]) / step) + 1));
   }
   const left = right - 1;
   const u = Math.max(0, Math.min(1, (lateral - offsets[left]) / (offsets[right] - offsets[left])));
-  const y = field ? (i, j) => field[i * columns + j] : (i, j) => data.position[(i * columns + j) * 3 + 1];
-  const b = y(row, right);
-  const c = y(row + 1, left);
+  const values = field ?? data.position;
+  const stride = field ? 1 : 3;
+  const start = (row * columns + left) * stride + (field ? 0 : 1);
+  const next = start + columns * stride;
+  const b = values[start + stride];
+  const c = values[next];
   if (u + v <= 1) {
-    const a = y(row, left);
+    const a = values[start];
     return a + (b - a) * u + (c - a) * v;
   }
-  const d = y(row + 1, right);
+  const d = values[next + stride];
   return d + (c - d) * (1 - u) + (b - d) * (1 - v);
 }

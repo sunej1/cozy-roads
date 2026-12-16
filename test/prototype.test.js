@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import test from 'node:test';
 import { readFileSync } from 'node:fs';
 import { CHUNK_LENGTH, drive, newCarState, spawnStation, roadBend, restrictedPassing, ROAD_EDGE, LANE_CENTER, surfaceAt, TOUR_SPEED } from '../src/route.js';
-import { bandBounds, buildTerrain, buildWater, gravelWidth, terrainBand, tileSurface, TERRAIN_COLUMNS } from '../src/terrain.js';
+import { bandBounds, bandColumns, buildTerrain, buildWater, gravelWidth, terrainBand, tileSurface, TERRAIN_COLUMNS } from '../src/terrain.js';
 import { createWorld as seededWorld, DEFAULT_SEED, parseSeed, REGION_LENGTH } from '../src/world.js';
 import { carveBedrock } from '../src/highlands.js';
 import { updateOutcrops } from '../src/outcrops.js';
@@ -288,6 +288,51 @@ test('mixed-detail mountain clusters share their actual drawn edges with each ot
   }
   assert.deepEqual(northEdge(west, 7, 1), northEdge(next, 0, 2));
   assert.deepEqual(northEdge(west, 7, 2), northEdge(mountainPage(world, 1, 0, 16), 0, 0));
+});
+
+test('terrain queries follow fractional shoulders and both outer bands for height and ground cover', () => {
+  for (const band of [-1, 0, 1]) {
+    const offsets = bandColumns(band);
+    // Alternate values at adjacent columns so the wrong interval changes the answer.
+    const position = new Float32Array(6 * offsets.length);
+    const cover = new Float32Array(2 * offsets.length);
+    for (let i = 0; i < cover.length; i++) {
+      position[i * 3] = offsets[i % offsets.length];
+      cover[i] = (i % offsets.length) % 2;
+      position[i * 3 + 1] = 10 - cover[i];
+    }
+    const tile = { position };
+    for (let i = 1; i < offsets.length; i++) {
+      for (const t of [0.25, 0.75]) {
+        const x = offsets[i - 1] + t * (offsets[i] - offsets[i - 1]);
+        const expected = i % 2 ? t : 1 - t;
+        assert.ok(Math.abs(tileSurface(tile, -1, -126, x, band) - (10 - expected)) < 1e-9);
+        assert.ok(Math.abs(tileSurface(tile, -1, -126, x, band, cover) - expected) < 1e-9);
+      }
+    }
+  }
+});
+
+test('surface queries drop cached tiles on removal and replacement', () => {
+  const chunks = new Map(), world = { centerX: () => 0, terrainHeight: () => -1 };
+  const view = { chunks, world, terrainRevision: 0 };
+  const height = () => WorldView.prototype.surfaceHeight.call(view, 1, 0);
+  function install(y) {
+    const position = new Float32Array(6 * TERRAIN_COLUMNS.length);
+    for (let i = 0; i < position.length; i += 3) {
+      position[i] = TERRAIN_COLUMNS[(i / 3) % TERRAIN_COLUMNS.length];
+      position[i + 1] = y;
+    }
+    chunks.set('0:0', { id: 0, band: 0, tile: { position }, outcrops: new Map() });
+    view.terrainRevision++;
+  }
+  install(10);
+  assert.equal(height(), 10);
+  install(20);
+  assert.equal(height(), 20);
+  chunks.clear();
+  view.terrainRevision++;
+  assert.equal(height(), -1);
 });
 
 test('cliff relief cuts and raises drawn terrain while preserving shores and ground contact', async () => {
