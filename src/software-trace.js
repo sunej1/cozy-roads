@@ -13,7 +13,10 @@ const GRID = 32, STEP = 128 / GRID;
 export const SHORT_RAY_FLOATS = 2 * GRID ** 3;
 // The destination is the zero-filled suffix of a fresh material buffer.
 export function shortRayRanges(mesh, ranges) {
-  const interior = new Uint16Array(GRID ** 3);
+  // Count interior box overlaps with two updates per row.
+  // A decrement just beyond the last column cancels the increment
+  // before the next row. The sentinel also closes the final row.
+  const interior = new Int32Array(GRID ** 3 + 1);
   const low = v => Math.max(0, Math.floor((v + 64 - 2.51) / STEP));
   const high = v => Math.min(GRID - 1, Math.floor((v + 64 + 2.51) / STEP));
   for (let p = 0; p < mesh.length;) {
@@ -21,14 +24,23 @@ export function shortRayRanges(mesh, ranges) {
     const y0 = low(mesh[p+1]), y1 = high(mesh[p+5]);
     const z0 = low(mesh[p+2]), z1 = high(mesh[p+6]);
     const leaf = mesh[p+7], escape = mesh[p+3];
-    for (let z = z0; z <= z1; z++) {
-      for (let y = y0; y <= y1; y++) {
-        const row = GRID * (y + GRID * z);
-        for (let i = row + x0; i <= row + x1; i++) {
-          if (leaf) {
-            if (!ranges[2*i+1]) ranges[2*i] = p / 4;
-            ranges[2*i+1] = escape;
-          } else if (interior[i] < 256) interior[i]++;
+    if (x0 <= x1 && y0 <= y1) {
+      const width = x1 - x0 + 1;
+      for (let z = z0; z <= z1; z++) {
+        const start = x0 + GRID * (y0 + GRID * z);
+        const stop = x0 + GRID * (y1 + GRID * z);
+        if (leaf) {
+          for (let row = 2 * start; row <= 2 * stop; row += 2 * GRID) {
+            for (let i = row; i < row + 2 * width; i += 2) {
+              if (!ranges[i+1]) ranges[i] = p / 4;
+              ranges[i+1] = escape;
+            }
+          }
+        } else {
+          for (let row = start; row <= stop; row += GRID) {
+            interior[row]++;
+            interior[row + width]--;
+          }
         }
       }
     }
@@ -36,8 +48,10 @@ export function shortRayRanges(mesh, ranges) {
   }
   // A visited interior can expose up to four children. Preserve the
   // original 1024-iteration cutoff wherever exhaustion is possible.
-  for (let i = 0; i < interior.length; i++) {
-    if (interior[i] < 256) continue;
+  let count = 0;
+  for (let i = 0; i < GRID ** 3; i++) {
+    count += interior[i];
+    if (count < 256) continue;
     ranges[2*i] = 0;
     ranges[2*i+1] = mesh.length / 4;
   }

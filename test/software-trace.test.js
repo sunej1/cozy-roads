@@ -115,6 +115,23 @@ test('a dense short ray keeps the full traversal budget', () => {
   assert.equal(ranges[i+1], tree.length / 4);
 });
 
+test('dense intervals end at the last column without spilling into the next row', () => {
+  const faces = [];
+  // A dense cluster at +X reaches the end of a row. The next row
+  // starts with an isolated triangle in the last slice.
+  for (let i = 0; i < 4096; i++) faces.push(61, -2, 62, 64, -2, 62, 62, -2, 63, 1, 1, 1);
+  faces.push(-62, 6, 62, -61, 6, 62, -62, 6, 63, 1, 1, 1);
+  const tree = packTraceBVH(new Float32Array(faces), Infinity, undefined, true);
+  const ranges = new Float32Array(SHORT_RAY_FLOATS);
+  shortRayRanges(tree, ranges);
+  const dense = 2 * (31 + 32 * (16 + 32 * 31));
+  assert.equal(ranges[dense], 0);
+  assert.equal(ranges[dense+1], tree.length / 4);
+  assert.ok(ranges[dense+2] > 0);
+  assert.ok(ranges[dense+3] > ranges[dense+2]);
+  assert.equal(ranges[dense+2*16+1], 0);
+});
+
 test('long vehicle panels split along their centres and visit the exterior first', () => {
   // Alternating near and far panels have identical X spans. Splitting
   // on the longest edge gives both children the full depth of the car.
