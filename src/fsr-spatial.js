@@ -1,5 +1,5 @@
-import { RenderPipeline } from 'three/webgpu';
-import { Fn, float, ivec2, rtt, screenUV, vec2, vec3, vec4 } from 'three/tsl';
+import { HalfFloatType, RenderPipeline, RenderTarget } from 'three/webgpu';
+import { Fn, float, ivec2, mix, rtt, screenUV, smoothstep, texture, uniform, vec2, vec3, vec4 } from 'three/tsl';
 
 // AMD FidelityFX Super Resolution 1, adapted to Three.js TSL.
 // The original copyright and license are in public/fsr-license.txt.
@@ -89,13 +89,56 @@ export function fsrRcas(input, sharpness = 0.5) {
   })();
 }
 
-export function spatialFinish(renderer, scene) {
+// Optional temporal AA at input resolution, before the two spatial FSR filters.
+// Clamp reprojected colour to the current neighbourhood and reject large
+// differences at newly visible edges. Streaks have no reliable velocity.
+export function stabilizeInput(display, motion, previous, ready) {
+  return Fn(() => {
+    const { tap } = fsrPixel(display);
+    const center = tap(0, 0);
+    const a = tap(-1, 0), b = tap(0, 1), c = tap(0, -1), d = tap(1, 0);
+    const ring = a.add(b, c, d).mul(0.25).toVar();
+    const mean = center.add(ring.mul(4)).mul(0.2).toVar();
+    const sigma = center.pow2().add(a.pow2(), b.pow2(), c.pow2(), d.pow2())
+      .mul(0.2).sub(mean.pow2()).max(0).sqrt().toVar();
+    const v = motion.sample(screenUV).toVar();
+    const uv = screenUV.sub(v.xy.mul(vec2(0.5, -0.5))).toVar();
+    const old = previous.sample(uv).rgb.toVar();
+    const range = sigma.mul(0.95).add(0.002);
+    const clipped = old.clamp(mean.sub(range), mean.add(range)).toVar();
+    const delta = old.sub(clipped).abs();
+    const trust = smoothstep(0.02, 0.28, delta.x.max(delta.y, delta.z)).oneMinus().mul(ready, 0.73);
+    const inside = uv.greaterThanEqual(0).all().and(uv.lessThanEqual(1).all());
+    const weight = inside.and(v.w.equal(0)).select(trust, 0);
+    return vec4(mix(mix(center, ring, 0.10), clipped, weight), 1);
+  })();
+}
+
+export function spatialFinish(renderer, scene, motion = null) {
   // Apply the same film response, tone map and transfer function exactly once.
   // Both filters operate on display values, as does the frame interpolator.
   const display = rtt(scene.renderOutput(renderer.toneMapping, renderer.outputColorSpace).saturate(),
     null, null, { depthBuffer: false });
-  const enlarged = rtt(fsrEasu(display), null, null, { depthBuffer: false });
-  const output = new RenderPipeline(renderer, fsrRcas(enlarged));
+  const history = motion && new RenderTarget(1, 1, { type: HalfFloatType, depthBuffer: false });
+  const ready = uniform(0);
+  const input = history
+    ? rtt(stabilizeInput(display, motion, texture(history.texture), ready), null, null, { depthBuffer: false })
+    : display;
+  const enlarged = rtt(fsrEasu(input), null, null, { depthBuffer: false });
+  const output = new RenderPipeline(renderer, fsrRcas(enlarged, history ? 0.05 : 0.5));
   output.outputColorTransform = false;
-  return { render(scale) { display.setResolutionScale(scale); output.render(); } };
+  return {
+    render(scale, continuous) {
+      display.setResolutionScale(scale);
+      if (history) {
+        const w = Math.floor(renderer.domElement.width * scale);
+        const h = Math.floor(renderer.domElement.height * scale);
+        ready.value = Number(continuous && w === history.width && h === history.height);
+        history.setSize(w, h);
+        input.setResolutionScale(scale);
+      }
+      output.render();
+      if (history) renderer.copyTextureToTexture(input.value, history.texture);
+    },
+  };
 }

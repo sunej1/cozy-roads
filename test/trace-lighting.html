@@ -11,7 +11,7 @@ import { pressedBladeNormal } from '../src/forest.js';
 import { accumulateSky } from '../src/sky-radiance.js';
 import { plateLight, addPlateLight } from '../src/plate-light.js';
 import { powderPipeline, clampFrameLoads, detailFade, groundDetail, limitDarkFlecks, restoreDetail } from '../src/cinematic.js';
-import { fsrEasu, fsrRcas } from '../src/fsr-spatial.js';
+import { fsrEasu, fsrRcas, stabilizeInput } from '../src/fsr-spatial.js';
 import { apertureSpread, diffraction } from '../src/aperture.js';
 import { SOLAR_RADIUS, solarOffset, solarProfile } from '../src/solar-disc.js';
 import { starLight } from '../src/night-sky.js';
@@ -108,6 +108,43 @@ async function checkPowderBlend(renderer) {
   } finally {
     renderer.setRenderTarget(null);
     for (const resource of [pipeline, beauty, target, puffs, puffs.geometry, puffs.material]) resource.dispose();
+  }
+}
+
+async function checkSpatialHistory(renderer) {
+  const pixels = new Uint8Array(9 * 9 * 4).fill(100);
+  const index = (4 * 9 + 3) * 4;
+  pixels.fill(160, index, index + 3);
+  const source = new DataTexture(pixels, 9, 9);
+  const vectors = new DataTexture(new Uint8Array(4), 1, 1);
+  const history = new DataTexture(new Uint8Array(4).fill(100), 1, 1);
+  const ready = uniform(0);
+  source.needsUpdate = true;
+  const target = new RenderTarget(9, 9);
+  const material = new NodeMaterial();
+  material.fragmentNode = stabilizeInput(texture(source), texture(vectors), texture(history), ready);
+  const quad = new QuadMesh(material);
+  try {
+    renderer.setRenderTarget(target);
+    async function sample(valid, x, streak, old) {
+      ready.value = valid;
+      vectors.image.data.set([x, 0, 0, streak]);
+      vectors.needsUpdate = true;
+      history.image.data.fill(old);
+      history.needsUpdate = true;
+      quad.render(renderer);
+      return (await renderer.readRenderTargetPixelsAsync(target, 0, 0, 9, 9))[index];
+    }
+    const fresh = await sample(0, 0, 0, 100), stable = await sample(1, 0, 0, 100);
+    const rejected = [await sample(1, 255, 0, 100), await sample(1, 0, 255, 100), await sample(1, 0, 0, 0)];
+    if (Math.abs(fresh - 154) > 1 || Math.abs(stable - 115) > 2 ||
+        rejected.some(x => Math.abs(x - fresh) > 1)) {
+      throw new Error('FSR input history ' + [fresh, stable, ...rejected]);
+    }
+    log('FSR input AA rejected stale colour, streaks and offscreen history');
+  } finally {
+    renderer.setRenderTarget(null);
+    for (const resource of [material, source, vectors, history, target]) resource.dispose();
   }
 }
 
@@ -2643,7 +2680,10 @@ try {
       await checkPowderNoise(renderer);
       await checkPowderBlend(renderer);
       await checkFrameEdges(renderer);
-      if (renderer.backend.isWebGPUBackend) await checkSpatialUpscaling(renderer);
+      if (renderer.backend.isWebGPUBackend) {
+        await checkSpatialUpscaling(renderer);
+        await checkSpatialHistory(renderer);
+      }
       await checkSparseLighting(renderer);
       await checkBands(renderer);
       await checkDetail(renderer);

@@ -399,7 +399,7 @@ function showLightingMode() {
 
 function switchUpscaling() {
   const url = new URL(location.href);
-  if (ui.upscaling.value === 'fsr1') url.searchParams.set('upscale', 'fsr1');
+  if (ui.upscaling.value !== 'taau') url.searchParams.set('upscale', ui.upscaling.value);
   else url.searchParams.delete('upscale');
   history.replaceState(history.state, '', url);
   resetGeneration();
@@ -678,7 +678,7 @@ function renderStandard() {
 async function renderTraced() {
   const cinematicTrace = ui.quality.value === 'cinematic';
   const presented = await traceLighting.render(ui.lighting.value, model, cinematicTrace, isMoving(),
-    mode === 'driving' && generationEnabled(), ui.upscaling.value === 'fsr1');
+    mode === 'driving' && generationEnabled(), ui.upscaling.value);
   if (isMoving() || needsRender) return;
 
   // A rejected frame clears the history. Restart the still sequence from
@@ -981,7 +981,8 @@ async function initialize() {
   for (const option of [...ui.lighting.options].slice(1)) option.disabled = !canTrace;
   if (!canTrace) ui.lighting.title = 'Traced lighting requires floating-point render targets.';
   if (canTrace && ['software', 'voxel', 'hybrid'].includes(query.get('lighting'))) ui.lighting.value = query.get('lighting');
-  if (query.get('upscale') === 'fsr1') ui.upscaling.value = 'fsr1';
+  const upscale = query.get('upscale');
+  if (Array.from(ui.upscaling.options).some(option => option.value === upscale)) ui.upscaling.value = upscale;
   if (query.get('framegen') === '1') ui.framegen.value = 'on';
   showLightingMode();
   ui.haze.value = query.get('haze') === 'off' ? 'off' : 'on';

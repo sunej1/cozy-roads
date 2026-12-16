@@ -2,7 +2,7 @@ import { spatialFinish } from './fsr-spatial.js';
 import { distantShading } from './distant-shading.js';
 import { apertureSpread, diffraction } from './aperture.js';
 import { cameraResponse } from './exposure.js';
-import { RenderPipeline } from 'three/webgpu';
+import { Matrix4, RenderPipeline } from 'three/webgpu';
 import { Fn, If, color, context, float, ivec2, mix, mrt, normalView, output, pass, perspectiveDepthToViewZ, rtt, screenUV, texture, uniform, velocity, vec2, vec3, vec4 } from 'three/tsl';
 import { bloom } from 'three/addons/tsl/display/BloomNode.js';
 import { godrays } from 'three/addons/tsl/display/GodraysNode.js';
@@ -230,20 +230,28 @@ export function cinematicFinish(renderer, camera, landscape, beauty, fogged, mot
   })() : mix(resolve.rgb, base.rgb.add(highlight), motion.w);
   const result = vec4(traced ? cameraResponse(scene, exposure, landscape.night) : scene, 1);
   const pipeline = new RenderPipeline(renderer, result);
-  let powder, spatial, spatialPowder, sceneScale = 1, useSpatial = false;
+  const spatial = new Map();
+  const projection = new Matrix4();
+  const pattern = [[0.125, -0.375], [0.375, 0.125], [-0.125, 0.375], [-0.375, -0.125]];
+  let powder, lastFinish, phase = 0, sceneScale = 1, useSpatial = false, stabilize = false;
   return {
     render() {
       if (useSpatial) {
-        const current = () => vec4(cameraResponse(composite.rgb, exposure, landscape.night), 1);
-        if (landscape.seasonalGround.puffs.count || (!spatialPowder && landscape.winter.value)) {
-          spatialPowder ??= spatialFinish(renderer, powderComposite(camera, beauty, current(), landscape, exposure));
-          spatialPowder.render(sceneScale);
-        } else {
-          spatial ??= spatialFinish(renderer, current());
-          spatial.render(sceneScale);
+        const plain = stabilize ? 'stable' : 'fast';
+        const powderKey = plain + '-powder';
+        const snow = landscape.seasonalGround.puffs.count > 0 || (landscape.winter.value && !spatial.has(powderKey));
+        const key = snow ? powderKey : plain;
+        if (!spatial.has(key)) {
+          const current = vec4(cameraResponse(composite.rgb, exposure, landscape.night), 1);
+          const colour = snow ? powderComposite(camera, beauty, current, landscape, exposure) : current;
+          spatial.set(key, spatialFinish(renderer, colour, stabilize ? motion : null));
         }
+        const finish = spatial.get(key);
+        finish.render(sceneScale, lastFinish === finish);
+        lastFinish = finish;
         return;
       }
+      lastFinish = undefined;
       // Prepare the powder pipeline once on the winter start screen.
       // With no plumes the cleared density is zero and transmission is one.
       if (landscape.seasonalGround.puffs.count || (!powder && landscape.winter.value)) {
@@ -254,13 +262,25 @@ export function cinematicFinish(renderer, camera, landscape, beauty, fogged, mot
     // A separate trace pass needs the same Halton offset before the final
     // resolve. Only the resolve advances the jitter sequence.
     jitter(scale = 1) {
-      // Spatial upscaling has no history to cancel a changing subpixel offset.
-      if (useSpatial) return;
-      resolve.setViewOffset(Math.floor(renderer.domElement.width * scale), Math.floor(renderer.domElement.height * scale));
+      const w = Math.floor(renderer.domElement.width * scale);
+      const h = Math.floor(renderer.domElement.height * scale);
+      if (!useSpatial) return resolve.setViewOffset(w, h);
+      if (!stabilize) return;
+      // Keep the subpixel sampling pattern out of the motion vectors.
+      camera.updateProjectionMatrix();
+      velocity.setProjectionMatrix(projection.copy(camera.projectionMatrix));
+      const [dx, dy] = pattern[phase];
+      phase = (phase + 1) % pattern.length;
+      camera.setViewOffset(w, h, dx, dy, w, h);
     },
-    resetHistory() { resolve.setSize(1, 1); },
-    setScale(scale, spatialRequested = false) {
-      useSpatial = spatialRequested && scale < 1;
+    resetHistory() {
+      resolve.setSize(1, 1);
+      lastFinish = undefined;
+      phase = 0;
+    },
+    setScale(scale, upscaling = 'taau') {
+      useSpatial = upscaling !== 'taau' && scale < 1;
+      stabilize = upscaling === 'fsr1-aa';
       sceneScale = scale;
       strength.value = Math.min(0.88, (1 - scale) * 2.7);
       if (star) star.setResolutionScale(scale < 1 ? scale * 0.4 : 1);
