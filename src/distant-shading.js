@@ -1,4 +1,5 @@
-import { BackSide, DepthTexture, HalfFloatType, Matrix4, Mesh, MeshBasicNodeMaterial, RenderTarget,
+import { visibleCrowns } from './tree-casters.js';
+import { Frustum, BackSide, DepthTexture, HalfFloatType, Matrix4, Mesh, MeshBasicNodeMaterial, RenderTarget,
   RendererUtils, Vector3, Vector4 } from 'three/webgpu';
 import { cameraPosition, cameraViewMatrix, float, perspectiveDepthToViewZ, positionWorld, texture,
   uniform, vec2, vec4, viewZToPerspectiveDepth } from 'three/tsl';
@@ -77,6 +78,7 @@ export function distantShading(renderer, scene, camera, landscape) {
   }
   const state = {}, screen = terrainScreen(), changed = [];
   let previous, lastTime, count = 0;
+  const forest = [], view = new Frustum(), matrix = new Matrix4();
   function move(mesh, layer) {
     changed.push(mesh);
     mesh.layers.set(layer);
@@ -137,9 +139,26 @@ export function distantShading(renderer, scene, camera, landscape) {
       offset.value.subVectors(camera.position, source.position);
       backdrop.position.copy(camera.position);
       backdrop.visible = true;
+      camera.updateMatrixWorld();
+      view.setFromProjectionMatrix(matrix.multiplyMatrices(camera.projectionMatrix, camera.matrixWorldInverse), camera.coordinateSystem, camera.reversedDepth);
+      for (const { broadleaves } of landscape.chunks.values()) {
+        // The lake and puddle cameras still need the complete forest.
+        for (const batch of broadleaves) {
+          const record = visibleCrowns(batch, view, replay);
+          if (!record) continue;
+          record.mask = batch.layers.mask;
+          forest.push(record);
+          batch.layers.set(reflected);
+        }
+      }
       camera.layers.enable(replay);
     },
     end() {
+      for (const { batch, mask, copy } of forest) {
+        batch.layers.mask = mask;
+        copy.visible = false;
+      }
+      forest.length = 0;
       camera.layers.disable(replay);
       backdrop.visible = false;
       landscape.skyLight.layers.disable(distant);

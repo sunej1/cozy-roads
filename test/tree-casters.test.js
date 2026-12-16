@@ -1,9 +1,45 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { BoxGeometry, DirectionalLight, Group, InstancedMesh, Matrix4, PerspectiveCamera, Vector3 } from 'three/webgpu';
-import { CASTER_LAYER, shadowReceivers, updateTreeCasters } from '../src/tree-casters.js';
+import { BoxGeometry, Color, DirectionalLight, Frustum, Group, InstancedMesh, Matrix4, PerspectiveCamera, PlaneGeometry, Vector3 } from 'three/webgpu';
+import { CASTER_LAYER, shadowReceivers, updateTreeCasters, visibleCrowns } from '../src/tree-casters.js';
 
 const right = new Vector3(1, 0, 0), up = new Vector3(0, 1, 0);
+
+test('the driving view packs only visible crowns without changing the source forest', () => {
+  const mesh = new InstancedMesh(new BoxGeometry(1, 1, 1), undefined, 4);
+  new Group().add(mesh);
+  // The second tree touches the left edge only at full sway.
+  for (const [i, x] of [-25, -12.5, 0, 25].entries()) {
+    mesh.setMatrixAt(i, new Matrix4().makeTranslation(x, 0, -10));
+    mesh.setColorAt(i, new Color(i, 1, 1));
+  }
+  const camera = new PerspectiveCamera(90, 1, 0.25, 60);
+  const cull = x => {
+    camera.position.x = x;
+    camera.updateMatrixWorld();
+    const clip = new Matrix4().multiplyMatrices(camera.projectionMatrix, camera.matrixWorldInverse);
+    return visibleCrowns(mesh, new Frustum().setFromProjectionMatrix(clip), 5);
+  };
+  const before = mesh.instanceMatrix.array.slice();
+  const { copy } = cull(0);
+  assert.equal(copy.count, 2);
+  assert.equal(copy.instanceMatrix.array[12], -12.5);
+  assert.equal(copy.instanceColor.getX(0), 1);
+  assert.equal(copy.instanceColor.getX(1), 2);
+  assert.ok(copy.layers.isEnabled(5) && !copy.layers.isEnabled(0));
+  const version = copy.instanceMatrix.version;
+  assert.equal(cull(0).copy, copy);
+  assert.equal(copy.instanceMatrix.version, version);
+  cull(25);
+  assert.equal(copy.count, 1);
+  assert.equal(copy.instanceMatrix.array[12], 25);
+  assert.equal(copy.instanceColor.getX(0), 3);
+  assert.equal(mesh.count, 4);
+  assert.deepEqual(mesh.instanceMatrix.array, before);
+  assert.equal(mesh.instanceColor.getX(0), 0);
+  mesh.geometry = new PlaneGeometry();
+  assert.equal(cull(0), undefined);
+});
 
 test('trees outside the driver view can shade the road without submitting the entire forest', () => {
   const mesh = new InstancedMesh(new BoxGeometry(2, 6, 2).translate(0, 3, 0), undefined, 4);

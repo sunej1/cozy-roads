@@ -7,6 +7,57 @@ export const CASTER_LAYER = 6;
 const batches = new WeakMap();
 const matrix = new Matrix4(), sphere = new Sphere();
 
+const views = new WeakMap();
+
+// Include the 0.51 m scaled wind bend and the 0.55 m crown displacement.
+function treeBounds(geometry, swaying) {
+  sphere.copy(geometry.boundingSphere);
+  if (swaying) sphere.radius += 0.53;
+  sphere.applyMatrix4(matrix);
+  if (swaying) sphere.radius += 0.6;
+}
+
+// Broadleaf transforms and tints are fixed at planting. Their material
+// reprojects the drawn position, so compacting the visible instances
+// cannot pair a tree with a different tree's previous transform.
+export function visibleCrowns(batch, view, layer) {
+  const g = batch.geometry;
+  if (!batch.visible || !batch.count || g.type === 'PlaneGeometry' || !batch.instanceColor) return;
+  if (!view.intersectsObject(batch)) return;
+  let record = views.get(batch);
+  if (!record) {
+    const copy = new InstancedMesh(g, batch.material, batch.instanceMatrix.count);
+    copy.instanceColor = batch.instanceColor.clone();
+    copy.boundingSphere = batch.boundingSphere;
+    copy.layers.set(layer);
+    copy.receiveShadow = batch.receiveShadow;
+    batch.parent.add(copy);
+    record = { batch, copy, ids: new Int32Array(batch.instanceMatrix.count).fill(-1) };
+    views.set(batch, record);
+  }
+  const { copy, ids } = record;
+  copy.geometry = g;
+  copy.material = batch.material;
+  if (!g.boundingSphere) g.computeBoundingSphere();
+  let n = 0, dirty = false;
+  for (let i = 0; i < batch.count; i++) {
+    batch.getMatrixAt(i, matrix);
+    treeBounds(g, true);
+    if (!view.intersectsSphere(sphere)) continue;
+    if (ids[n] !== i) {
+      ids[n] = i;
+      copy.setMatrixAt(n, matrix);
+      copy.instanceColor.copyAt(n, batch.instanceColor, i);
+      dirty = true;
+    }
+    n++;
+  }
+  copy.count = n;
+  copy.visible = n > 0;
+  if (dirty) copy.instanceMatrix.needsUpdate = copy.instanceColor.needsUpdate = true;
+  return record;
+}
+
 // A tree outside the view can cast a shadow into it. Test the sphere
 // swept away from the sun as far as the last possible receiver. A side
 // plane can reject it only if both ends of the sweep lie outside.
@@ -67,15 +118,12 @@ export function updateTreeCasters(source, target, right, up, radius, reachesView
   batch.material = source.material;
   const geometry = source.geometry;
   if (!geometry.boundingSphere) geometry.computeBoundingSphere();
-  // Bound the 0.51 m scaled wind bend and 0.55 m crown displacement.
   const swaying = !!geometry.userData.crownCenters;
   let count = 0;
   for (let i = 0; i < source.count; i++) {
     source.getMatrixAt(i, matrix);
-    sphere.copy(geometry.boundingSphere);
-    if (swaying) sphere.radius += 0.53;
-    sphere.applyMatrix4(matrix);
-    const bound = sphere.radius + (swaying ? 0.6 : 0);
+    treeBounds(geometry, swaying);
+    const bound = sphere.radius;
     const extent = radius + bound;
     const delta = sphere.center.sub(target);
     if (Math.abs(delta.dot(right)) > extent || Math.abs(delta.dot(up)) > extent) continue;
