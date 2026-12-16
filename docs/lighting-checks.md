@@ -1,5 +1,7 @@
 # Lighting checks while driving
 
+The fullscreen target is 30 rendered FPS with both Fog and Rain off. Test every season and time of day, including clear nights with headlights. Keep distance haze and winter snow in scope. Record any runs with Fog or Rain enabled separately as experimental weather checks.
+
 Include a manual off-road run alongside the on-road run. Auto-drive keeps the car on the road. Use the Wayfarer, Cinematic quality and Combined lighting for these routes.
 
 | Route | Seed | Start in metres | Time | Turn | Watch for |
@@ -9,7 +11,9 @@ Include a manual off-road run alongside the on-road run. Auto-drive keeps the ca
 | Spring woodland | 83472 | 485 | Dawn | Right | Circular dark patches at the base of trunks near 501–524 m, grass in tree shade and roadside posts |
 | Autumn woodland | 83472 | 465 | Dusk | Left | Orange and gold crowns, headlights on leaf litter, flicker at the guardrail and tree trunks |
 | Winter hillside | 83472 | 1250 | Dawn | Right | First powder spray at the road edge, terrain shadows, tire tracks and snow highlights |
-| Summer hillside with rain and fog | 83472 | 3426 | Night | Left | Headlight reach on the slope, taillights, fog and reflections on wet grass |
+| Summer hillside | 83472 | 3426 | Night | Left | Headlight reach, taillights and shadows on the slope |
+| Spring pines | 275 | 3440 | Dusk | Left | Crown detail and the transition from the shoulder to the forest floor |
+| Experimental summer hillside with rain and fog | 83472 | 3426 | Night | Left | Headlight reach on the slope, taillights, fog and reflections on wet grass |
 
 Start on pavement, accelerate toward 50 km/h and steer across the gravel. Aim for about 13 m from the road center. Follow the slope for a few seconds and return to pavement. Check the game's surface label during the excursion. A run that reaches only gravel misses the grass and snow cases. Include a faster run when testing light volume updates.
 
