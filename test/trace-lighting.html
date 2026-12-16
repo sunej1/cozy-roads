@@ -11,6 +11,7 @@ import { pressedBladeNormal } from '../src/forest.js';
 import { accumulateSky } from '../src/sky-radiance.js';
 import { plateLight, addPlateLight } from '../src/plate-light.js';
 import { powderPipeline, clampFrameLoads, detailFade, groundDetail, limitDarkFlecks, restoreDetail } from '../src/cinematic.js';
+import { fsrEasu, fsrRcas } from '../src/fsr-spatial.js';
 import { apertureSpread, diffraction } from '../src/aperture.js';
 import { SOLAR_RADIUS, solarOffset, solarProfile } from '../src/solar-disc.js';
 import { starLight } from '../src/night-sky.js';
@@ -107,6 +108,43 @@ async function checkPowderBlend(renderer) {
   } finally {
     renderer.setRenderTarget(null);
     for (const resource of [pipeline, beauty, target, puffs, puffs.geometry, puffs.material]) resource.dispose();
+  }
+}
+
+async function checkSpatialUpscaling(renderer) {
+  // Odd input sizes and a noninteger scale exercise the negative taps at
+  // the top left and the sample footprint beyond the last row and column.
+  const bytes = new Uint8Array(37 * 5 * 4);
+  const left = [13, 83, 197, 255], right = [240, 135, 26, 255];
+  for (let i = 0; i < 37 * 5; i++) bytes.set(i % 37 < 18 ? left : right, i * 4);
+  const source = new DataTexture(bytes, 37, 5);
+  source.needsUpdate = true;
+  const targets = [new RenderTarget(64, 9), new RenderTarget(64, 9)];
+  const stages = [fsrEasu(texture(source)), fsrRcas(texture(targets[0].texture))];
+  const materials = stages.map(node => {
+    const material = new NodeMaterial();
+    material.fragmentNode = node;
+    return material;
+  });
+  try {
+    for (let i = 0; i < stages.length; i++) {
+      renderer.setRenderTarget(targets[i]);
+      new QuadMesh(materials[i]).render(renderer);
+      const data = await renderer.readRenderTargetPixelsAsync(targets[i], 0, 0, 64, 9);
+      for (let y = 0; y < 9; y++) {
+        for (let x = 0; x < 64; x++) {
+          if (x >= 27 && x < 35) continue;
+          const expected = x < 27 ? left : right;
+          if (expected.some((v, c) => Math.abs(data[(y * 64 + x) * 4 + c] - v) > 1)) {
+            throw new Error('FSR changed a flat region at stage ' + i + ' pixel ' + [x, y]);
+          }
+        }
+      }
+    }
+    log('FSR 1 preserved flat colours and clamped all four frame edges');
+  } finally {
+    renderer.setRenderTarget(null);
+    for (const resource of [source, ...materials, ...targets]) resource.dispose();
   }
 }
 
@@ -2605,6 +2643,7 @@ try {
       await checkPowderNoise(renderer);
       await checkPowderBlend(renderer);
       await checkFrameEdges(renderer);
+      if (renderer.backend.isWebGPUBackend) await checkSpatialUpscaling(renderer);
       await checkSparseLighting(renderer);
       await checkBands(renderer);
       await checkDetail(renderer);

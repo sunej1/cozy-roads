@@ -1,3 +1,4 @@
+import { spatialFinish } from './fsr-spatial.js';
 import { distantShading } from './distant-shading.js';
 import { apertureSpread, diffraction } from './aperture.js';
 import { cameraResponse } from './exposure.js';
@@ -13,11 +14,15 @@ import { taau } from 'three/addons/tsl/display/TAAUNode.js';
 // Accumulate optical depth in a separate color target. Overlapping billows add in any order,
 // and the opaque scene supplies all depth, normals and motion used for temporal reconstruction.
 export function powderPipeline(renderer, camera, beauty, sceneColor, landscape, exposure = 1) {
+  return new RenderPipeline(renderer, powderComposite(camera, beauty, sceneColor, landscape, exposure));
+}
+
+function powderComposite(camera, beauty, sceneColor, landscape, exposure) {
   const density = pass(landscape.seasonalGround.puffs, camera, { samples: 0, depthBuffer: false });
   density.contextNode = context({ powderDepth: () => texture(beauty.getTexture('depth'), screenUV).r });
   const transmission = density.getTextureNode().r.negate().exp();
   const snowLight = color('#dceafa').mul(landscape.airTint, exposure);
-  return new RenderPipeline(renderer, vec4(mix(sceneColor.rgb, snowLight, transmission.oneMinus()), sceneColor.a));
+  return vec4(mix(sceneColor.rgb, snowLight, transmission.oneMinus()), sceneColor.a);
 }
 
 export function makeStandardPowder(renderer, scene, camera, landscape) {
@@ -181,7 +186,8 @@ export function cinematicFinish(renderer, camera, landscape, beauty, fogged, mot
     highlight = glare.rgb.div(glare.rgb.mul(15).add(1));
   }
   // Reproject the lit scene so the half-resolution lighting samples share the surface's history.
-  const shaded = rtt(vec4(fogged.add(air, highlight), traced ? traced.source.a : base.a), null, null, { depthBuffer: false });
+  const composite = vec4(fogged.add(air, highlight), traced ? traced.source.a : base.a);
+  const shaded = rtt(composite, null, null, { depthBuffer: false });
   // Scope the load policy to this resolve. The scene pass also feeds SSR and GI.
   const resolve = taau(clampFrameLoads(shaded), clampFrameLoads(depth.clone()), clampFrameLoads(motion.clone()), camera);
   resolve.currentFrameWeight = traced ? 0.055 : 0.105;
@@ -224,9 +230,20 @@ export function cinematicFinish(renderer, camera, landscape, beauty, fogged, mot
   })() : mix(resolve.rgb, base.rgb.add(highlight), motion.w);
   const result = vec4(traced ? cameraResponse(scene, exposure, landscape.night) : scene, 1);
   const pipeline = new RenderPipeline(renderer, result);
-  let powder;
+  let powder, spatial, spatialPowder, sceneScale = 1, useSpatial = false;
   return {
     render() {
+      if (useSpatial) {
+        const current = () => vec4(cameraResponse(composite.rgb, exposure, landscape.night), 1);
+        if (landscape.seasonalGround.puffs.count || (!spatialPowder && landscape.winter.value)) {
+          spatialPowder ??= spatialFinish(renderer, powderComposite(camera, beauty, current(), landscape, exposure));
+          spatialPowder.render(sceneScale);
+        } else {
+          spatial ??= spatialFinish(renderer, current());
+          spatial.render(sceneScale);
+        }
+        return;
+      }
       // Prepare the powder pipeline once on the winter start screen.
       // With no plumes the cleared density is zero and transmission is one.
       if (landscape.seasonalGround.puffs.count || (!powder && landscape.winter.value)) {
@@ -237,10 +254,14 @@ export function cinematicFinish(renderer, camera, landscape, beauty, fogged, mot
     // A separate trace pass needs the same Halton offset before the final
     // resolve. Only the resolve advances the jitter sequence.
     jitter(scale = 1) {
+      // Spatial upscaling has no history to cancel a changing subpixel offset.
+      if (useSpatial) return;
       resolve.setViewOffset(Math.floor(renderer.domElement.width * scale), Math.floor(renderer.domElement.height * scale));
     },
     resetHistory() { resolve.setSize(1, 1); },
-    setScale(scale) {
+    setScale(scale, spatialRequested = false) {
+      useSpatial = spatialRequested && scale < 1;
+      sceneScale = scale;
       strength.value = Math.min(0.88, (1 - scale) * 2.7);
       if (star) star.setResolutionScale(scale < 1 ? scale * 0.4 : 1);
       beauty.setResolutionScale(scale);

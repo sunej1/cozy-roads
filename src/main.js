@@ -19,7 +19,7 @@ const canvas = element('view');
 let world;
 const ui = Object.fromEntries([
   'intro', 'intro-title', 'intro-description', 'start', 'auto', 'restart', 'new-world', 'pause', 'vehicle', 'vehicle-description',
-  'performance-toggle', 'performance', 'quality', 'lighting', 'framegen', 'generation-status', 'look', 'season', 'time', 'haze', 'fog', 'rain', 'resolution', 'fps', 'median', 'p95',
+  'performance-toggle', 'performance', 'quality', 'lighting', 'upscaling', 'framegen', 'generation-status', 'look', 'season', 'time', 'haze', 'fog', 'rain', 'resolution', 'fps', 'median', 'p95',
   'freecam', 'flight-touch', 'flight-hint', 'graph', 'benchmark-status', 'benchmark', 'export', 'distance', 'biome', 'surface', 'seed', 'reverse', 'parking', 'speed', 'touch',
 ].map(id => [id, element(id)]));
 const graph = ui.graph.getContext('2d');
@@ -387,7 +387,7 @@ function resetGeneration() {
 }
 
 function showLightingMode() {
-  ui.framegen.disabled = mode === 'benchmark' || rendererName !== 'WebGPU' ||
+  ui.upscaling.disabled = ui.framegen.disabled = mode === 'benchmark' || rendererName !== 'WebGPU' ||
     ui.quality.value !== 'cinematic' || ui.lighting.value === 'current';
   const label = ui.lighting.value === 'current' ? 'Performance' : ui.lighting.selectedOptions[0].textContent;
   ui['performance-toggle'].querySelector('span').textContent = label + (generationEnabled() ? ' · FG' : '');
@@ -395,6 +395,16 @@ function showLightingMode() {
     : ui.framegen.disabled ? 'Requires WebGPU, Cinematic quality and traced lighting.'
     : generationEnabled() ? 'Active while driving. May add input delay or distort edges.'
     : 'Press G while driving to compare.';
+}
+
+function switchUpscaling() {
+  const url = new URL(location.href);
+  if (ui.upscaling.value === 'fsr1') url.searchParams.set('upscale', 'fsr1');
+  else url.searchParams.delete('upscale');
+  history.replaceState(history.state, '', url);
+  resetGeneration();
+  recent.clear();
+  if (mode === 'driving') canvas.focus({ preventScroll: true });
 }
 
 function switchGeneration() {
@@ -535,6 +545,7 @@ function startBenchmark() {
     saved: { car, freecam, mode, automatic, wheelTurn, snowpack: landscape.snow.pack,
       grassTracks: landscape.tracks.tiles, level: resolutionBudget.level },
     quality: ui.quality.value,
+    upscaling: ui.upscaling.disabled ? null : ui.upscaling.value,
     width: drawingBuffer.x,
     height: drawingBuffer.y,
     started: null,
@@ -571,6 +582,7 @@ function finishBenchmark(cancelMessage) {
       worldSeed: world.seed,
       vehicle: selectedVehicle,
       quality: run.quality,
+      upscaling: run.upscaling,
       lighting: ui.lighting.value,
       timeOfDay: ui.time.value,
       season: ui.season.value,
@@ -665,7 +677,8 @@ function renderStandard() {
 
 async function renderTraced() {
   const cinematicTrace = ui.quality.value === 'cinematic';
-  const presented = await traceLighting.render(ui.lighting.value, model, cinematicTrace, isMoving(), mode === 'driving' && generationEnabled());
+  const presented = await traceLighting.render(ui.lighting.value, model, cinematicTrace, isMoving(),
+    mode === 'driving' && generationEnabled(), ui.upscaling.value === 'fsr1');
   if (isMoving() || needsRender) return;
 
   // A rejected frame clears the history. Restart the still sequence from
@@ -804,6 +817,7 @@ function bindControls() {
   ui.pause.addEventListener('click', pauseDrive);
   ui.quality.addEventListener('change', applyQuality);
   ui.lighting.addEventListener('change', switchLighting);
+  ui.upscaling.addEventListener('change', switchUpscaling);
   ui.framegen.addEventListener('change', switchGeneration);
   for (const control of [ui.season, ui.time, ui.haze, ui.fog, ui.rain]) control.addEventListener('change', () => applyClimate(true));
   ui.look.addEventListener('change', () => {
@@ -967,6 +981,7 @@ async function initialize() {
   for (const option of [...ui.lighting.options].slice(1)) option.disabled = !canTrace;
   if (!canTrace) ui.lighting.title = 'Traced lighting requires floating-point render targets.';
   if (canTrace && ['software', 'voxel', 'hybrid'].includes(query.get('lighting'))) ui.lighting.value = query.get('lighting');
+  if (query.get('upscale') === 'fsr1') ui.upscaling.value = 'fsr1';
   if (query.get('framegen') === '1') ui.framegen.value = 'on';
   showLightingMode();
   ui.haze.value = query.get('haze') === 'off' ? 'off' : 'on';

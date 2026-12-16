@@ -1319,7 +1319,7 @@ export function makeTraceLighting(renderer, scene, camera, landscape, requestFra
   let sampleIndex = 0;
   const background = temporal ? distantShading(renderer, scene, camera, landscape) : null;
   const horizonContext = temporal ? context({ ...beauty.contextNode.getFlowContextData(), distantTerrain: true }) : null;
-  const draw = async (useCinematic, reset, generate) => {
+  const draw = async (useCinematic, reset, generate, spatial) => {
     if (reset) sampleIndex = 0;
     filmMist.value = Number(useCinematic && temporal && landscape.traceEnabled.value);
     rayCount.value = driving ? 2 : useCinematic ? 12 : 4;
@@ -1339,7 +1339,7 @@ export function makeTraceLighting(renderer, scene, camera, landscape, requestFra
         cinematic = cinematicFinish(renderer, camera, landscape, beauty, resolved.rgb, motion, { source: resolved, exposure: filmExposure.gain });
       }
       if (reset) cinematic.resetHistory();
-      cinematic.setScale(sceneScale);
+      cinematic.setScale(sceneScale, driving && spatial);
       resolved.setResolutionScale(sceneScale);
       near.setResolutionScale(lightingScale);
       wide.setResolutionScale(lightingScale);
@@ -1621,7 +1621,7 @@ export function makeTraceLighting(renderer, scene, camera, landscape, requestFra
     resetGeneration() { generator?.reset(); },
     get generatedLastSecond() { return generator?.generatedLastSecond ?? 0; },
     resetHistory() { previousMode = null; lastTime = undefined; generator?.reset(); },
-    async render(mode, model, useCinematic = false, moving = false, generate = false) {
+    async render(mode, model, useCinematic = false, moving = false, generate = false, spatial = false) {
       if (!generate) generator?.reset();
       if (oldest) await takeFrameSlot();
       driving = moving && useCinematic && temporal;
@@ -1636,7 +1636,7 @@ export function makeTraceLighting(renderer, scene, camera, landscape, requestFra
       if (!useCinematic) beauty.setResolutionScale(1);
       method.value = mode === 'software' ? 0 : mode === 'voxel' ? 1 : 2;
       await update(model);
-      const next = [mode, useCinematic, driving, carLight, model.root.id, landscape.traceEnabled.value,
+      const next = [mode, useCinematic, driving, spatial, carLight, model.root.id, landscape.traceEnabled.value,
         landscape.weather.fog.value, landscape.haze.value, landscape.low].join('/');
       // Streaks scatter light along a transparent path. Keep the opaque scene's
       // contribution under them and restore the ordinary pass's blend state.
@@ -1660,7 +1660,7 @@ export function makeTraceLighting(renderer, scene, camera, landscape, requestFra
         }
         landscape.water.setMotion(driving ? next : null);
         landscape.puddles.setMotion(driving ? next : null);
-        if (!await draw(useCinematic, next !== previousMode, generate)) {
+        if (!await draw(useCinematic, next !== previousMode, generate, spatial)) {
           generator?.reset();
           previousMode = null;
           return false;
