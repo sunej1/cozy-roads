@@ -111,13 +111,18 @@ export function restoreDetail(center, average, strength) {
   return center.add(center.sub(average).mul(strength).clamp(limit.negate(), limit));
 }
 
+// Crossfade between nearby ground detail and distant fleck suppression.
+export function detailFade(distance) {
+  return distance.smoothstep(10, 23);
+}
+
 // A single dark sample on an otherwise even patch becomes a black fleck
 // when sharpened. Bound only strong undershoots. A second dark tap along
 // an edge supports the original contrast. Fade out on nearby surfaces.
-export function limitDarkFlecks(center, sharpened, average, low, distance) {
+export function limitDarkFlecks(center, sharpened, average, low, far) {
   const drop = center.sub(sharpened).div(center.add(0.001));
   const even = low.div(average.add(0.001)).smoothstep(0.70, 0.94);
-  const weight = drop.smoothstep(0.035, 0.16).mul(even, distance.smoothstep(10, 23));
+  const weight = drop.smoothstep(0.035, 0.16).mul(even, far);
   const floor = low.min(center).mul(0.985);
   return mix(sharpened, sharpened.max(floor), weight);
 }
@@ -198,16 +203,22 @@ export function cinematicFinish(renderer, camera, landscape, beauty, fogged, mot
     }
     const distance = perspectiveDepthToViewZ(depth.r, float(camera.near), float(camera.far)).negate();
     const sharpened = restoreDetail(center, average, strength).toVar();
-    const detail = limitDarkFlecks(center, sharpened, average, low, distance);
-    // Read current coverage before temporal accumulation so moving blades
-    // cannot leave a sharpened trail on the car or on the pavement.
-    const current = shaded.toVar();
-    const ground = current.a.mul(distance.smoothstep(10, 23).oneMinus());
-    const color = mix(detail, groundDetail(center, sharpened, average, low, strength, landscape.night), ground).toVar();
-    // Only rain writes positive coverage. Keep current-frame scatter on
-    // moving drops whose depth and motion belong to the background.
-    If(landscape.weather.rain.greaterThan(0), () => {
-      color.assign(mix(color, current.rgb, motion.level(0).w.max(0)));
+    const far = detailFade(distance).toVar();
+    const color = limitDarkFlecks(center, sharpened, average, low, far).toVar();
+    // Beyond the detail fade the ground weight is zero. Only rain
+    // still needs the current frame. Use explicit LOD inside the branch.
+    const raining = landscape.weather.rain.greaterThan(0);
+    If(far.lessThan(1).or(raining), () => {
+      const current = shaded.level(0).toVar();
+      // Use pre-accumulation coverage so moving blades cannot sharpen the road.
+      const ground = current.a.mul(far.oneMinus());
+      If(ground.greaterThan(0), () => {
+        color.assign(mix(color, groundDetail(center, sharpened, average, low, strength, landscape.night), ground));
+      });
+      // Drops inherit the background depth and motion at every distance.
+      If(raining, () => {
+        color.assign(mix(color, current.rgb, motion.level(0).w.max(0)));
+      });
     });
     return color;
   })() : mix(resolve.rgb, base.rgb.add(highlight), motion.w);

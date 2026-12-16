@@ -1,5 +1,5 @@
 import { HalfFloatType, RenderTarget } from 'three/webgpu';
-import { Fn, Loop, float, ivec2, luminance, mix, rtt, screenUV, smoothstep, texture, uniform, vec2, vec3, vec4 } from 'three/tsl';
+import { Fn, If, Loop, float, ivec2, luminance, mix, rtt, screenUV, smoothstep, texture, uniform, vec2, vec3, vec4 } from 'three/tsl';
 
 // Meter the scene in stops. A centre-weighted geometric mean gives the road more
 // influence than the skyline, without letting a black tyre or bright lamp set exposure.
@@ -61,7 +61,10 @@ export function cameraResponse(scene, gain, night) {
     const tint = mix(vec3(1), vec3(0.76, 0.91, 1.15), dark);
     // Lift the faintest night reflections smoothly before the AgX toe.
     // Scale all channels together and keep a zero input exactly black.
-    const toe = float(0.008).div(value).pow2().add(1).pow(night.mul(0.22));
+    const toe = float(1).toVar();
+    If(night.greaterThan(0), () => {
+      toe.assign(float(0.008).div(value).pow2().add(1).pow(night.mul(0.22)));
+    });
     return mix(vec3(gray), light, saturation).max(0).mul(contrast, tint, toe);
   })();
 }

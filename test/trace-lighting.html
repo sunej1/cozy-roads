@@ -10,7 +10,7 @@ import { pass, mx_noise_float, getViewPosition, cameraPosition, positionWorld, b
 import { pressedBladeNormal } from '../src/forest.js';
 import { accumulateSky } from '../src/sky-radiance.js';
 import { plateLight, addPlateLight } from '../src/plate-light.js';
-import { powderPipeline, clampFrameLoads, groundDetail, limitDarkFlecks, restoreDetail } from '../src/cinematic.js';
+import { powderPipeline, clampFrameLoads, detailFade, groundDetail, limitDarkFlecks, restoreDetail } from '../src/cinematic.js';
 import { apertureSpread, diffraction } from '../src/aperture.js';
 import { SOLAR_RADIUS, solarOffset, solarProfile } from '../src/solar-disc.js';
 import { starLight } from '../src/night-sky.js';
@@ -137,7 +137,7 @@ async function checkFrameEdges(renderer) {
     }
     log('Temporal detail preserved isolated lights and bounded dark edges');
     const isolated = (nearest, distance) => limitDarkFlecks(
-      vec3(0.5), vec3(0.35, 0.49, 0.57), vec3(0.8), vec3(nearest), float(distance),
+      vec3(0.5), vec3(0.35, 0.49, 0.57), vec3(0.8), vec3(nearest), detailFade(float(distance)),
     );
     const far = isolated(0.77, 30);
     material.fragmentNode = vec4(far.r, isolated(0.05, 30).r, isolated(0.77, 5).r, far.g);
