@@ -5,6 +5,10 @@ import { CHUNK_LENGTH } from './route.js';
 const LENGTH = 1024;
 const STRIPS = LENGTH / CHUNK_LENGTH;
 const EDGES = [1, 2, 4];
+// Pages with the same regular grid and edge offsets share read-only
+// index lists. The renderer copies selected strips to its own buffer.
+const layouts = new Map();
+
 export function horizonRange(low) {
   return low ? 7600 : 13600;
 }
@@ -24,14 +28,15 @@ export function mountainPage(world, column, page, divisions, rows = new Map()) {
   const side = divisions + 1;
   const skyline = divisions === 16;
   const steps = skyline ? [1] : EDGES;
-  const positions = [],
-    normals = [],
-    relief = [],
-    groundOffsets = [],
-    lookup = new Map();
+  const positions = [], normals = [], relief = [], groundOffsets = [];
   const edge = bandColumns(band)
     .filter((x) => x >= left && x <= left + width)
     .map((x) => x - left);
+  // A skyline peak can split a triangle. Never reuse that topology.
+  const layoutKey = skyline ? null : divisions + ':' + edge.join(',');
+  const layout = layouts.get(layoutKey);
+  const lookup = layout ? null : new Map();
+  const extra = layout ? null : [];
   const rowAt = (s) => {
     let row = rows.get(s);
     if (!row) {
@@ -42,11 +47,14 @@ export function mountainPage(world, column, page, divisions, rows = new Map()) {
   };
   const at = (u, v) => world.sampleTerrain(rowAt(start + v), left + u);
   function vertex(u, v) {
-    const key = v * 8192 + Math.round(u * 10);
-    let id = lookup.get(key);
-    if (id !== undefined) return id;
-    id = positions.length / 3;
-    lookup.set(key, id);
+    const id = positions.length / 3;
+    if (lookup) {
+      const key = v * 8192 + Math.round(u * 10);
+      const previous = lookup.get(key);
+      if (previous !== undefined) return previous;
+      lookup.set(key, id);
+      if (!skyline && id >= side * side) extra.push(u, v);
+    }
     const row = rowAt(start + v);
     const y = world.sampleTerrain(row, left + u);
     positions.push(row.x + left + u, y, -row.s);
@@ -79,7 +87,13 @@ export function mountainPage(world, column, page, divisions, rows = new Map()) {
       }
   }
 
-  const lod = errors.map((_, strip) =>
+  // Replay the additional edge vertices in their original index order.
+  // Heights, normals and LOD errors are still sampled on this page.
+  if (layout) {
+    const points = layout.extra;
+    for (let i = 0; i < points.length; i += 2) vertex(points[i], points[i + 1]);
+  }
+  const lod = layout?.lod ?? errors.map((_, strip) =>
     steps.map((step) => {
       const indices = [];
       const first = (divisions * strip) / STRIPS,
@@ -129,6 +143,7 @@ export function mountainPage(world, column, page, divisions, rows = new Map()) {
     }),
   );
 
+  if (!skyline && !layout) layouts.set(layoutKey, { lod, extra });
   for (let id = 0; id < positions.length / 3; id++) {
     const k = 3 * id,
       s = -positions[k + 2],

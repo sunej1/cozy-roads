@@ -250,6 +250,25 @@ test('terrain coverage keeps signed road stations and adjacent bands separate', 
   assert.equal(coveredStrips(chunks).get(0).get(-1), 1);
 });
 
+test('regular mountain pages share indices but sample their own terrain and seams', () => {
+  const world = createWorld(275);
+  for (const divisions of [32, 64]) {
+    const west = mountainPage(world, -2, -1, divisions);
+    const east = mountainPage(createWorld(83472), 4, 3, divisions);
+    assert.equal(east.lod, west.lod);
+    assert.notEqual(east.position, west.position);
+    assert.notDeepEqual(east.errors, west.errors);
+    assert.equal(east.position.length, west.position.length);
+    for (const strip of east.lod) for (const level of strip) {
+      for (const id of level) assert.ok(id * 3 < east.position.length);
+    }
+    // Equal width alone is insufficient. The road adds extra edge points.
+    const center = mountainPage(world, 0, 0, divisions);
+    assert.notEqual(center.lod, mountainPage(world, 1, 0, divisions).lod);
+  }
+  assert.notEqual(mountainPage(world, 2, 0, 16).lod, mountainPage(world, 2, 1, 16).lod);
+});
+
 test('mixed-detail mountain clusters share their actual drawn edges with each other and driving tiles', () => {
   const world = createWorld(275);
   const west = mountainPage(world, 1, -1, 64);
