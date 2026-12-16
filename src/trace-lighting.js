@@ -1619,7 +1619,7 @@ export function makeTraceLighting(renderer, scene, camera, landscape, requestFra
     get scale() { return sceneScale; },
     get rayScale() { return lightingScale; },
     resetGeneration() { generator?.reset(); },
-    presentGenerated() { return generator?.present(); },
+    get generatedLastSecond() { return generator?.generatedLastSecond ?? 0; },
     resetHistory() { previousMode = null; lastTime = undefined; generator?.reset(); },
     async render(mode, model, useCinematic = false, moving = false, generate = false) {
       if (!generate) generator?.reset();

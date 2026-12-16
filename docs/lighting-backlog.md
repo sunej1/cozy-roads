@@ -18,6 +18,10 @@ Start with the [winter hillside drive](lighting-checks.md) in Combined lighting.
 
 - [ ] On the [summer meadow drive](lighting-checks.md), steer right and then return to the road at about 50 km/h. The camera can pass through two nearby trunks. The lower trunks fade while the crowns remain visible, making the branches appear to float. This also occurs with the original uncropped tree batches. Check the camera clearance fade in `forest.js` before changing shadow or tree visibility distances. Keep a clear view of the road when crossing under low branches.
 
-## Deferred frame generation
+## Adaptive frame generation
 
-Leave interpolation off by default. The current implementation spends every other animation callback presenting a midpoint while driving. If revisited, measure the real frame rate, generated submissions, displayed frames and steering latency separately. Compare with the same drive and resolution with interpolation off. A drop in rendered FPS alone cannot distinguish scheduling overhead from extra GPU work.
+Press G or use `framegen=1` to compare during Cinematic WebGPU driving. Interpolation starts off. The steering and simulation loop runs independently of presentation. When a second real frame arrives before the first has been shown, the pending real frame gets the next display slot. The main counter reports the real loop. The separate generated count reports submissions over the previous second. A browser can combine adjacent submissions.
+
+Check real frame rate, generated submissions, browser output and steering delay separately. A useful capture test is to tint a small corner of real and interpolated frames differently in the final display shader. Count the two colours in the original timestamped browser frames before encoding the video at a fixed frame rate. Record with the marker removed for visual checks. Capture adds overhead, so repeat timing with recording off.
+
+The [AMD frame generation swapchain](https://gpuopen.com/manuals/fsr_sdk/techniques/frame-interpolation-swap-chain/) uses native DirectX 12 or Vulkan presentation. This browser experiment uses the game’s velocity buffer and two completed colour images. Inspect moving grass, close trunks, glass, hard turns and the road edge for double images. The interpolated view can add delay even when steering updates every tick.

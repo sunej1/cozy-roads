@@ -41,8 +41,6 @@ let touchLookPointer = null;
 let lookX = null, lookY = 0;
 let lookYaw = 0, lookPitch = 0, lastLookTime = 0;
 const recent = new RecentFrames();
-const generated = new RecentFrames();
-let lastGenerated;
 const resolutionBudget = new ResolutionBudget();
 const cameraTarget = new THREE.Vector3();
 const chasePosition = new THREE.Vector3();
@@ -216,6 +214,7 @@ function chooseVehicle(value, persist = true) {
     const url = new URL(location.href);
     url.searchParams.set('car', id);
     history.replaceState(history.state, '', url);
+    resetGeneration();
     car.speed = 0;
     if (freecam) freecam.parkedGround = null;
     wheelTurn = 0;
@@ -333,12 +332,14 @@ function poseScene(blend) {
 }
 
 function applyLook() {
+  resetGeneration();
   document.body.dataset.look = ui.look.value;
   landscape.setLook(ui.look.value === 'cozy');
   needsRender = true;
 }
 
 function applyClimate(persist) {
+  resetGeneration();
   landscape.haze.value = Number(ui.haze.value !== 'off');
   landscape.weather.set(ui.fog.value === 'on', ui.rain.value === 'on');
   if (freecam && landscape.season !== ui.season.value) freecam.parkedGround = null;
@@ -383,15 +384,13 @@ function generationEnabled() {
 
 function resetGeneration() {
   traceLighting?.resetGeneration();
-  generated.clear();
-  lastGenerated = undefined;
 }
 
 function showLightingMode() {
   ui.framegen.disabled = mode === 'benchmark' || rendererName !== 'WebGPU' ||
     ui.quality.value !== 'cinematic' || ui.lighting.value === 'current';
   const label = ui.lighting.value === 'current' ? 'Performance' : ui.lighting.selectedOptions[0].textContent;
-  ui['performance-toggle'].querySelector('span').textContent = label + (generationEnabled() ? ' · 2×' : '');
+  ui['performance-toggle'].querySelector('span').textContent = label + (generationEnabled() ? ' · FG' : '');
   ui['generation-status'].textContent = mode === 'benchmark' ? 'Benchmark uses real frames only.'
     : ui.framegen.disabled ? 'Requires WebGPU, Cinematic quality and traced lighting.'
     : generationEnabled() ? 'Active while driving. May add input delay or distort edges.'
@@ -434,6 +433,7 @@ function switchLighting() {
 function resize() {
   const { clientWidth: width, clientHeight: height } = canvas;
   if (!width || !height) return;
+  resetGeneration();
   camera.aspect = width / height;
   camera.fov = width < height ? 70 : 59;
   camera.updateProjectionMatrix();
@@ -517,9 +517,9 @@ function updateHud() {
   const statistics = history.length ? summarize(history) : result?.summary;
   ui.fps.textContent = statistics ? statistics.fps.toFixed(0) : '—';
   if (generationEnabled() && mode === 'driving') {
-    const extra = summarize(generated.values());
-    ui['generation-status'].textContent = 'Generated frames submitted per second · ' +
-      (extra ? extra.fps.toFixed(0) : '—') + '. May add input delay or distort edges.';
+    const count = traceLighting?.generatedLastSecond ?? 0;
+    ui['generation-status'].textContent = 'Generated frames submitted in the last second · ' +
+      count + '. May add input delay or distort edges.';
   }
   ui.median.textContent = statistics ? statistics.medianMs.toFixed(1) + ' ms' : '—';
   ui.p95.textContent = statistics ? statistics.p95Ms.toFixed(1) + ' ms' : '—';
@@ -688,15 +688,7 @@ async function renderTraced() {
 }
 
 async function frame(now) {
-  // A midpoint only presents completed work. Keep simulation, jitter and
-  // benchmark timing on the real frame clock.
   if (needsRender || document.hidden) resetGeneration();
-  else if (mode === 'driving' && generationEnabled() && traceLighting?.presentGenerated()) {
-    if (lastGenerated !== undefined && now > lastGenerated) generated.add(now - lastGenerated);
-    lastGenerated = now;
-    requestAnimationFrame(frame);
-    return;
-  }
   // Sample steering after backpressure from the GPU, before advancing
   // physics. Keep the animation clock shared by the camera and effects.
   const slot = mode === 'driving' && ui.lighting.value !== 'current' && ui.quality.value === 'cinematic'

@@ -34,27 +34,54 @@ function midpoint(previous, current, velocity) {
   })();
 }
 
-// Only one presentation per animation callback. After showing B we can
-// immediately start drawing C offscreen without replacing B on the canvas.
-export function frameSequence(blit, interpolate) {
-  let pending;
+// Keep one presentation per display tick. The real loop registers its
+// next animation callback after capture(), so at most two real endpoints
+// can be waiting. If a new one arrives, the older one has moved to the
+// back texture. Give that endpoint priority over an extra midpoint.
+export function frameSequence(blit, interpolate, clock = globalThis) {
+  let first = true, pending = 0, paired = false, ticket;
+  const generated = [];
+  function expire(now) {
+    while (generated.length && generated[0] <= now - 1000) generated.shift();
+  }
+  function schedule() {
+    if (ticket === undefined) ticket = clock.requestAnimationFrame(show);
+  }
+  function show() {
+    ticket = undefined;
+    if (pending === 2 || paired) {
+      blit(pending === 2);
+      pending--;
+      paired = false;
+    } else {
+      interpolate();
+      paired = true;
+      const now = clock.performance.now();
+      expire(now);
+      generated.push(now);
+    }
+    if (pending) schedule();
+  }
   return {
-    reset() { pending = undefined; },
-    capture() {
-      if (!pending) blit();
-      pending = pending ? 'midpoint' : 'waiting';
+    reset() {
+      if (ticket !== undefined) clock.cancelAnimationFrame(ticket);
+      ticket = undefined;
+      generated.length = pending = 0;
+      paired = false;
+      first = true;
     },
-    present() {
-      if (pending === 'midpoint') {
-        interpolate();
-        pending = 'endpoint';
-        return true;
+    get generatedLastSecond() {
+      expire(clock.performance.now());
+      return generated.length;
+    },
+    capture() {
+      if (first) {
+        first = false;
+        blit(false);
+        return;
       }
-      if (pending === 'endpoint') {
-        blit();
-        pending = 'waiting';
-      }
-      return false;
+      pending++;
+      schedule();
     },
   };
 }
@@ -63,13 +90,17 @@ export function makeFrameGenerator(renderer, velocity) {
   let back = new RenderTarget(1, 1, { depthBuffer: false });
   let front = back.clone();
   const current = texture(front.texture), previous = texture(back.texture);
-  const real = new RenderPipeline(renderer, vec4(current.sample(screenUV).rgb, 1));
+  const endpoint = texture(front.texture);
+  const real = new RenderPipeline(renderer, vec4(endpoint.sample(screenUV).rgb, 1));
   const between = new RenderPipeline(renderer, midpoint(previous, current, velocity));
   real.outputColorTransform = between.outputColorTransform = false;
-  const sequence = frameSequence(() => real.render(), () => between.render());
+  const sequence = frameSequence(older => {
+    endpoint.value = older ? back.texture : front.texture;
+    real.render();
+  }, () => between.render());
   return {
     reset: sequence.reset,
-    present: sequence.present,
+    get generatedLastSecond() { return sequence.generatedLastSecond; },
     capture(draw) {
       const { width, height } = renderer.domElement;
       if (back.width !== width || back.height !== height) {
