@@ -1,5 +1,5 @@
 import * as THREE from 'three/webgpu';
-import { Fn, Loop, attribute, cameraFar, cameraNear, cameraPosition, diffuseColor, dot, float, ivec2, mix, normalLocal, perspectiveDepthToViewZ, positionGeometry, positionLocal, positionView, positionWorld, reference, referenceAttribute, smoothstep, texture, uniform, uv, vec2, vec3 } from 'three/tsl';
+import { Fn, Loop, attribute, cameraFar, cameraNear, cameraPosition, diffuseColor, dot, float, normalLocal, perspectiveDepthToViewZ, positionGeometry, positionLocal, positionView, positionWorld, reference, referenceAttribute, smoothstep, texture3D, uniform, uv, vec2, vec3 } from 'three/tsl';
 import { CHUNK_LENGTH, clamp, randomFor, ROAD_EDGE, smooth } from './route.js';
 import { woodsDensity, woodsFloor, WOODS_OUTER_WIDTH } from './aspen-woods.js';
 import { CROWN_SWAY, prevailingWind, woodsWind } from './forest.js';
@@ -10,16 +10,20 @@ import { CROWN_SWAY, prevailingWind, woodsWind } from './forest.js';
 // |p| <= 1 inside a plume. The high octave scales p by 2.2 * 2.7
 // and the seed (0..53 + age/4) by 2.7. Including both lattice corners,
 // z fits [-8,155] and x-z, y-z fit [-12,11] since |p.x-p.z| <= sqrt(2).
+// Store eight cells per slab. Duplicate the ninth plane so trilinear
+// filtering never mixes the different local origins of adjacent slabs.
 export function powderGradients() {
-  const data = new Uint16Array(24 * 24 * 164 * 4);
+  const data = new Uint16Array(32 * 32 * 21 * 9 * 4);
   const rot = (x, n) => (x << n) | (x >>> (32 - n));
   // MaterialX mx_hash_int(x,y,z) and mx_gradient_float.
   const base = 0xdeadbeef + 3 * 4 + 13;
   const plus = THREE.DataUtils.toHalfFloat(1), minus = THREE.DataUtils.toHalfFloat(-1);
   let i = 0;
-  for (let z = -8; z < 156; z++) {
-    for (let y = z - 12; y < z + 12; y++) {
-      for (let x = z - 12; x < z + 12; x++) {
+  for (let layer = 0; layer < 21 * 9; layer++) {
+    const center = Math.floor(layer / 9) * 8 - 4;
+    const z = center - 4 + layer % 9;
+    for (let y = center - 16; y < center + 16; y++) {
+      for (let x = center - 16; x < center + 16; x++) {
         let a = base + x, b = base + y, c = base + z;
         c = (c ^ b) - rot(b, 14);
         a = (a ^ c) - rot(c, 11);
@@ -30,27 +34,34 @@ export function powderGradients() {
         const h = ((c ^ b) - rot(b, 24)) & 15;
         data[i + (h < 8 ? 0 : 1)] = h & 1 ? minus : plus;
         data[i + (h < 4 ? 1 : h === 12 || h === 14 ? 0 : 2)] = h & 2 ? minus : plus;
+        // Each corner contributes dot(g, p - corner). Store its affine
+        // coefficients so one trilinear lookup can interpolate all eight
+        // before the dot product. Use a local origin for half precision.
+        const u = h < 8 ? x : y;
+        const v = h < 4 ? y : h === 12 || h === 14 ? x : z;
+        const bias = (u - center) * (h & 1 ? 1 : -1) + (v - center) * (h & 2 ? 1 : -1);
+        data[i + 3] = THREE.DataUtils.toHalfFloat(bias);
         i += 4;
       }
     }
   }
-  const map = new THREE.DataTexture(data, 24 * 24, 164, THREE.RGBAFormat, THREE.HalfFloatType);
+  const map = new THREE.Data3DTexture(data, 32, 32, 21 * 9);
+  map.type = THREE.HalfFloatType;
+  map.minFilter = map.magFilter = THREE.LinearFilter;
   map.needsUpdate = true;
-  return texture(map);
+  return map;
 }
 
 export function powderNoise(gradients, point) {
   const cell = point.floor().toVar();
   const f = point.sub(cell).toVar();
   const w = f.mul(f, f, f.mul(f.mul(6).sub(15)).add(10)).toVar();
-  const at = vec2(cell.x.sub(cell.z).add(12, cell.y.sub(cell.z).add(12).mul(24)), cell.z.add(8)).toIVec2().toVar();
-  const corner = (x, y, z) => {
-    const g = gradients.load(at.add(ivec2(x + 24 * y - 25 * z, z))).xyz;
-    return dot(g, f.sub(vec3(x, y, z)));
-  };
-  const row = (y, z) => mix(corner(0, y, z), corner(1, y, z), w.x);
-  const plane = z => mix(row(0, z), row(1, z), w.y);
-  return mix(plane(0), plane(1), w.z).mul(0.982);
+  const slab = cell.z.add(8).div(8).floor().toVar();
+  const center = slab.mul(8).sub(4).toVar();
+  const offset = float(16).sub(center);
+  const coord = cell.add(w, vec3(offset, offset, slab.add(8)), 0.5).div(vec3(32, 32, 21 * 9));
+  const plane = texture3D(gradients, coord).level(0).toVar();
+  return dot(plane.xyz, point.sub(center)).add(plane.w).mul(0.982);
 }
 
 const PUFFS = 384;

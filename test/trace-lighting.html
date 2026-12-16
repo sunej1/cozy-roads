@@ -54,18 +54,23 @@ async function checkPowderNoise(renderer) {
     const point = vec3(screenUV.y.mul(2).sub(1), 0.17, screenUV.y.mul(-2).add(1))
       .normalize().mul(2.2).add(seed).toVar();
     const error = p => powderNoise(gradients, p).sub(mx_noise_float(p)).abs();
-    return vec4(error(point), error(point.mul(2.7)), 0, 0).mul(1000);
+    const vertical = point.sub(seed).zxy.add(seed);
+    return vec4(error(point), error(point.mul(2.7)), error(vertical), error(vertical.mul(2.7))).mul(16);
   })();
   try {
     renderer.setRenderTarget(target);
     new QuadMesh(material).render(renderer);
     const pixels = await renderer.readRenderTargetPixelsAsync(target, 0, 0, 256, 64);
-    if (pixels.some(value => value > 2)) throw new Error('Powder noise differs from MaterialX');
-    log('Powder gradients matched both noise octaves');
+    // The trilinear sampler rounds the interpolation weights. Check
+    // individual outliers and mean error, in noise units before shading.
+    const mean = pixels.reduce((sum, x) => sum + x, 0) / (pixels.length * 255 * 16);
+    const peak = pixels.reduce((a, b) => Math.max(a, b), 0) / (255 * 16);
+    if (mean > 0.0025 || peak > 0.016) throw new Error('Powder noise error ' + [mean, peak]);
+    log('Powder noise mean and peak error ' + [mean, peak]);
   } finally {
     renderer.setRenderTarget(null);
     target.dispose();
-    gradients.value.dispose();
+    gradients.dispose();
     material.dispose();
   }
 }
