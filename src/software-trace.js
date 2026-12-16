@@ -235,13 +235,22 @@ export function makeSoftwareTrace(useBuffer = false, shortRays = false) {
     const stop = int(end).toVar();
     if (useBuffer && shortRays) {
       If(ranges.greaterThan(0).and(maxDistance.lessThanEqual(5)).and(maxDistance.greaterThanEqual(0)), () => {
-        const cell = origin.add(direction.mul(maxDistance.mul(0.5))).add(64).div(STEP).floor().toIVec3().toVar();
-        If(cell.greaterThanEqual(0).all().and(cell.lessThan(GRID).all()), () => {
-          const i = cell.x.add(cell.y.mul(GRID), cell.z.mul(GRID * GRID)).toVar();
-          const pair = load(ranges.add(i.shiftRight(1))).toVar();
-          const interval = i.bitAnd(1).equal(0).select(pair.xy, pair.zw);
-          address.assign(int(interval.x));
-          stop.assign(int(interval.y));
+        const finish = origin.add(direction.mul(maxDistance)).toVar();
+        const twiceMidpoint = origin.add(finish).toVar();
+        If(twiceMidpoint.greaterThanEqual(-128).all().and(twiceMidpoint.lessThan(128).all()), () => {
+          // On each axis the box centre can move by the unused half-span
+          // while the entire segment stays inside the 2.5 m search box.
+          // Both ranges must contain every possible hit, in DFS order.
+          const interval = point => {
+            const cell = point.div(STEP).clamp(0, GRID - 1).toIVec3().toVar();
+            const i = cell.x.add(cell.y.mul(GRID), cell.z.mul(GRID * GRID)).toVar();
+            const pair = load(ranges.add(i.shiftRight(1))).toVar();
+            return i.bitAnd(1).equal(0).select(pair.xy, pair.zw).toVar();
+          };
+          const lower = interval(origin.max(finish).add(64 - 2.5));
+          const upper = interval(origin.min(finish).add(64 + 2.5));
+          address.assign(int(lower.x.max(upper.x)));
+          stop.assign(int(lower.y.min(upper.y)));
         });
       });
     }

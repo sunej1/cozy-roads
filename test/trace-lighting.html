@@ -1121,7 +1121,8 @@ async function checkClosest(renderer, buffer = false) {
   const query = sceneQuery(scenery.closestHit, vehicle, uniform(new Matrix4()), vec3(-1, 1, -1), vec3(1, 3, 1), 0, 0);
   const material = new NodeMaterial();
   const reach = uniform(3);
-  material.fragmentNode = query(vec3(0), vec3(0), vec3(0, 1, 0), 0, reach, false);
+  const rayOrigin = uniform(new Vector3());
+  material.fragmentNode = query(rayOrigin, vec3(0), vec3(0, 1, 0), 0, reach, false);
   const quad = new QuadMesh(material);
   const target = new RenderTarget(4, 4, { depthBuffer: false });
   renderer.setRenderTarget(target);
@@ -1157,12 +1158,20 @@ async function checkClosest(renderer, buffer = false) {
       const ranges = new Float32Array(SHORT_RAY_FLOATS);
       shortRayRanges(tree, ranges);
       scenery.upload(tree, ranges, tree.length / 4);
-      for (const distance of [0.9, 1.1, 5, 6]) {
+      // Move a vertical ray across the grid boundary and out of the
+      // volume. A horizontal axis can span two candidate midpoint cells.
+      // Only the nearest reachable green panel should survive both ranges.
+      for (const [x, y, distance, green] of [
+        [0, 0, 0.9, 0], [0, 0, 1.1, 255], [0, 0, 5, 255], [0, 0, 6, 255],
+        [-4, -3.99, 5, 255], [-6, 0, 4, 0], [-63.75, 0, 2, 255], [-64.25, 0, 2, 255],
+      ]) {
+        rayOrigin.value.set(x, y, 0);
         reach.value = distance;
         quad.render(renderer);
         const [r,g] = await renderer.readRenderTargetPixelsAsync(target, 0, 0, 4, 4);
-        if (r !== 0 || g !== (distance < 1 ? 0 : 255)) throw new Error('Wrong short ray hit at ' + distance);
+        if (r !== 0 || g !== green) throw new Error('Wrong short ray hit at ' + [x, y, distance, r, g]);
       }
+      rayOrigin.value.set(0, 0, 0);
       log('Short ray cells and full-range fallback passed');
     }
     // Corrupt the otherwise nearer green panel. Invalid escapes and leaf
