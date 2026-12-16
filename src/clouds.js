@@ -83,13 +83,20 @@ export function cloudLayer(sky, sun, field, rain, clearNight, moonlit) {
       t.addAssign(ds);
       ds.mulAssign(1.42);
     };
+    const beyond = float(0).toVar();
     If(lightSteps.equal(2), () => {
-      advance();
-      advance();
+      // The endpoint transmission multiplies the entire local path.
+      // Sample it first so opaque cloud cores need no billow lookups.
+      const end = ds.add(ds.mul(1.42));
+      beyond.assign(sampleCloud(point.add(sunlight.mul(end))).g);
+      If(beyond.greaterThan(0), () => {
+        advance();
+        advance();
+      });
     }).Else(() => {
       Loop({start: int(0), end: lightSteps, type: 'int'}, advance);
+      beyond.assign(sampleCloud(point.add(sunlight.mul(t))).g);
     });
-    const beyond = sampleCloud(point.add(sunlight.mul(t))).g;
     return tau.mul(-CLOUD_EXTINCTION).exp().mul(beyond);
   });
   // Intersect a horizontal layer from either side. The sky has no near
