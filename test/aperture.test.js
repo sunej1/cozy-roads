@@ -12,10 +12,12 @@ test('grouped diffraction preserves the core, energy and radial centroid at all 
       total += w;
       moment += w*i;
     }
-    const taps = apertureTaps(height);
-    assert.ok(taps.length <= 20);
-    assert.ok(taps.slice(0,7).every((t,i) => t.x === i+1));
-    assert.ok(Math.abs(taps.reduce((s,t) => s+t.y, 0)-total) < 1e-12);
-    assert.ok(Math.abs(taps.reduce((s,t) => s+t.x*t.y, 0)-moment) < 1e-12);
+    for (const coarse of [false, true]) {
+      const taps = apertureTaps(height, coarse);
+      assert.ok(taps.length <= (coarse ? 13 : 20));
+      assert.deepEqual(taps.slice(0, 7).map(t => t.x), [1, 2, 3, 4, 5, 6, 7]);
+      assert.ok(Math.abs(taps.reduce((s,t) => s+t.y, 0)-total) < 1e-12);
+      assert.ok(Math.abs(taps.reduce((s,t) => s+t.x*t.y, 0)-moment) < 1e-12);
+    }
   }
 });

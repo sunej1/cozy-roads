@@ -167,7 +167,7 @@ export function cinematicFinish(renderer, camera, landscape, beauty, fogged, mot
   }
   // The traced scene already includes shadowed aerial scattering. Bloom must
   // see the same occlusion and reflective highlights as the final image.
-  let highlight, star;
+  let highlight, star, sceneScale = 1;
   if (traced) {
     const light = traced.source.rgb;
     // Bound the energy of a subpixel solar disc before filtering and retain
@@ -179,7 +179,7 @@ export function cinematicFinish(renderer, camera, landscape, beauty, fogged, mot
     glare.smoothWidth.value = 0.15;
     // The diffraction wings are a low-energy addition to the focused
     // image. Sample the footprint at the lower rate only while driving.
-    star = rtt(apertureSpread(traced.source), null, null, { depthBuffer: false });
+    star = rtt(apertureSpread(traced.source, () => sceneScale < 1), null, null, { depthBuffer: false });
     highlight = glare.rgb.add(diffraction(traced.source, star));
   } else {
     const glare = bloom(base, 0.17, 0.40, 1.34).setResolutionScale(0.33);
@@ -233,7 +233,7 @@ export function cinematicFinish(renderer, camera, landscape, beauty, fogged, mot
   const spatial = new Map();
   const projection = new Matrix4();
   const pattern = [[0.125, -0.375], [0.375, 0.125], [-0.125, 0.375], [-0.375, -0.125]];
-  let powder, lastFinish, phase = 0, sceneScale = 1, useSpatial = false, stabilize = false;
+  let powder, lastFinish, phase = 0, useSpatial = false, stabilize = false;
   return {
     render() {
       if (useSpatial) {

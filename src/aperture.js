@@ -19,11 +19,14 @@ const blades = Array.from({ length: 4 }, (_, i) => {
 // wider intervals with the same mass and first radial moment. This keeps
 // the chromatic energy constant as the image size changes.
 const samples = 20;
-export function apertureTaps(height) {
+export function apertureTaps(height, coarse = false) {
   const radius = Math.min(256, Math.max(12, height * 0.14));
   const taps = [];
   for (let first = 1; first < Math.floor(radius);) {
-    const next = Math.min(Math.floor(radius), first < 8 ? first + 1 : Math.ceil(first * 1.32));
+    // One driving-pass texel spans 2.5 scene pixels on each axis.
+    // Widen only the outer rings, using the full interval for both its
+    // mip footprint and its weighted centre. Keep all seven core taps.
+    const next = Math.min(Math.floor(radius), first < 8 ? first + 1 : Math.ceil(first * (coarse ? 1.8 : 1.32)));
     let mass = 0, moment = 0;
     for (let r = first; r < next; r++) {
       const t = Math.max(0, (r/radius - 0.65)/0.35);
@@ -40,14 +43,16 @@ export function apertureTaps(height) {
 // The wings can be sampled more sparsely than the focused image. Store
 // incoming radiance and the total outgoing weight separately. Filtering
 // a signed difference would spread the solar disc's loss onto dark leaves.
-export function apertureSpread(source) {
+export function apertureSpread(source, reduced = () => false) {
   const taps = Array.from({ length: samples }, () => new Vector3());
   const count = uniform(0, 'int');
-  let height;
+  let height, coarse;
   const table = uniformArray(taps, 'vec3').onRenderUpdate(() => {
-    if (height === source.value.image.height) return;
+    const isReduced = reduced();
+    if (height === source.value.image.height && isReduced === coarse) return;
+    coarse = isReduced;
     height = source.value.image.height;
-    const kernel = apertureTaps(height);
+    const kernel = apertureTaps(height, coarse);
     for (let i = 0; i < kernel.length; i++) taps[i].copy(kernel[i]);
     count.value = kernel.length;
   });
