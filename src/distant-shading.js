@@ -1,5 +1,5 @@
 import { visibleCrowns } from './tree-casters.js';
-import { Frustum, BackSide, DepthTexture, HalfFloatType, Matrix4, Mesh, MeshBasicNodeMaterial, RenderTarget,
+import { Frustum, BackSide, DepthTexture, HalfFloatType, Matrix4, Mesh, MeshBasicNodeMaterial, Quaternion, RenderTarget,
   RendererUtils, Vector3, Vector4 } from 'three/webgpu';
 import { cameraPosition, cameraViewMatrix, float, perspectiveDepthToViewZ, positionWorld, texture,
   uniform, vec2, vec4, viewZToPerspectiveDepth } from 'three/tsl';
@@ -8,6 +8,17 @@ import { terrainScreen } from './terrain-screen.js';
 const reflected = 3, distant = 4, replay = 5;
 const overscan = 1.12;
 const minDistance = 512, maxTravel = 5;
+
+// Move the capture window by whole texels toward an ongoing turn.
+// Leave at least 30% of the spare width on the trailing side and keep
+// the focal length, texel grid and source orientation unchanged.
+export function leadBackdrop(source, width, turn) {
+  const p = source.projectionMatrix.elements;
+  const spare = Math.max(0, Math.floor((1 - 1 / overscan) * width * 0.35));
+  const shift = Math.round(turn * p[0] * 4 * width / 2);
+  p[8] += Math.max(-spare, Math.min(spare, shift)) * 2 / width;
+  source.projectionMatrixInverse.copy(source.projectionMatrix).invert();
+}
 
 // Check the actual screen corners against the overscan. A fixed angle
 // misses the effect of aspect ratio, jitter and the direction of a turn.
@@ -21,7 +32,7 @@ export function makeBackdropTest() {
     shift.set(eye.x - from.x, eye.y - from.y, eye.z - from.z, 0).applyMatrix4(clip);
     // Allow for camera travel on both depth lookups. The widest corner
     // gives the smallest possible view depth for a given distance.
-    const depth = (minDistance - 2 * maxTravel) / Math.hypot(1, 1 / q[0], 1 / q[5]);
+    const depth = (minDistance - 2 * maxTravel) / Math.hypot(1, (1 + Math.abs(q[8])) / q[0], 1 / q[5]);
     const scale = 1 - shift.w / depth;
     for (let y = -1; y <= 1; y += 2) {
       for (let x = -1; x <= 1; x += 2) {
@@ -83,7 +94,8 @@ export function distantShading(renderer, scene, camera, landscape) {
     changed.push(mesh);
     mesh.layers.set(layer);
   }
-  function capture(width, height, context) {
+  const lastView = new Quaternion(), forward = new Vector3();
+  function capture(width, height, context, turn) {
     target.setSize(Math.ceil(width * overscan), Math.ceil(height * overscan));
     source.position.copy(camera.position);
     source.quaternion.copy(camera.quaternion);
@@ -91,6 +103,7 @@ export function distantShading(renderer, scene, camera, landscape) {
     source.zoom = camera.zoom / overscan;
     source.aspect = camera.aspect;
     source.updateProjectionMatrix();
+    leadBackdrop(source, target.width, turn);
     source.updateMatrixWorld();
     const savedContext = renderer.contextNode;
     RendererUtils.resetRendererState(renderer, state);
@@ -130,11 +143,14 @@ export function distantShading(renderer, scene, camera, landscape) {
       if (redraw) {
         skyLight.layers.enable(distant);
         sun.layers.enable(distant);
-        capture(width, height, context);
+        const turn = previous === version
+          ? forward.set(0, 0, -1).applyQuaternion(camera.quaternion).applyQuaternion(lastView).x : 0;
+        capture(width, height, context, turn);
         previous = version;
         lastTime = time;
         count = 0;
       }
+      lastView.copy(camera.quaternion).invert();
       count++;
       offset.value.subVectors(camera.position, source.position);
       backdrop.position.copy(camera.position);
