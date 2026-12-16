@@ -1,7 +1,41 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { Matrix4, PerspectiveCamera } from 'three/webgpu';
-import { leadBackdrop, makeBackdropTest } from '../src/distant-shading.js';
+import { BoxGeometry, Frustum, InstancedMesh, Matrix4, PerspectiveCamera, Sphere, Vector3 } from 'three/webgpu';
+import { makeHiddenFirTest, leadBackdrop, makeBackdropTest } from '../src/distant-shading.js';
+
+test('fir batches retain every instance when a single tree or billboard can be seen', () => {
+  const camera = new PerspectiveCamera(60, 1, 0.25, 16800);
+  const view = new Frustum().setFromProjectionMatrix(camera.projectionMatrix);
+  const geometry = new BoxGeometry(1, 1, 1);
+  const trees = new InstancedMesh(geometry, undefined, 2);
+  trees.setMatrixAt(0, new Matrix4().makeTranslation(-70, 0, -60));
+  trees.setMatrixAt(1, new Matrix4().makeTranslation(40, 0, -60));
+  trees.computeBoundingSphere();
+  const proxy = { geometry: new BoxGeometry(), billboard: new Sphere(new Vector3(0, 4, 0), 7.08) };
+  let blocked = false;
+  const hidden = makeHiddenFirTest(view, { hidden: () => blocked }, proxy);
+  assert.ok(hidden(trees));
+  trees.geometry = proxy.geometry;
+  assert.ok(!hidden(trees));
+  blocked = true;
+  assert.ok(hidden(trees));
+  blocked = false;
+  assert.ok(!hidden(trees));
+  assert.equal(trees.count, 2);
+  assert.equal(trees.instanceMatrix.array[28], 40);
+
+  trees.geometry = geometry;
+  assert.ok(hidden(trees));
+  trees.matrixWorld.makeTranslation(-40, 0, 0);
+  assert.ok(!hidden(trees));
+  trees.matrixWorld.identity();
+  assert.ok(hidden(trees));
+  trees.setMatrixAt(0, new Matrix4().makeTranslation(0, 0, -50));
+  trees.instanceMatrix.needsUpdate = true;
+  assert.ok(!hidden(trees));
+  trees.count = 1;
+  assert.ok(!hidden(trees));
+});
 
 function rig(aspect = 2205 / 1434) {
   const camera = new PerspectiveCamera(59, aspect, 0.25, 16800);

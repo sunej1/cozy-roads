@@ -107,7 +107,10 @@ export function makeTreeImpostor(species, source, atlas, meshMaterial, autumn, w
     // Thin winter twigs cover only a fraction of an atlas texel.
     material.alphaTest = bare ? 0.06 : 0.34;
   }
-  return { geometry, material, meshMaterial, species, setBare };
+  // The quad can face any direction, including in the reflection cameras.
+  // Its corners can extend beyond the original tree's bounding sphere.
+  const billboard = new THREE.Sphere(new THREE.Vector3(...layout.center), layout.span / Math.SQRT2);
+  return { geometry, material, meshMaterial, species, setBare, billboard };
 }
 
 export function selectTreeLOD(batch, camera, focal, proxy, fallback, allowProxy, closeGeometry = fallback) {

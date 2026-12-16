@@ -1,5 +1,5 @@
 import { visibleCrowns } from './tree-casters.js';
-import { Frustum, BackSide, DepthTexture, HalfFloatType, Matrix4, Mesh, MeshBasicNodeMaterial, Quaternion, RenderTarget,
+import { Box3, Sphere, Frustum, BackSide, DepthTexture, HalfFloatType, Matrix4, Mesh, MeshBasicNodeMaterial, Quaternion, RenderTarget,
   RendererUtils, Vector3, Vector4 } from 'three/webgpu';
 import { cameraPosition, cameraViewMatrix, float, perspectiveDepthToViewZ, positionWorld, texture,
   uniform, vec2, vec4, viewZToPerspectiveDepth } from 'three/tsl';
@@ -51,6 +51,48 @@ export function makeBackdropTest() {
   };
 }
 
+// Fir batches span both sides of the road, or a 384 m treeline cell.
+// A single potentially visible tree keeps the original draw and all
+// instance IDs intact. Last frame only sets the starting test index.
+export function makeHiddenFirTest(view, screen, proxy) {
+  const previous = new WeakMap(), sphere = new Sphere(), matrix = new Matrix4();
+  return batch => {
+    if (!batch.visible || !batch.count || !view.intersectsObject(batch)) return false;
+    const g = batch.geometry;
+    if (!g.boundingBox) g.computeBoundingBox();
+    const count = batch.count;
+    // Planting fixes the transforms. Rebuild lazily after a geometry
+    // swap or a matrix update, including a change of parent transform.
+    let state = previous.get(batch);
+    const version = batch.instanceMatrix.version;
+    if (!state || state.g !== g || state.version !== version || !state.world.equals(batch.matrixWorld)) {
+      state = { g, version, world: batch.matrixWorld.clone(), boxes: [], start: 0 };
+      previous.set(batch, state);
+    }
+    let i = state.start;
+    if (i >= count) i = 0;
+    for (let n = 0; n < count; n++) {
+      let bounds = state.boxes[i];
+      if (!bounds) {
+        bounds = state.boxes[i] = new Box3();
+        batch.getMatrixAt(i, matrix);
+        if (g === proxy.geometry) {
+          sphere.copy(proxy.billboard).applyMatrix4(matrix).applyMatrix4(batch.matrixWorld).getBoundingBox(bounds);
+        } else {
+          bounds.copy(g.boundingBox).applyMatrix4(matrix.premultiply(batch.matrixWorld));
+        }
+        bounds.expandByScalar(0.1);
+      }
+      if (view.intersectsBox(bounds) && !screen.hidden(bounds)) {
+        state.start = i;
+        return false;
+      }
+      if (++i === count) i = 0;
+    }
+    return true;
+  };
+}
+
 // Only terrain outside the local light volume and the sky enter this
 // buffer. Keep depth so the live water, treeline and ground can intersect
 // the same slopes as in the original view.
@@ -90,8 +132,9 @@ export function distantShading(renderer, scene, camera, landscape) {
   const state = {}, screen = terrainScreen(), changed = [];
   let previous, lastTime, count = 0;
   const forest = [], view = new Frustum(), matrix = new Matrix4();
+  const hiddenFir = makeHiddenFirTest(view, screen, landscape.treeImpostors.fir);
   function move(mesh, layer) {
-    changed.push(mesh);
+    changed.push(mesh, mesh.layers.mask);
     mesh.layers.set(layer);
   }
   const lastView = new Quaternion(), forward = new Vector3();
@@ -157,7 +200,11 @@ export function distantShading(renderer, scene, camera, landscape) {
       backdrop.visible = true;
       camera.updateMatrixWorld();
       view.setFromProjectionMatrix(matrix.multiplyMatrices(camera.projectionMatrix, camera.matrixWorldInverse), camera.coordinateSystem, camera.reversedDepth);
-      for (const { broadleaves } of landscape.chunks.values()) {
+      for (const { mesh } of landscape.treeline.cells.values()) {
+        if (hiddenFir(mesh)) move(mesh, reflected);
+      }
+      for (const { trees, broadleaves } of landscape.chunks.values()) {
+        if (hiddenFir(trees)) move(trees, reflected);
         // The lake and puddle cameras still need the complete forest.
         for (const batch of broadleaves) {
           const record = visibleCrowns(batch, view, replay);
@@ -179,7 +226,7 @@ export function distantShading(renderer, scene, camera, landscape) {
       backdrop.visible = false;
       landscape.skyLight.layers.disable(distant);
       landscape.sun.layers.disable(distant);
-      for (const mesh of changed) mesh.layers.set(0);
+      for (let i = 0; i < changed.length; i += 2) changed[i].layers.mask = changed[i + 1];
       changed.length = 0;
     },
   };
