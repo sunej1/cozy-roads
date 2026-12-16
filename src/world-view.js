@@ -559,7 +559,7 @@ export class WorldView {
     for (const material of [this.terrainMaterial, this.lowTerrainMaterial, grassImpostor.material, bladeMaterial, grassMaterial, flowerMaterial, understoryMaterial]) {
       material.aoNode = material.aoNode ? material.aoNode.mul(this.canopy.ambient) : this.canopy.ambient;
     }
-    this.horizon = new Horizon(scene, world, this.terrainMaterial, (id, band) => this.chunks.has(id + ':' + band));
+    this.horizon = new Horizon(scene, world, this.terrainMaterial, this.chunks);
     this.roadMaterial = new THREE.MeshStandardNodeMaterial({
       vertexColors: false, map: assets.pavement, normalMap: assets.normal,
       normalScale: new THREE.Vector2(0.58, 0.58), roughnessMap: assets.rough, roughness: 0.97,

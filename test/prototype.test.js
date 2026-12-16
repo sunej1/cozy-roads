@@ -7,7 +7,7 @@ import { createWorld as seededWorld, DEFAULT_SEED, parseSeed, REGION_LENGTH } fr
 import { carveBedrock } from '../src/highlands.js';
 import { updateOutcrops } from '../src/outcrops.js';
 import { WorldView, puddleGeometry, roadGeometry } from '../src/world-view.js';
-import { mountainPage } from '../src/horizon.js';
+import { coveredStrips, mountainPage } from '../src/horizon.js';
 import { VEHICLES, vehicleId } from '../src/vehicles.js';
 import { RecentFrames, ResolutionBudget, summarize } from '../src/timing.js';
 
@@ -235,6 +235,19 @@ test('rolling samples preserve order and benchmark math includes slow frames', (
   assert.equal(stats.maxMs, 40);
   recent.clear();
   assert.equal(summarize(recent.values()), null);
+});
+
+test('terrain coverage keeps signed road stations and adjacent bands separate', () => {
+  const chunks = new Map();
+  for (const [id, band] of [[-9, 0], [-8, 0], [-1, 0], [0, 0], [1, 0], [7, 0], [8, 0], [1, -1], [-1, 1]]) {
+    chunks.set(id + ':' + band, { id, band });
+  }
+  const coverage = coveredStrips(chunks);
+  assert.deepEqual(coverage.get(0), new Map([[-2, 128], [-1, 129], [0, 131], [1, 1]]));
+  assert.deepEqual(coverage.get(-1), new Map([[0, 2]]));
+  assert.deepEqual(coverage.get(1), new Map([[-1, 128]]));
+  chunks.delete('-1:0');
+  assert.equal(coveredStrips(chunks).get(0).get(-1), 1);
 });
 
 test('mixed-detail mountain clusters share their actual drawn edges with each other and driving tiles', () => {

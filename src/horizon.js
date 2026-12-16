@@ -95,10 +95,10 @@ export function mountainPage(world, column, page, divisions, rows = new Map()) {
             v = vAt(j),
             w = uAt(i + step),
             t = vAt(j + step);
-          const a = vertex(u, v),
-            b = vertex(w, v),
-            c = vertex(u, t),
-            d = vertex(w, t);
+          // The full regular grid is inserted first, in row-major order.
+          // Only the extra edge and peak samples need coordinate lookups.
+          const a = j * side + i, b = a + step;
+          const c = a + step * side, d = c + step;
           const south = j === (skyline ? 0 : first);
           const north = j + step === (skyline ? divisions : end);
           // A narrow peak or notch can fall between all four skyline samples.
@@ -161,10 +161,28 @@ export function mountainPage(world, column, page, divisions, rows = new Map()) {
   };
 }
 
+// Each nearby terrain chunk replaces one strip in the distant mesh.
+// All three central columns share band zero. Use floor for stations
+// behind the origin so the last strip of page -1 is bit seven.
+export function coveredStrips(chunks) {
+  const bands = new Map();
+  for (const { id, band } of chunks.values()) {
+    let pages = bands.get(band);
+    if (!pages) {
+      pages = new Map();
+      bands.set(band, pages);
+    }
+    const page = Math.floor(id / STRIPS);
+    const bit = 1 << (id - page * STRIPS);
+    pages.set(page, (pages.get(page) ?? 0) | bit);
+  }
+  return bands;
+}
+
 export class Horizon {
-  constructor(scene, world, material, covered) {
+  constructor(scene, world, material, chunks) {
     this.scene = scene;
-    this.covered = covered;
+    this.chunks = chunks;
     this.world = world;
     this.material = material;
     this.pages = new Map();
@@ -185,6 +203,7 @@ export class Horizon {
       this.lastFocal === this.focal
     )
       return;
+    if (this.revision !== revision) this.coverage = coveredStrips(this.chunks);
     Object.assign(this, { cx, cs, low, revision, lastFocal: this.focal });
     const range = horizonRange(low);
     const keep = new Set();
@@ -197,6 +216,7 @@ export class Horizon {
     const row = Math.floor(car.s / LENGTH);
     for (let col = center - radius; col <= center + radius; col++) {
       const { left, width, band } = footprint(col);
+      const covered = this.coverage.get(band);
       const dx = Math.max(0, left - x, x - left - width);
       for (let p = row - Math.ceil(range / LENGTH); p <= row + Math.ceil(range / LENGTH); p++) {
         const dz = Math.max(0, p * LENGTH - car.s, car.s - (p + 1) * LENGTH);
@@ -204,8 +224,7 @@ export class Horizon {
         if (distance > range) continue;
         const id = col + ':' + p;
         let entry = this.pages.get(id);
-        let mask = 0;
-        for (let k = 0; k < STRIPS; k++) if (this.covered(p * STRIPS + k, band)) mask |= 1 << k;
+        const mask = covered?.get(p) ?? 0;
         // Build hidden pages during the initial load too. A single
         // terrain row can uncover several pages in the same frame.
         // Keep their meshes hidden until a strip is actually exposed.
@@ -247,6 +266,9 @@ export class Horizon {
         const { data, mesh } = entry;
         mesh.visible = mask !== 255;
         if (!mesh.visible) continue;
+        // Skyline strips have only one level, so distance cannot
+        // change their index buffer while all strips remain exposed.
+        if (entry.divisions === 16 && !mask && entry.signature === 0) continue;
         let signature = 0;
         const levels = data.errors.map((errors, k) => {
           const s = (p * STRIPS + k + 0.5) * CHUNK_LENGTH;
