@@ -8,6 +8,25 @@ export const ROAD_LIFT = 0.03;
 export const PAINT_LIFT = 0.069;
 const edgeSnow = new Color('#c2cbd0');
 
+// Streamed road geometry and decoded asphalt images are immutable.
+// Cache pigments only for triangles that have entered the local volume.
+// Each lighting update still computes fresh positions and illumination.
+const pigments = new WeakMap();
+function sameImage(a, b) {
+  return a.data === b.data && a.width === b.width && a.height === b.height;
+}
+
+function roadPigments(geometry, pavement, rough, winter, rain) {
+  let cache = pigments.get(geometry);
+  if (!cache || !sameImage(cache.pavement, pavement) || !sameImage(cache.rough, rough) ||
+      cache.winter !== winter || cache.rain !== rain) {
+    const rgb = new Float64Array(geometry.index.count).fill(NaN);
+    cache = { pavement, rough, winter, rain, rgb };
+    pigments.set(geometry, cache);
+  }
+  return cache.rgb;
+}
+
 // Integrate the material over the same ribbon triangles rendered by the
 // road shader. One centre sample aliases the aggregate into bright wedges.
 export function traceRoad(...args) {
@@ -18,6 +37,9 @@ export function* traceRoadSteps(mesh, pavement, rough, winter, rain, origin, a, 
   const { index, attributes } = mesh.geometry;
   const { position, color, roadOffset, roadWear } = attributes;
   const marking = !roadWear;
+  // The narrow painted strips can land on exact texel boundaries.
+  // Preserve their original sampling after a change of origin.
+  const rgb = marking ? null : roadPigments(mesh.geometry, pavement, rough, winter, rain);
   const lift = marking ? ROAD_LIFT + 0.003 - PAINT_LIFT : 0;
   const result = new Color(), sample = new Color();
   for (let i = 0; i < index.count; i += 3) {
@@ -29,11 +51,15 @@ export function* traceRoadSteps(mesh, pavement, rough, winter, rain, origin, a, 
     if (Math.min(a.z,b.z,c.z) > 64 || Math.max(a.z,b.z,c.z) < -64 ||
         Math.min(a.x,b.x,c.x) > 64 || Math.max(a.x,b.x,c.x) < -64) continue;
     a.y += lift; b.y += lift; c.y += lift;
+    if (rgb && !Number.isNaN(rgb[i])) {
+      emit(result.fromArray(rgb, i));
+      continue;
+    }
     result.setRGB(0,0,0);
     for (const [u,v,w] of samples) {
       const at = (attr, channel) => u*attr.getComponent(j,channel) + v*attr.getComponent(k,channel) + w*attr.getComponent(l,channel);
-      const x = a.x*u + b.x*v + c.x*w + origin.x;
-      const z = a.z*u + b.z*v + c.z*w + origin.z;
+      const x = marking ? a.x*u + b.x*v + c.x*w + origin.x : at(position,0);
+      const z = marking ? a.z*u + b.z*v + c.z*w + origin.z : at(position,2);
       const p = pixel(pavement, x/5.8, (marking ? z : -z)/5.8);
       const red = linear[pavement.data[p]];
       sample.setRGB(at(color,0), at(color,1), at(color,2));
@@ -65,6 +91,8 @@ export function* traceRoadSteps(mesh, pavement, rough, winter, rain, origin, a, 
       }
       result.add(sample);
     }
-    emit(result.multiplyScalar(1/samples.length));
+    result.multiplyScalar(1/samples.length);
+    if (rgb) result.toArray(rgb, i);
+    emit(result);
   }
 }
