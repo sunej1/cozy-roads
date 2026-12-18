@@ -83,9 +83,25 @@ test('offscreen trees can reach the eye or the lake along the light ray', () => 
   const reaches = shadowReceivers(camera, light, right, 0);
   assert.ok(reaches(new Vector3(50, -15, -40), 2), 'sideways shadow enters view');
   assert.ok(reaches(new Vector3(50, 15, -40), 2), 'visible only through the lake');
+  const dry = shadowReceivers(camera, light, right, null);
+  assert.ok(!dry(new Vector3(50, 15, -40), 2), 'no reflected view on a dry road');
+  assert.ok(dry(new Vector3(50, -15, -40), 2));
   assert.ok(!reaches(new Vector3(-50, -15, -40), 2), 'shadow points away');
   assert.ok(!reaches(new Vector3(0, 0, 40), 2), 'behind both views');
   assert.ok(!reaches(new Vector3(125, -15, -40), 2), 'outside sun depth');
+});
+
+test('a diagonal shadow must enter both axes of the view at once', () => {
+  const camera = new PerspectiveCamera(32, 1, 0.1, 500);
+  const light = new DirectionalLight();
+  const direction = new Vector3(1, 1, 0).normalize();
+  light.position.copy(direction).multiplyScalar(125);
+  Object.assign(light.shadow.camera, { near: 10, far: 285 });
+  const reaches = shadowReceivers(camera, light, direction, null);
+  assert.ok(!reaches(new Vector3(38, -5, -40), 2), 'already below the view on entering from the right');
+  assert.ok(reaches(new Vector3(38, 38, -40), 2), 'crosses the centre from above');
+  assert.ok(reaches(new Vector3(38, 12, -40), 2), 'edge of the crown clips the lower corner');
+  assert.ok(!reaches(new Vector3(0, 0, 40), 2), 'sweep stays behind the camera');
 });
 
 test('a shifted portrait view retains crowns at the filter edge after a turn', () => {

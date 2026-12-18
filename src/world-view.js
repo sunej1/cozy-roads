@@ -1088,8 +1088,16 @@ export class WorldView {
     const right = this.shadowRight.value, up = this.shadowUp.value;
     // Wet pavement has a third, tilted mirror. Keep all local casters
     // if that mirror is ever enabled during partial rain.
+    // Only lake materials use the reflected camera. Streams sample the sky.
+    let waterY = null;
+    for (const mesh of this.waterStrips.values()) {
+      if (mesh?.material === this.water.material) {
+        waterY = this.water.anchor.position.y;
+        break;
+      }
+    }
     const reaches = this.puddles.material.visible ? null :
-      shadowReceivers(camera, this.sun, this.sunDirection.value, this.water.anchor.position.y);
+      shadowReceivers(camera, this.sun, this.sunDirection.value, waterY);
     for (const { trees, broadleaves } of this.chunks.values()) {
       updateTreeCasters(trees, target, right, up, radius, reaches);
       for (const batch of broadleaves) updateTreeCasters(batch, target, right, up, radius, reaches);

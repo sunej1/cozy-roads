@@ -61,6 +61,7 @@ export function visibleCrowns(batch, view, layer) {
 // A tree outside the view can cast a shadow into it. Test the sphere
 // swept away from the sun as far as the last possible receiver. A side
 // plane can reject it only if both ends of the sweep lie outside.
+// The sweep must also clear all four sides at the same time.
 export function shadowReceivers(camera, light, direction, waterY) {
   const { near, far } = light.shadow.camera;
   const target = light.target.position;
@@ -71,16 +72,31 @@ export function shadowReceivers(camera, light, direction, waterY) {
     const eye = camera.position.clone();
     if (mirror) eye.y = 2 * waterY - eye.y;
     const offset = target.clone().sub(eye);
-    return [
+    const sides = [
       new Vector3(p[0], 0, -x), new Vector3(-p[0], 0, -x),
       new Vector3(0, p[5], -y), new Vector3(0, -p[5], -y),
     ].map(n => {
       n.normalize().applyQuaternion(camera.quaternion);
       if (mirror) n.y = -n.y;
-      return { n, origin: n.dot(offset), slope: Math.min(0, n.dot(direction)) };
+      return { n, origin: n.dot(offset), slope: n.dot(direction) };
     });
+    // A positive combination of two inward normals also bounds the
+    // frustum. Choose weights that cancel motion along the light ray.
+    const edges = [];
+    for (const a of sides) {
+      if (a.slope <= 0) continue;
+      for (const b of sides) {
+        if (b.slope >= 0) continue;
+        const n = b.n.clone().multiplyScalar(a.slope).addScaledVector(a.n, -b.slope);
+        if (n.lengthSq() < 1e-8) continue;
+        n.normalize();
+        edges.push({ n, origin: n.dot(offset), slope: 0 });
+      }
+    }
+    for (const side of sides) side.slope = Math.min(0, side.slope);
+    return sides.concat(edges);
   };
-  const view = planes(false), lake = planes(true);
+  const view = planes(false), lake = waterY === null ? null : planes(true);
   function reaches(sides, delta, radius, length) {
     for (const { n, origin, slope } of sides) {
       if (n.dot(delta) + origin + radius < slope * length) return false;
@@ -94,7 +110,7 @@ export function shadowReceivers(camera, light, direction, waterY) {
     const depth = distance - delta.dot(direction);
     if (depth + r < near || depth - r > far) return false;
     const reach = far - depth + r;
-    return reaches(view, delta, r, reach) || reaches(lake, delta, r, reach);
+    return reaches(view, delta, r, reach) || (lake !== null && reaches(lake, delta, r, reach));
   };
 }
 
