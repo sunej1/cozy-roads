@@ -33,7 +33,7 @@ import { makeTracePass } from '../src/trace-pass.js';
 import { connectSun, filteredWave, mirrorProjection, waterCoverage, waveNormal } from '../src/trace-water.js';
 import { cameraResponse, makeExposure } from '../src/exposure.js';
 import { makeSoftwareTrace, packTraceBVH, shortRayRanges, SHORT_RAY_FLOATS } from '../src/software-trace.js';
-import { applyLightingStops, canopyConeShare, filterLightingStops, raySurfaceGuide, resolveLightingStops, groundSkyShare, lightingStops, pavementNormal, sceneQuery, traceFacing } from '../src/trace-lighting.js';
+import { applyLightingStops, canopyConeShare, filterLightingStops, raySurfaceGuide, lightingSupport, resolveLightingStops, groundSkyShare, lightingStops, pavementNormal, sceneQuery, traceFacing } from '../src/trace-lighting.js';
 import { CAR_TRACE_SCALE } from '../src/trace-scene.js';
 import { mistColumns, Weather } from '../src/weather.js';
 import { frontEmission, headlightBounce } from '../src/trace-lamps.js';
@@ -547,6 +547,54 @@ async function checkSparseLighting(renderer) {
       }
     }
     log('Sparse resolve filled missing rough surfaces and rejected incompatible samples');
+
+    if (renderer.backend.isWebGPUBackend) {
+      const support = new RenderTarget(3, 3, {
+        type: FloatType, depthBuffer: false, minFilter: NearestFilter, magFilter: NearestFilter,
+      });
+      const maskMaterial = new NodeMaterial(), fastMaterial = new NodeMaterial();
+      const maskQuad = new QuadMesh(maskMaterial), fastQuad = new QuadMesh(fastMaterial);
+      maskMaterial.fragmentNode = lightingSupport(texture(rayData.texture), bool(true));
+      fastMaterial.fragmentNode = vec4(resolveLightingStops(texture(light), texture(surface), texture(motion),
+        vec2(0), float(-4), bool(true), { rain: float(0), fog: float(0) }, ground.greaterThan(0),
+        bool(false), float(0), texture(rayData.texture), texture(support.texture)), 1);
+      enabled.value = 1;
+      try {
+        // Rotate the missing hit through all corners to exercise clamped duplicate taps.
+        // Each matching neighbour competes with a brighter hit at the same depth.
+        for (const [name, sign, rough, finish] of [
+          ['grass', 1, -3, 0.5], ['soil', 1, 3, 0.5], ['rail', 1, 3, 1],
+          ['paint', -1, 1, 0.5], ['trim', -1, 3, 0.5],
+        ]) {
+          ground.value = Number(name === 'grass');
+          for (const gap of [0, 2, 4, 6, 8]) {
+            for (let i = 0; i < 9; i++) {
+              const match = i === gap || i % 2 === 1;
+              light.image.data.set([match ? 0.35 : 1, i / 10, 0, i === gap ? 0 : -4], i * 4);
+              const other = sign < 0 ? (rough === 3 ? 1 : 3) : -rough;
+              surface.image.data.set([0, 1, match ? rough : other, !match && i === 4 ? 1 : finish], i * 4);
+              motion.image.data.set([0, 0, !match && i === 2 ? -sign : sign, !match && i === 6 ? -4 : 0], i * 4);
+            }
+            for (const map of [light, surface, motion]) map.needsUpdate = true;
+            renderer.setRenderTarget(rayData);
+            rayQuad.render(renderer);
+            renderer.setRenderTarget(support);
+            maskQuad.render(renderer);
+            renderer.setRenderTarget(target);
+            quad.render(renderer);
+            const expected = await renderer.readRenderTargetPixelsAsync(target, 0, 0, 3, 3);
+            fastQuad.render(renderer);
+            const actual = await renderer.readRenderTargetPixelsAsync(target, 0, 0, 3, 3);
+            if (!expected[gap * 4] || actual.some((v, i) => Math.abs(v - expected[i]) > 1)) {
+              throw new Error('Material support mismatch on ' + name + ' at ' + gap);
+            }
+          }
+        }
+        log('Material masks matched the full 5×5 search on ground, rails and vehicle finishes');
+      } finally {
+        for (const resource of [support, maskMaterial, fastMaterial]) resource.dispose();
+      }
+    }
 
     // A positive depth carries a filtered ground cutout. Check that a
     // blade can fill a sub-cell gap only on nearby, upward-facing soil.

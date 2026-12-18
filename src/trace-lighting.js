@@ -23,8 +23,8 @@ import { smooth } from './route.js';
 import { daylight } from './climate.js';
 import { traceFunction } from './trace-function.js';
 import { fxaa } from 'three/addons/tsl/display/FXAANode.js';
-import { AdditiveBlending, AgXToneMapping, Color, HalfFloatType, LinearMipmapLinearFilter, Matrix4, NearestFilter, NodeUpdateType, RenderPipeline, RenderTarget, Vector2, Vector3, Vector4 } from 'three/webgpu';
-import { F_Schlick, Fn, If, Loop, attribute, bool, clearcoat, clearcoatNormalView, clearcoatRoughness, context, diffuseColor, float, getViewPosition, int, metalness, mix, mrt, normalGeometry, normalWorld, normalWorldGeometry, output, pass, positionGeometry, positionView, positionViewDirection, positionWorld,
+import { FloatType, AdditiveBlending, AgXToneMapping, Color, HalfFloatType, LinearMipmapLinearFilter, Matrix4, NearestFilter, NodeUpdateType, RenderPipeline, RenderTarget, Vector2, Vector3, Vector4 } from 'three/webgpu';
+import { Break, countTrailingZeros, floatBitsToUint, uintBitsToFloat, uint, uvec4, F_Schlick, Fn, If, Loop, attribute, bool, clearcoat, clearcoatNormalView, clearcoatRoughness, context, diffuseColor, float, getViewPosition, int, metalness, mix, mrt, normalGeometry, normalWorld, normalWorldGeometry, output, pass, positionGeometry, positionView, positionViewDirection, positionWorld,
   reflect, roughness, rtt, screenSize, screenUV, smoothstep, texture, uniform, vec2, vec3, vec4, velocity } from 'three/tsl';
 import { bakeTraceScene } from './trace-radiance.js';
 import { makeSoftwareTrace } from './software-trace.js';
@@ -362,9 +362,40 @@ export function raySurfaceGuide(surface, motion, shift) {
   })();
 }
 
+// Each bit corresponds to one tap in the original row-major 5×5 search.
+// Keep repeated border taps. Each has its own place in the accumulation.
+export function lightingSupport(guide, drivingCombined) {
+  return Fn(() => {
+    const bits = uvec4(0).toVar();
+    If(drivingCombined, () => {
+      const anchor = screenUV.mul(screenSize).floor().toVar();
+      Loop(25, ({ i }) => {
+        const offset = vec2(i.mod(5), i.div(int(5))).sub(2);
+        const at = anchor.add(offset).clamp(0, screenSize.sub(1));
+        const data = guide.load(at.toIVec2()).toVar();
+        const flags = int(data.w).toVar();
+        const opaque = flags.bitAnd(OPAQUE | POSITIVE).equal(OPAQUE | POSITIVE);
+        const panel = data.z.lessThan(0).and(flags.bitAnd(METAL).equal(0));
+        const type = data.z.lessThan(0).select(ROUGH, METAL);
+        // Scenery and paint use disjoint signs. The last word can thus
+        // carry metallic scenery and rough vehicle finishes together.
+        const mask = uvec4(
+          opaque.and(data.z.greaterThan(0)).select(uint(1), uint(0)),
+          flags.bitAnd(LEAF).notEqual(0).select(uint(1), uint(0)),
+          opaque.and(panel).select(uint(1), uint(0)),
+          flags.bitAnd(int(type)).notEqual(0).select(uint(1), uint(0)));
+        bits.assign(bits.bitOr(mask.mul(uint(1).shiftLeft(uint(i)))));
+      });
+    });
+    // The payload occupies bits 0–24. Set higher exponent bits to keep
+    // every bit pattern finite and normal in the RGBA32F attachment.
+    return uintBitsToFloat(bits.bitOr(uvec4(0x3c000000)));
+  })();
+}
+
 // Reconstruct the exposure at the current pixel. A bilinear footprint
 // can miss every blade in a tuft of grass, or every face of a thin rail.
-export function resolveLightingStops(filtered, surface, motion, shift, viewZ, drivingCombined, weather, groundCutout, terrain = bool(false), contact = float(0), guide = null) {
+export function resolveLightingStops(filtered, surface, motion, shift, viewZ, drivingCombined, weather, groundCutout, terrain = bool(false), contact = float(0), guide = null, masks = null) {
   return Fn(() => {
     const size = filtered.size().xy.toVec2().toVar();
     const p = screenUV.mul(size).sub(0.5, shift).toVar();
@@ -453,7 +484,21 @@ export function resolveLightingStops(filtered, surface, motion, shift, viewZ, dr
       const anchor = p.add(0.5).floor().toVar();
       const fill = metal.select(float(1), smoothstep(0, threshold, weight).oneMinus().mul(threshold)).toVar();
       const range = panel.select(localRange, z.abs().mul(metal.select(0.04, 0.065)).add(0.035)).toVar();
-      Loop(25, ({ i }) => {
+      // All receivers on one unjittered ray cell share these material tests.
+      // Depth, position and normal weights still depend on the exact receiver.
+      const remaining = uint(0x1ffffff).toVar();
+      if (masks) {
+        const group = floatBitsToUint(masks.load(anchor.toIVec2())).toVar();
+        const subset = panel.select(group.z, group.x);
+        const leaf = flags.bitAnd(LEAF).notEqual(0).select(group.y, group.y.bitNot());
+        const finish = panel.select(flags.bitAnd(ROUGH).notEqual(0), metal).select(group.w, group.w.bitNot());
+        remaining.assign(remaining.bitAnd(subset).bitAnd(leaf).bitAnd(finish));
+      }
+      // Visit set bits from low to high to preserve the order of additions.
+      Loop(25, ({ i: index }) => {
+        if (masks) If(remaining.equal(uint(0)), () => { Break(); });
+        const i = masks ? int(countTrailingZeros(remaining)).toVar() : index;
+        if (masks) remaining.assign(remaining.bitAnd(remaining.sub(uint(1))));
         const d = vec2(i.mod(5), i.div(int(5))).sub(2);
         const at = anchor.add(d).clamp(0, size.sub(1)).toVar();
         const offset = at.sub(p).toVar();
@@ -469,7 +514,7 @@ export function resolveLightingStops(filtered, surface, motion, shift, viewZ, dr
             const data = guideAt(at).toVar();
             const other = int(data.w).toVar();
             const diff = other.bitXor(flags).toVar();
-            const valid = panel.select(data.z.lessThan(0).and(diff.bitAnd(ROUGH).equal(0)), data.z.greaterThan(0))
+            const valid = masks ? bool(true) : panel.select(data.z.lessThan(0).and(diff.bitAnd(ROUGH).equal(0)), data.z.greaterThan(0))
               .and(other.bitAnd(OPAQUE | POSITIVE).equal(OPAQUE | POSITIVE))
               .and(diff.bitAnd(LEAF).equal(0))
               .and(other.bitAnd(METAL).notEqual(0).equal(metal));
@@ -1274,12 +1319,15 @@ export function makeTraceLighting(renderer, scene, camera, landscape, requestFra
   // A ray sample belongs to one surface. Resolve depth and normal edges
   // from the current camera before accumulating with motion vectors.
   const guide = full && rtt(raySurfaceGuide(surface, motion, shift), null, null, { depthBuffer: false });
+  const masks = full && rtt(lightingSupport(guide, drivingCombined), 1, 1, {
+    depthBuffer: false, type: FloatType, minFilter: NearestFilter, magFilter: NearestFilter,
+  });
   const resolved = full && rtt(Fn(() => {
     const result = vec3(0).toVar(), ground = float(0).toVar();
     If(reconstruct.greaterThan(0), () => {
       const cutout = pigment.a.lessThan(0), terrain = terrainLayer(pigment.a);
       const stops = resolveLightingStops(filtered, surface, motion, shift, view.z,
-        drivingCombined, landscape.weather, cutout, terrain, chassisProximity(view), guide);
+        drivingCombined, landscape.weather, cutout, terrain, chassisProximity(view), guide, masks);
       // Carry ground coverage to the detail pass in the spare alpha channel.
       // Only rough soil and grass need the close-range filter. Protect paint,
       // road markings, rain, transparent layers and metallic rail folds.
@@ -1390,6 +1438,10 @@ export function makeTraceLighting(renderer, scene, camera, landscape, requestFra
     if (useCinematic && temporal) {
       if (!await full.render(renderer, invalidated, lightingScale, reconstruct.value === 0, driving)) return false;
       const reuse = driving && method.value === 2 && reconstruct.value;
+      // Only moving Combined frames run the wider search. Use the exact
+      // ray target dimensions, including the last partial workgroup.
+      const { width, height } = full.output.value.image;
+      masks.setSize(reuse ? width : 1, reuse ? height : 1);
       if (reuse) grass.prepare(full.output.value.image, camera, reset);
       else grass.invalidate();
       if (generate && driving) {
