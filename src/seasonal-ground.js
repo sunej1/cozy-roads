@@ -225,13 +225,15 @@ export class SeasonalGround {
 
   litterMesh(count) {
     const geometry = this.geometry.clone();
+    // Resting leaves move in the vertex shader. Upload these attributes
+    // only on takeoff, landing or a wind adjustment via needsUpdate.
     const slip = new Float32Array(count);
-    geometry.setAttribute('leafMobility', new THREE.InstancedBufferAttribute(slip, 1).setUsage(THREE.DynamicDrawUsage));
+    geometry.setAttribute('leafMobility', new THREE.InstancedBufferAttribute(slip, 1));
     const mesh = new THREE.InstancedMesh(geometry, this.material, count);
     // Views of the existing matrix buffer leave room for previous-frame transforms in the velocity pass.
     mesh.userData.leafUp = new THREE.InterleavedBufferAttribute(mesh.instanceMatrix, 3, 4);
     mesh.userData.leafForward = new THREE.InterleavedBufferAttribute(mesh.instanceMatrix, 3, 8);
-    geometry.setAttribute('leafGrade', new THREE.InstancedBufferAttribute(new Float32Array(count * 2), 2).setUsage(THREE.DynamicDrawUsage));
+    geometry.setAttribute('leafGrade', new THREE.InstancedBufferAttribute(new Float32Array(count * 2), 2));
     mesh.userData.windOrigin = this.windTravel.value;
     mesh.userData.windTime = this.leafTime.value;
     return mesh;

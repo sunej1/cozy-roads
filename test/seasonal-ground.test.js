@@ -297,7 +297,11 @@ test('a gust can carry a leaf into a tire path before the cell settles', () => {
   ground.updateAspens({ x: 0, s: 15 }, aspenGrove(), 1);
   const cell = ground.cells.get('0:0/0/0'), leaf = cell.leaves[0];
   cell.leaves.length = 1;
-  cell.mesh.geometry.attributes.leafMobility.setX(0, 0.4);
+  const { leafGrade, leafMobility } = cell.mesh.geometry.attributes;
+  const fields = [leafGrade, leafMobility];
+  for (const field of fields) assert.notEqual(field.usage, THREE.DynamicDrawUsage);
+  const versions = fields.map(field => field.version);
+  leafMobility.setX(0, 0.4);
   ground.gust = { age: 1 };
   ground.windTravel.value = 1.5;
   // The resting position is 89 cm outside the tire centerline. Wind
@@ -306,9 +310,16 @@ test('a gust can carry a leaf into a tire path before the cell settles', () => {
   ground.leaves(root, [wheel], true, 5, 0.03);
   assert.equal(cell.mesh.userData.windOrigin, 0);
   assert.equal(leaf.airborne, false);
+  assert.deepEqual(fields.map(field => field.version), versions);
   root.position.z += 0.15;
   ground.leaves(root, [wheel], true, 5, 0.03);
   assert.ok(leaf.airborne && leaf.vy > 0);
+  const airborne = fields.map(field => field.version);
+  assert.ok(airborne.every((version, i) => version > versions[i]));
+  assert.equal(leafMobility.getX(0), 0);
+  for (let i = 0; i < 100 && leaf.airborne; i++) ground.leaves(root, [wheel], false, 0, 0.033);
+  assert.equal(leaf.airborne, false);
+  assert.ok(fields.every((field, i) => field.version > airborne[i]));
 });
 
 test('tire contact flicks leaves, a fast pass lifts nearby leaves, and loose leaves settle', () => {

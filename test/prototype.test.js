@@ -7,7 +7,8 @@ import { createWorld as seededWorld, DEFAULT_SEED, parseSeed, REGION_LENGTH } fr
 import { carveBedrock } from '../src/highlands.js';
 import { updateOutcrops } from '../src/outcrops.js';
 import { WorldView, puddleGeometry, roadGeometry } from '../src/world-view.js';
-import { coveredStrips, mountainPage } from '../src/horizon.js';
+import { DynamicDrawUsage, Scene } from 'three/webgpu';
+import { coveredStrips, Horizon, mountainPage } from '../src/horizon.js';
 import { VEHICLES, vehicleId } from '../src/vehicles.js';
 import { RecentFrames, ResolutionBudget, summarize } from '../src/timing.js';
 
@@ -248,6 +249,31 @@ test('terrain coverage keeps signed road stations and adjacent bands separate', 
   assert.deepEqual(coverage.get(1), new Map([[-1, 128]]));
   chunks.delete('-1:0');
   assert.equal(coveredStrips(chunks).get(0).get(-1), 1);
+});
+
+test('mountain indices upload on a strip change and survive repeated draws', () => {
+  const world = createWorld(83472), chunks = new Map();
+  const horizon = new Horizon(new Scene(), world, undefined, chunks);
+  const focus = { s: 512, x: world.centerX(512) };
+  horizon.update(focus, true, 0, false);
+  const { geometry } = horizon.pages.get('0:0').mesh;
+  const index = geometry.index, version = index.version;
+  const original = index.array.slice(0, geometry.drawRange.count);
+  assert.notEqual(index.usage, DynamicDrawUsage);
+  index.clearUpdateRanges();
+  horizon.update(focus, true, 1, false);
+  assert.equal(index.version, version);
+  assert.deepEqual(index.updateRanges, []);
+  chunks.set('1:0', { id: 1, band: 0 });
+  horizon.update(focus, true, 2, false);
+  assert.ok(geometry.drawRange.count < original.length);
+  assert.equal(index.version, version + 1);
+  assert.deepEqual(index.updateRanges, [geometry.drawRange]);
+  chunks.clear();
+  horizon.update(focus, true, 3, false);
+  assert.equal(index.version, version + 2);
+  assert.deepEqual(index.updateRanges, [{ start: 0, count: original.length }]);
+  assert.deepEqual(index.array.slice(0, geometry.drawRange.count), original);
 });
 
 test('regular mountain pages share indices but sample their own terrain and seams', () => {

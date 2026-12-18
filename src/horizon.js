@@ -265,9 +265,9 @@ export class Horizon {
             geometry.setAttribute('groundOffsets', new THREE.BufferAttribute(data.groundOffsets, 4));
             geometry.setAttribute('footslope', new THREE.BufferAttribute(new Float32Array(data.position.length / 3), 1));
             const capacity = data.lod.reduce((sum, levels) => sum + Math.max(...levels.map((l) => l.length)), 0);
-            geometry.setIndex(
-              new THREE.BufferAttribute(new Uint16Array(capacity), 1).setUsage(THREE.DynamicDrawUsage),
-            );
+            // Only a new strip signature needs an upload. DynamicDrawUsage
+            // makes Three upload the full capacity on every subsequent draw.
+            geometry.setIndex(new THREE.BufferAttribute(new Uint16Array(capacity), 1));
             geometry.computeBoundingSphere();
             const mesh = new THREE.Mesh(geometry, this.material);
             mesh.matrixAutoUpdate = false; // Page vertices are in world space.
