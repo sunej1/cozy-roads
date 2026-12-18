@@ -22,13 +22,15 @@ export function detailQuery(base, pigment, depth, projection, inverse, viewToWor
         const margin = uv.min(uv.oneMinus());
         If(margin.x.min(margin.y).lessThanEqual(0), () => { Break(); });
         const sample = uv.mul(size).toIVec2().toVar();
-        If(pigment.load(sample).w.lessThan(0), () => {
-          const centre = sample.toVec2().add(0.5);
-          const z = getViewPosition(centre.div(size), depth.load(sample).x, inverse).z;
-          const gap = z.sub(probe.z).toVar();
-          const width = pixel.mul(1.7).add(0.012, t.mul(0.041));
-          const delta = initial.sub(centre);
-          If(delta.dot(delta).greaterThan(1.1).and(gap.greaterThan(0)).and(gap.lessThan(width)), () => {
+        // The depth buffer is one channel. Reject empty space and
+        // unrelated surfaces before fetching the wider material record.
+        const centre = sample.toVec2().add(0.5);
+        const z = getViewPosition(centre.div(size), depth.load(sample).x, inverse).z;
+        const gap = z.sub(probe.z).toVar();
+        const width = pixel.mul(1.7).add(0.012, t.mul(0.041));
+        const delta = initial.sub(centre);
+        If(delta.dot(delta).greaterThan(1.1).and(gap.greaterThan(0)).and(gap.lessThan(width)), () => {
+          If(pigment.load(sample).w.lessThan(0), () => {
             const opacity = coverage.mul(smoothstep(0.74, 1.28, distance).oneMinus(),
               smoothstep(0.55, 1, gap.div(width)).oneMinus());
             hit.assign(vec4(base.load(sample).rgb, opacity));
