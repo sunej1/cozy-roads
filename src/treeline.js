@@ -32,20 +32,27 @@ export class Treeline {
       for (let i = 0; i < grid; i++) {
         const x = (cx + (i + rng()) / grid) * SIZE,
           s = (cs + (j + rng()) / grid) * SIZE;
-        const row = world.section(s),
-          lateral = x - row.x;
-        if (Math.abs(lateral) < 160) continue;
-        const y = world.sampleTerrain(row, lateral);
         const grove = noise(x / 125 + (world.seed % 997), s / 152);
+        if (grove < 0.24) continue;
+        const lateral = x - world.centerX(s);
+        if (Math.abs(lateral) < 160) continue;
+        const row = world.section(s);
+        const y = world.sampleTerrain(row, lateral);
         const limit = timberline(row, grove);
-        if (y < 5 || y > limit || grove < 0.24 || (y < (row.water?.level ?? 0) + 2 && world.shoreDistance(row, lateral) > -2)) continue;
+        if (y < 5 || y > limit || (y < (row.water?.level ?? 0) + 2 && world.shoreDistance(row, lateral) > -2)) continue;
+        // Slope can only lower coverage. Draw once at the original point in
+        // the random sequence, then skip both slope samples on a sure miss.
+        const density = smooth(0.24, 0.67, grove);
+        const altitude = 1 - smooth(limit - 120, limit, y);
+        const draw = rng();
+        if (draw > density * altitude * 0.91) continue;
         const grade =
           Math.hypot(
             world.sampleTerrain(row, lateral + 5) - y,
             world.terrainHeight(s + 5, x - world.centerX(s + 5)) - y,
           ) / 5;
-        const cover = smooth(0.24, 0.67, grove) * (1 - smooth(0.65, 1.24, grade)) * (1 - smooth(limit - 120, limit, y));
-        if (rng() > cover * 0.91) continue;
+        const cover = density * (1 - smooth(0.65, 1.24, grade)) * altitude;
+        if (draw > cover * 0.91) continue;
         const scale = (0.73 + 1.18 * rng()) * (1 - 0.4 * smooth(260, 540, y));
         dummy.position.set(x, (close ? this.surface(s, x) : y) - 0.45, -s);
         dummy.rotation.set(0, rng() * Math.PI * 2, 0);

@@ -357,7 +357,7 @@ function scatter(world, tile, chunkId, band, start, scans, conifer, rockMaterial
     const x = world.centerX(s) + offset;
     const y = tileSurface(tile, chunkId, s, x, band);
     const cover = noise(offset * 0.16 + 38, s * 0.12);
-    if (Math.abs(offset) < ROAD_EDGE + 1 + Math.max(0, world.turnoutWidth(s) * Math.sign(offset)) || y < -0.03 || y > 124 || cover < 0.44 || world.shoreDistance(world.section(s), offset) > -1) continue;
+    if (Math.abs(offset) < ROAD_EDGE + 1 + Math.max(0, world.turnoutWidth(s) * Math.sign(offset)) || y < -0.03 || y > 124 || cover < 0.44 || world.shoreDistance(world.shoreSection(s), offset) > -1) continue;
     dummy.position.set(x, y - 0.018, -s);
     dummy.rotation.set(0, random() * Math.PI * 2, 0);
     const size = 0.39 + random() ** 1.4 * 1.13;
@@ -845,7 +845,7 @@ export class WorldView {
     for (let id = current - range; id <= current + range; id++) {
       if (this.waterStrips.has(id)) continue;
       if (!near(id)) {
-        const row = this.world.section((id + 0.5) * CHUNK_LENGTH);
+        const row = this.world.shoreSection((id + 0.5) * CHUNK_LENGTH);
         if (!row.lakes.some(lake => lake.pastHead <= CHUNK_LENGTH / 2)) continue;
       }
       const data = buildWater(this.world, id);

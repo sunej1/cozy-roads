@@ -292,8 +292,21 @@ export function createWorld(seed = DEFAULT_SEED, elevations) {
 
   function section(s) {
     const row = landSection(s);
-    row.x = centerX(s);
+    const center = centerX(s);
     row.grade = gradeAt(s);
+    return roadRelative(row, center);
+  }
+
+  // Vegetation already has a ground height. Shore tests need the same
+  // drainage relative to the road, without computing the terrain or grade.
+  function shoreSection(s, center = centerX(s)) {
+    const row = drainage(s);
+    row.axis = valleyX(s);
+    return roadRelative(row, center);
+  }
+
+  function roadRelative(row, center) {
+    row.x = center;
     // Rendering and wheels take road-relative offsets. Keep the watershed fixed in world space.
     const shift = row.axis - row.x;
     for (const lake of row.lakes) lake.lateral += shift;
@@ -518,7 +531,7 @@ export function createWorld(seed = DEFAULT_SEED, elevations) {
   }
 
   return {
-    seed, centerX, roadHeight, turnoutWidth, aspenWoodsCenter, section, naturalHeight, sampleTerrain, reliefCoordinates, shoreDistance, waterLevel, terrainHeight, routePose,
+    seed, centerX, roadHeight, turnoutWidth, aspenWoodsCenter, section, shoreSection, naturalHeight, sampleTerrain, reliefCoordinates, shoreDistance, waterLevel, terrainHeight, routePose,
     biomeAt: s => region(Math.floor(s / REGION_LENGTH + 0.5)),
   };
 }

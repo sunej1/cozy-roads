@@ -59,6 +59,22 @@ test('road position and grade stay independent through reversals and long jumps'
   }
 });
 
+test('shore queries used by streamed vegetation match the full terrain section', () => {
+  for (const seed of [275, 83472]) {
+    const world = createWorld(seed);
+    for (let s = -8192; s <= 8192; s += 41.125) {
+      const full = world.section(s);
+      const shore = world.shoreSection(s, full.x);
+      assert.equal(shore.x, full.x);
+      assert.deepEqual(shore.water, full.water);
+      assert.deepEqual(shore.lakes, full.lakes);
+      for (const offset of [-91, 18, 76]) {
+        assert.equal(world.shoreDistance(shore, offset), world.shoreDistance(full, offset));
+      }
+    }
+  }
+});
+
 test('the seed fixes the road, all terrain types recur, and lakes close off the roadway', () => {
   assert.equal(parseSeed('?seed=0'), 0);
   assert.equal(parseSeed('?seed=4294967295'), 4294967295);

@@ -95,12 +95,12 @@ export class Meadow {
       const slot = (i * 47) % (grid * grid);
       const x = (cx + ((slot % grid) + random()) / grid) * CELL;
       const s = (cs + (Math.floor(slot / grid) + random()) / grid) * CELL;
-      const offset = x - this.world.centerX(s);
+      const center = this.world.centerX(s), offset = x - center;
       let verge = Math.abs(offset) - ROAD_EDGE - Math.max(0, this.world.turnoutWidth(s) * Math.sign(offset));
       if (verge < 0.48) continue;
       const y = this.height(s, x);
       if (y < 0.2 || y > 220) continue;
-      const row = this.world.section(s);
+      const row = this.world.shoreSection?.(s, center) ?? this.world.section(s);
       if (y <= (row.water?.level ?? 0) + 2 && this.world.shoreDistance(row, x - row.x) > -3 - 2 * noise(x / 8, s / 8)) continue;
       const dx = this.height(s, x + 0.8) - y,
         ds = this.height(s + 0.8, x) - y;
