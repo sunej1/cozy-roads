@@ -539,8 +539,14 @@ export class WorldView {
     const scanned = isMaple.select(mapleBark.rgb, oakBark.rgb);
     const pale = texture(assets.spray).rgb.mul(luminance(mapleBark.rgb).mul(0.45).add(0.83));
     aspenMaterial.colorNode = vec4(bark.select(isAspen.select(pale, scanned), materialColor.rgb).mul(woodsTint), materialColor.a);
-    aspenMaterial.normalNode = bark.select(isMaple.or(isAspen).select(
-      bumpMap(mapleBark, 0.034), bumpMap(oakBark, 0.065)), normalViewGeometry);
+    // Nearly edge-on twigs can collapse the bump derivative. A normalized
+    // bark normal must have unit length. Keep the geometric normal when
+    // the derivative has no usable direction.
+    const barkNormal = isMaple.or(isAspen).select(
+      bumpMap(mapleBark, 0.034), bumpMap(oakBark, 0.065)).toVar();
+    const length2 = dot(barkNormal, barkNormal);
+    aspenMaterial.normalNode = bark.and(length2.greaterThan(0.5)).and(length2.lessThan(1.5))
+      .select(barkNormal, normalViewGeometry);
     const needles = texture(assets.canopy);
     const frost = smoothstep(0.12, 0.62, normalWorldGeometry.y.add(needles.g.mul(0.65))).mul(this.winter,0.79);
     coniferMaterial.colorNode = vec4(mixColor(needles.rgb, color('#d6e1e8'), frost),needles.a);

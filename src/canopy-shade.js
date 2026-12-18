@@ -134,5 +134,6 @@ export function canopyShade() {
     }
     map.needsUpdate = true;
   }
-  return { ambient: field.g.oneMinus(), cover: field.r, coverAt, update };
+  const ambientAt = point => sample(point).g.oneMinus();
+  return { ambient: field.g.oneMinus(), ambientAt, cover: field.r, coverAt, update };
 }

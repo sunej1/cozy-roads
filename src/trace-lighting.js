@@ -1,7 +1,7 @@
 import { mistColumns } from './weather.js';
 import { pressedBladeNormal } from './forest.js';
 import { captureVehicle } from './trace-vehicle.js';
-import { followTraceBounds, traceCoverage } from './trace-range.js';
+import { followTraceBounds, traceCoverage, viewCoverage } from './trace-range.js';
 import { beamDepths } from './beam-depth.js';
 import { distantShading, warmLake } from './distant-shading.js';
 import { plateLight } from './plate-light.js';
@@ -17,7 +17,7 @@ import { waterLighting } from './trace-water.js';
 import { makeRearLighting } from './trace-rear.js';
 import { frontEmission, headlightBounce } from './trace-lamps.js';
 import { SCATTER_RANGE, fogTransmission, reflectionAir, solarDepth, traceAir } from './trace-air.js';
-import { PAVEMENT_LAYER, SNOW_LAYER, SMALL_PROP_LAYER, CONIFER_LAYER, TERRAIN_LAYER, terrainLayer, bladeHeightCode, bladeLayer, bladeStops, pressedFlowerCorrection, coatCode, packDiffuse, unpackDiffuse, packResponse, unpackResponse, railFoldCode, railOcclusion, remainingSkyLoss } from './trace-material.js';
+import { PAVEMENT_LAYER, SNOW_LAYER, SMALL_PROP_LAYER, BARK_LAYER, barkLighting, barkReceiver, CONIFER_LAYER, TERRAIN_LAYER, terrainLayer, bladeHeightCode, bladeLayer, bladeStops, pressedFlowerCorrection, coatCode, packDiffuse, unpackDiffuse, packResponse, unpackResponse, railFoldCode, railOcclusion, remainingSkyLoss } from './trace-material.js';
 import { cameraResponse, makeExposure } from './exposure.js';
 import { smooth } from './route.js';
 import { daylight } from './climate.js';
@@ -736,6 +736,9 @@ export function makeTraceLighting(renderer, scene, camera, landscape, requestFra
       if (material === landscape.terrainMaterial || material === landscape.lowTerrainMaterial) {
         code = drivingCombined.select(TERRAIN_LAYER, code);
       }
+      if (material === landscape.treeImpostors.aspen.meshMaterial) {
+        code = drivingCombined.and(material.leafCoverage.lessThan(0.5)).select(BARK_LAYER, code);
+      }
       const fir = landscape.treeImpostors.fir;
       if (material === fir.material || material === fir.meshMaterial) code = drivingCombined.select(CONIFER_LAYER, code);
       if (material.userData.traceBlade) code = drivingCombined.select(bladeHeightCode(positionGeometry.y), code);
@@ -1355,6 +1358,16 @@ export function makeTraceLighting(renderer, scene, camera, landscape, requestFra
         });
       });
       result.assign(applyLightingStops(base.rgb, estimate, landscape.traceMotion));
+      If(drivingCombined.and(barkReceiver(surface, pigment.a, motion)), () => {
+        const position = viewToWorld.mul(vec4(view, 1)).xyz;
+        const sky = landscape.canopy.ambientAt(position.xz);
+        const { indirect } = unpackDiffuse(pigment.rgb, base.rgb, bool(false));
+        // The canopy map follows the world independently of the local
+        // ray volume. Fade with view depth to avoid jumps at cache swaps.
+        const depth = view.z.negate();
+        const coverage = viewCoverage(depth, 0).mul(landscape.traceEnabled);
+        result.assign(barkLighting(base.rgb, result, indirect, decodeNormal(surface.xy).y, sky, depth, coverage));
+      });
     }).Else(() => {
       result.assign(full.output.level(0).rgb);
     });

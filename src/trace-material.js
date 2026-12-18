@@ -1,4 +1,4 @@
-import { float, packHalf2x16, smoothstep, unpackHalf2x16, vec2, vec3 } from 'three/tsl';
+import { float, mix, packHalf2x16, smoothstep, unpackHalf2x16, vec2, vec3 } from 'three/tsl';
 
 // Store two 7-bit values per half float. Reserve exponent codes 7 through 22
 // so every result is finite and normal even on hardware that flushes subnormals.
@@ -78,6 +78,28 @@ export const SMALL_PROP_LAYER = 3; // Loose stones and reflective roadside marke
 // Grass and rail folds reuse this value in different material classes.
 export const CONIFER_LAYER = 4;
 export const TERRAIN_LAYER = 5;
+export const BARK_LAYER = 6;
+
+// Blades, folded metal and windows reuse the same bits. Require an
+// opaque, non-metallic, non-cutout scene surface before reading the tag.
+export function barkReceiver(surface, alpha, motion) {
+  return motion.z.greaterThan(0).and(motion.w.equal(0))
+    .and(surface.z.greaterThan(0)).and(surface.w.greaterThan(0)).and(surface.w.lessThan(1))
+    .and(alpha.greaterThan(0)).and(channel(alpha).mod(128).equal(BARK_LAYER));
+}
+
+// A narrow trunk can have only one ray across its width. Estimate
+// diffuse access from crown coverage and the cosine-weighted fraction
+// of the hemisphere facing the ground. Allow 20% ground return. Keep
+// direct light, lamps and surface detail in the full-resolution base.
+export function barkLighting(base, traced, indirect, up, sky, depth, coverage) {
+  const ground = up.mul(-0.5).add(0.5);
+  const access = sky.mul(ground.mul(-0.8).add(1));
+  const prior = base.sub(indirect.mul(access.oneMinus(), coverage));
+  // Near the camera several rays cover the same trunk. Retain the
+  // whole traced solution there and a small contribution farther away.
+  return mix(traced, prior, smoothstep(4, 12, depth).mul(0.84));
+}
 
 // Use only on opaque, nonmetallic receivers. The sign tags cutouts.
 export function terrainLayer(alpha) {
