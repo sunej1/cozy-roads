@@ -14,27 +14,34 @@ const index = (x, y, z) => (x + WIDTH * (y + SIZE * z)) * 4;
 // Clip a face against the cell before mixing its radiance. A convex triangle
 // gains at most one vertex per plane. Keep scratch storage across all cells.
 function clippedArea() {
-  let input = Array.from({ length: 10 }, () => new Vector3());
-  let output = input.map(() => new Vector3());
-  return (vertices, cell, dominant) => {
-    let count = 3;
-    for (let i = 0; i < 3; i++) input[i].copy(vertices[i]);
-    for (let axis = 0; axis < 3; axis++) {
-      for (const side of [1, -1]) {
-        const plane = (side > 0 ? cell.min : cell.max).getComponent(axis);
-        let n = 0, a = input[count - 1], d = side * (a.getComponent(axis) - plane);
-        for (let j = 0; j < count; j++) {
-          const b = input[j], e = side * (b.getComponent(axis) - plane);
-          if (d * e < 0) output[n++].lerpVectors(a, b, d / (d - e));
-          if (e >= 0) output[n++].copy(b);
-          a = b;
-          d = e;
-        }
-        if (n < 3) return 0;
-        [input, output] = [output, input];
-        count = n;
-      }
+  const first = Array.from({ length: 10 }, () => new Vector3());
+  const second = first.map(() => new Vector3());
+  let input, count;
+  function clip(axis, plane, side) {
+    const output = input === first ? second : first;
+    let n = 0, a = input[count - 1], d = side * (a.getComponent(axis) - plane);
+    for (let j = 0; j < count; j++) {
+      const b = input[j], e = side * (b.getComponent(axis) - plane);
+      if (d * e < 0) output[n++].lerpVectors(a, b, d / (d - e));
+      if (e >= 0) output[n++].copy(b);
+      a = b;
+      d = e;
     }
+    input = output;
+    count = n;
+    return n >= 3;
+  }
+  return (vertices, bounds, x, y, z, dominant) => {
+    // Start from the triangle itself. Clip only against planes it crosses,
+    // in the original order so the area calculation rounds the same way.
+    input = vertices;
+    count = 3;
+    if (bounds.min.x < x && !clip(0, x, 1)) return 0;
+    if (bounds.max.x > x + 1 && !clip(0, x + 1, -1)) return 0;
+    if (bounds.min.y < y && !clip(1, y, 1)) return 0;
+    if (bounds.max.y > y + 1 && !clip(1, y + 1, -1)) return 0;
+    if (bounds.min.z < z && !clip(2, z, 1)) return 0;
+    if (bounds.max.z > z + 1 && !clip(2, z + 1, -1)) return 0;
     // Project onto the dominant plane, then undo foreshortening.
     const a = input[0];
     let twice = 0;
@@ -69,7 +76,7 @@ export function bakeVoxels(triangles, data = volumeBytes(), { solids, treeStart 
     }
   }
   solids?.fill(0);
-  const triangle = new Triangle(), normal = new Vector3(), bounds = new Box3(), cell = new Box3();
+  const triangle = new Triangle(), normal = new Vector3(), bounds = new Box3();
   const vertices = [triangle.a, triangle.b, triangle.c], strides = [1, SIZE, SIZE * SIZE];
   for (let i = 0; i < triangles.length; i += 12) {
     const pane = windows?.get(i/12);
@@ -78,7 +85,8 @@ export function bakeVoxels(triangles, data = volumeBytes(), { solids, treeStart 
     triangle.c.fromArray(triangles, i + 6);
     triangle.getNormal(normal);
     const nx = Math.abs(normal.x), ny = Math.abs(normal.y), nz = Math.abs(normal.z);
-    if (Math.max(nx, ny, nz) === 0) continue;
+    const dominant = Math.max(nx, ny, nz);
+    if (dominant === 0) continue;
     // Rasterize along the dominant normal. A steep triangle can span most of the cube,
     // but its plane intersects at most three depth cells per projected texel.
     const v = ny >= nx && ny >= nz ? 1 : nx >= nz ? 0 : 2;
@@ -90,17 +98,18 @@ export function bakeVoxels(triangles, data = volumeBytes(), { solids, treeStart 
       point.set(point.getComponent(u), point.getComponent(v), point.getComponent(w)).addScalar(EXTENT).divideScalar(CELL);
     }
     bounds.makeEmpty().expandByPoint(triangle.a).expandByPoint(triangle.b).expandByPoint(triangle.c);
-    bounds.min.floor().clampScalar(0, Infinity);
-    bounds.max.floor().clampScalar(-Infinity, SIZE - 1);
-    for (let z = bounds.min.z; z <= bounds.max.z; z++) {
-      for (let x = bounds.min.x; x <= bounds.max.x; x++) {
+    // Clamp the cell loop only. Clipping needs the original triangle
+    // bounds even when it crosses the outer wall of the volume.
+    const x0 = Math.max(0, Math.floor(bounds.min.x)), x1 = Math.min(SIZE - 1, Math.floor(bounds.max.x));
+    const z0 = Math.max(0, Math.floor(bounds.min.z)), z1 = Math.min(SIZE - 1, Math.floor(bounds.max.z));
+    const y0 = Math.max(0, Math.floor(bounds.min.y)), y1 = Math.min(SIZE - 1, Math.floor(bounds.max.y));
+    for (let z = z0; z <= z1; z++) {
+      for (let x = x0; x <= x1; x++) {
         const h = triangle.a.y + slopeX * (x + 0.5 - triangle.a.x) + slopeZ * (z + 0.5 - triangle.a.z);
-        const lo = Math.max(bounds.min.y, Math.floor(h - halfSpan));
-        const hi = Math.min(bounds.max.y, Math.floor(h + halfSpan));
+        const lo = Math.max(y0, Math.floor(h - halfSpan));
+        const hi = Math.min(y1, Math.floor(h + halfSpan));
         for (let y = lo; y <= hi; y++) {
-          cell.min.set(x, y, z);
-          cell.max.set(x + 1, y + 1, z + 1);
-          const area = areaOf(vertices, cell, Math.max(nx, ny, nz));
+          const area = areaOf(vertices, bounds, x, y, z, dominant);
           if (area <= 1e-10) continue;
           const id = x * strides[u] + y * strides[v] + z * strides[w];
           const p = (id + Math.floor(id / SIZE) * (WIDTH - SIZE)) * 4;

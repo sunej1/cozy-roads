@@ -27,6 +27,20 @@ test('voxel tracing clips crossing triangles, filters premultiplied radiance and
   assert.equal(packed.some(Boolean), false);
 });
 
+test('voxel edge cells mix clipped and contained faces by their in-bounds area', () => {
+  // The outer wall cuts one square metre off the red triangle. The blue
+  // triangle sits entirely inside the cell and contributes one square metre.
+  for (const sign of [-1, 1]) {
+    const point = (x, z) => [sign * (62 + x), 0, z];
+    const faces = new Float32Array([
+      ...point(0, 0), ...point(4, 0), ...point(0, 2), 4, 0, 0,
+      ...point(0.125, 0.125), ...point(1.375, 0.125), ...point(0.125, 1.725), 0, 0, 4,
+    ]);
+    const p = 4 * ((sign > 0 ? 63 : 0) + 127 * (32 + 64 * 32));
+    assert.deepEqual([...bakeVoxels(faces).slice(p, p+4)], [191, 0, 64, 255]);
+  }
+});
+
 const centre = 4 * (32 + 127 * (32 + 64 * 32));
 const patch = (side, r, b) => [0, 0, 0, side, 0, 0, 0, 0, side, r, 0, b];
 
