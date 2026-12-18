@@ -472,6 +472,10 @@ export class WorldView {
       this.worker = new Worker(new URL('./terrain-worker.js', import.meta.url), { type: 'module' });
       this.worker.postMessage({ seed: world.seed, elevations: assets.elevations });
       this.worker.addEventListener('message', ({ data }) => {
+        if (data.kind === 'horizon') {
+          this.horizon.receivePage(data.page);
+          return;
+        }
         this.inFlight = null;
         this.readyTile = data;
       });
@@ -942,6 +946,7 @@ export class WorldView {
     if (this.season === 'autumn') this.seasonalGround.updateAspens(car, this.chunks, this.terrainRevision);
     this.mountainLight.update(car, eager);
     this.horizon.update(car, low, this.terrainRevision, eager);
+    if (this.worker && !eager && !closest && this.inFlight === null) this.horizon.prefetch(this.worker);
     this.treeline.update(car, low, eager, this.camera, this.horizon.focal);
     if (!this.winter.value) this.meadow.update(car, low, eager);
     else if (eager) this.snow.update(car.x, -car.s);

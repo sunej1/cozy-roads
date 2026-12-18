@@ -1,0 +1,82 @@
+import assert from 'node:assert/strict';
+import { readFileSync } from 'node:fs';
+import test from 'node:test';
+import { Scene } from 'three/webgpu';
+import { carveBedrock } from '../src/highlands.js';
+import { Horizon, mountainPage } from '../src/horizon.js';
+import { buildTerrain } from '../src/terrain.js';
+import { createWorld } from '../src/world.js';
+
+const raster = readFileSync(new URL('../assets/shuksan.u16', import.meta.url));
+const elevations = carveBedrock(new Uint16Array(raster.buffer, raster.byteOffset, raster.byteLength / 2));
+const world = createWorld(83472, elevations);
+
+test('ready mountain pages wait for the normal LOD change and two-page budget, late results stay unpublished', () => {
+  // Cover everything except the three central columns of page six.
+  const chunks = new Map();
+  for (let band = -20; band <= 20; band++)
+    for (let id = -112; id < 144; id++)
+      if (band || id < 48 || id >= 56) chunks.set(chunks.size, { id, band });
+  const horizon = new Horizon(new Scene(), world, undefined, chunks);
+  const tick = (s, revision = 0) => horizon.update({ s, x: world.centerX(s) }, false, revision, false);
+  const levels = () => Array.from(horizon.pages.values(), entry => entry.divisions);
+  const requests = [];
+  const worker = { postMessage: message => requests.push(message) };
+  tick(520);
+  tick(520);
+  assert.deepEqual(levels(), [16, 16, 16]);
+  const prepared = [];
+  for (const col of [-1, 0, 1]) {
+    horizon.prefetch(worker);
+    horizon.prefetch(worker);
+    assert.deepEqual(requests.splice(0), [{ kind: 'horizon', col, p: 6, divisions: 32 }]);
+    prepared.push(mountainPage(world, col, 6, 32));
+    horizon.receivePage(prepared.at(-1));
+  }
+  horizon.prefetch(worker);
+  assert.equal(requests.length, 0);
+  assert.deepEqual(levels(), [16, 16, 16]);
+  tick(576);
+  assert.deepEqual(levels(), [32, 32, 16]);
+  tick(576);
+  assert.deepEqual(levels(), [32, 32, 32]);
+  for (const [i, entry] of Array.from(horizon.pages.values()).entries()) assert.equal(entry.data, prepared[i]);
+
+  tick(2970);
+  horizon.prefetch(worker);
+  assert.deepEqual(requests, [{ kind: 'horizon', col: -1, p: 6, divisions: 64 }]);
+  tick(3072);
+  const fallback = horizon.pages.get('-1:6').data;
+  const late = mountainPage(world, -1, 6, 64);
+  assert.deepEqual(fallback, late);
+  horizon.receivePage(late);
+  tick(3072);
+  assert.equal(horizon.pages.get('-1:6').data, fallback);
+  assert.deepEqual(levels(), [64, 64, 64]);
+  for (let id = 48; id < 56; id++) chunks.set(chunks.size, { id, band: 0 });
+  tick(520, 1);
+  for (const { mesh } of horizon.pages.values()) assert.equal(mesh.visible, false);
+  horizon.prefetch(worker);
+  assert.equal(requests.length, 1);
+});
+
+test('terrain worker transfers exact page fields without detaching shared LODs or changing nearby tiles', async t => {
+  let handle, result;
+  globalThis.self = {
+    addEventListener: (_, listener) => { handle = listener; },
+    postMessage: (message, transfer) => { result = structuredClone(message, { transfer }); },
+  };
+  t.after(() => { delete globalThis.self; });
+  await import('../src/terrain-worker.js');
+  handle({ data: { seed: world.seed, elevations } });
+  for (const divisions of [32, 64]) {
+    for (const p of [6, -2]) {
+      handle({ data: { kind: 'horizon', col: 0, p, divisions } });
+      assert.equal(result.kind, 'horizon');
+      assert.ok(result.page.lod[0][0].length > 0);
+      assert.deepEqual(result.page, mountainPage(world, 0, p, divisions));
+    }
+  }
+  handle({ data: { id: 2, band: 1 } });
+  assert.deepEqual(result, { id: 2, band: 1, tile: buildTerrain(world, 2, 1) });
+});
