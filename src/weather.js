@@ -1,8 +1,35 @@
 import { rainPhase } from './rain-phase.js';
 import * as THREE from 'three/webgpu';
-import { Break, cameraPosition, color, dot, float, Fn, getViewPosition, If, instanceIndex, int, Loop, mix, positionWorld,
+import { Break, cameraPosition, color, dot, float, Fn, getViewPosition, If, instanceIndex, int, lightTargetDirection, Loop, mix, positionWorld,
   smoothstep, storage, texture, texture3D, uniform, varying, vec2, vec3, vec4, vertexIndex } from 'three/tsl';
 import { randomFor } from './route.js';
+
+// Three's spot attenuation is zero outside the cone or beyond the lamp's
+// range. Skip the projected beam, blocker query and BRDF together there.
+// Register only this pair of lights. Other spot lights keep Three's shader.
+class Headlight extends THREE.SpotLight {}
+Headlight.registerNode(class extends THREE.SpotLightNode {
+  setupDirect(builder) {
+    const { lightingModel, reflectedLight, traceReflection } = builder.context;
+    const m = builder.material;
+    if (!traceReflection || !m.isMeshStandardNodeMaterial || m.userData.vehicle ||
+        m.userData.snow || lightingModel.clearcoat) return super.setupDirect(builder);
+    const ray = this.getLightVector(builder);
+    const angle = ray.normalize().dot(lightTargetDirection(this.light));
+    const inside = ray.length().lessThan(this.cutoffDistanceNode).and(angle.greaterThan(this.coneCosNode));
+    // The sun redirects the direct accumulators later in shader setup.
+    // Capture the lamp targets before building the conditional body.
+    const terms = { ...reflectedLight };
+    // Anchor both accumulators in the enclosing shader scope. Otherwise
+    // TSL can emit their zero initializers again after the conditional.
+    terms.directDiffuse.addAssign(vec3(0));
+    terms.directSpecular.addAssign(vec3(0));
+    If(inside, () => {
+      const data = super.setupDirect(builder);
+      lightingModel.direct({ ...data, lightNode: this, reflectedLight: terms }, builder);
+    });
+  }
+});
 
 const SIZE = 32;
 const CELL = 32;
@@ -82,7 +109,7 @@ export class Weather {
     this.up = uniform(new THREE.Vector3(0, 1, 0));
     this.aim = uniform(new THREE.Vector3(0, 0, -1));
     this.headlights = [-1, 1].map(side => {
-      const light = new THREE.SpotLight(0xffe6bd, 680, 70, 0.51, 0.5, 1.85);
+      const light = new Headlight(0xffe6bd, 680, 70, 0.51, 0.5, 1.85);
       light.visible = false;
       scene.add(light, light.target);
       const origin = uniform(light.position);

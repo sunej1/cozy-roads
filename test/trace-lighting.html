@@ -4,9 +4,9 @@
 <title>Cozy Roads lighting checks</title>
 <pre></pre>
 <script type="module">
-import { Color, Vector4, Data3DTexture, RGFormat, RepeatWrapping, PlaneGeometry, DataUtils, LinearFilter, DataTexture, RedFormat, FloatType, Vector2, PerspectiveCamera, Vector3, WebGLCoordinateSystem, Matrix4, Scene, HalfFloatType, NearestFilter, NodeMaterial, QuadMesh, RenderTarget, WebGPURenderer } from 'three/webgpu';
+import { Mesh, MeshStandardNodeMaterial, Color, Vector4, Data3DTexture, RGFormat, RepeatWrapping, PlaneGeometry, DataUtils, LinearFilter, DataTexture, RedFormat, FloatType, Vector2, PerspectiveCamera, Vector3, WebGLCoordinateSystem, Matrix4, Scene, HalfFloatType, NearestFilter, NodeMaterial, QuadMesh, RenderTarget, WebGPURenderer } from 'three/webgpu';
 import { SeasonalGround, powderGradients, powderNoise } from '../src/seasonal-ground.js';
-import { pass, mx_noise_float, getViewPosition, cameraPosition, positionWorld, bool, float, Fn, int, ivec2, Loop, screenUV, texture, uniform, vec2, vec3, vec4 } from 'three/tsl';
+import { context, pass, mx_noise_float, getViewPosition, cameraPosition, positionWorld, bool, float, Fn, int, ivec2, Loop, screenUV, texture, uniform, vec2, vec3, vec4 } from 'three/tsl';
 import { pressedBladeNormal } from '../src/forest.js';
 import { accumulateSky } from '../src/sky-radiance.js';
 import { plateLight, addPlateLight } from '../src/plate-light.js';
@@ -1580,6 +1580,64 @@ async function checkMistColumns(renderer, weather, volume) {
   }
 }
 
+async function checkHeadlightBounds(renderer) {
+  // The same lamp should illuminate a receiver identically through the
+  // standard Three.js path and the bounded path used by traced materials.
+  const scene = new Scene(), weather = new Weather(scene);
+  const camera = new PerspectiveCamera(78, 2, 0.1, 160);
+  const receiver = new Mesh(new PlaneGeometry(300, 160), new MeshStandardNodeMaterial());
+  scene.add(receiver);
+  weather.setHeadlights(true);
+  for (const { light, side } of weather.headlights) {
+    light.position.set(side * 0.65, 0, 0);
+    light.target.position.set(side * 0.65, 0, -1);
+    light.updateMatrixWorld();
+    light.target.updateMatrixWorld();
+    light.shadow.updateMatrices(light);
+  }
+  const target = new RenderTarget(96, 48, { type: HalfFloatType });
+  const saved = renderer.contextNode;
+  let compiled = false;
+  const tracedContext = context({
+    traceReflection: true,
+    traceBeam: beam => { compiled = true; return beam; }
+  });
+  const draw = async traced => {
+    renderer.contextNode = traced ? tracedContext : saved;
+    renderer.setRenderTarget(target);
+    renderer.render(scene, camera);
+    return renderer.readRenderTargetPixelsAsync(target, 0, 0, target.width, target.height);
+  };
+  try {
+    for (const distance of [7, 66, 72]) {
+      receiver.position.z = -distance;
+      const original = await draw(false), bounded = await draw(true);
+      let lit = 0;
+      for (let i = 0; i < original.length; i += 4) {
+        if (original[i]) lit++;
+        for (let channel = i; channel < i + 3; channel++) {
+          if (Math.abs(original[channel] - bounded[channel]) > 1) throw new Error('Headlight mismatch at ' + distance);
+        }
+      }
+      if (lit >= target.width * target.height || !!lit !== (distance < 70)) {
+        throw new Error('Headlight coverage at ' + distance + ' m, lit pixels ' + lit);
+      }
+    }
+    if (!compiled) throw new Error('Missing traced headlight shader');
+    log('Headlight cone and range match standard spot lighting');
+  } finally {
+    renderer.contextNode = saved;
+    renderer.setRenderTarget(null);
+    target.dispose();
+    receiver.geometry.dispose();
+    receiver.material.dispose();
+    weather.shower.material.dispose();
+    weather.shower.geometry.dispose();
+    weather.ground.dispose();
+    for (const { light } of weather.headlights) light.dispose();
+  }
+}
+
 async function checkBank(renderer) {
   // Compare the worker against the actual filtered 3D hardware lookup,
   // including the repeated seam, the thinning layer and a sloping floor.
@@ -2711,6 +2769,7 @@ try {
       await checkSparseLighting(renderer);
       await checkBands(renderer);
       await checkDetail(renderer);
+      await checkHeadlightBounds(renderer);
       await checkSnow(renderer);
       await checkSnowShadow(renderer);
       await checkRainSurface(renderer);
