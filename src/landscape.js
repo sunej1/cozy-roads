@@ -65,8 +65,64 @@ export function makeSky() {
   return sky;
 }
 
-export function skyEnvironment(sky) {
+// Three r187 filters the six roughness levels of a 256px PMREM from
+// the same source cube. Schedule the expensive sharp levels separately
+// from the small rough levels. Never sample a partially filtered cube.
+class StagedSky extends THREE.PMREMGenerator {
+  constructor(renderer, size) {
+    super(renderer);
+    this._setSize(size);
+    this.live = this._allocateTarget();
+    this.pending = this._allocateTarget();
+    this.region = new THREE.Box3(new THREE.Vector3(), new THREE.Vector3());
+    this.phase = 0;
+  }
+
+  _renderCube(target, lod, material) {
+    // Leave source conversion and synchronous updates entirely to Three.
+    if (target === this.pending && this.phase !== Math.floor(lod / 2) + 1) return;
+    super._renderCube(target, lod, material);
+  }
+
+  capture(raw, moving) {
+    // A new capture supersedes unfinished work. On jumps, climate changes
+    // and the first frame, publish all levels before drawing the scene.
+    if (!moving || this.phase || !this.raw) {
+      this.phase = 0;
+      this.fromCubemap(raw, this.live);
+    } else {
+      this.phase = 1;
+    }
+    this.raw = raw;
+  }
+
+  advance(moving) {
+    if (!this.phase) return;
+    if (this.phase === 1) this._textureToCubemap(this.raw);
+    const last = moving ? this.phase : 3;
+    for (; this.phase <= last; this.phase++) this._applyPMREM(this.pending);
+    if (this.phase <= 3) return;
+
+    // All materials keep their original texture binding. Copy all six
+    // faces at each level on the same queue before any consumer runs.
+    for (const [lod, { width, height }] of this.pending.texture.mipmaps.entries()) {
+      this.region.max.set(width, height, 6);
+      this._renderer.copyTextureToTexture(this.pending.texture, this.live.texture, this.region, null, lod, lod);
+    }
+    this.phase = 0;
+  }
+
+  dispose() {
+    this.live.dispose();
+    this.pending.dispose();
+    super.dispose();
+  }
+}
+
+export function skyEnvironment(sky, renderer) {
   const size = 64;
+  const filtered = renderer?.backend?.isWebGPUBackend && THREE.REVISION === '187'
+    ? new StagedSky(renderer, size) : null;
   const target = new THREE.CubeRenderTarget(size, {
     type: THREE.HalfFloatType, generateMipmaps: true, minFilter: THREE.LinearMipmapLinearFilter,
   });
@@ -85,7 +141,12 @@ export function skyEnvironment(sky) {
   material.colorNode = mix(ground, broadLight, smoothstep(-0.14, -0.015, sight.y));
   let capturedAt = -Infinity, distribution;
   return {
-    dome, texture: target.texture,
+    dome, texture: target.texture, environment: filtered?.live.texture ?? target.texture,
+    dispose() {
+      filtered?.dispose();
+      target.dispose();
+      dome.material.dispose();
+    },
     sample: (direction, lod = 2) => cubeTexture(target.texture, direction).level(lod).rgb,
     distribution(renderer) {
       // Read once per captured sky, only when a worker bake asks for it.
@@ -95,7 +156,7 @@ export function skyEnvironment(sky) {
         .then(faces => skyDistribution(faces, renderer.coordinateSystem === THREE.WebGPUCoordinateSystem));
       return distribution;
     },
-    follow(renderer, position, time) {
+    follow(renderer, position, time, spread = false) {
       // Measure movement in cloud coordinates. Refresh after a quarter
       // of a central cubemap texel at the nearest cloud altitude. Wind
       // can move the field even when the driver is looking around in place.
@@ -103,14 +164,21 @@ export function skyEnvironment(sky) {
       const distance = Math.hypot(position.x-camera.position.x + WIND_X*dt,
         position.y-camera.position.y, position.z-camera.position.z + WIND_Z*dt);
       const altitude = Math.max(CLOUD_BOTTOM-position.y, position.y-CLOUD_TOP, 0);
-      if (distance < Math.max(1, altitude/(2*size))) return;
-      this.update(renderer, position, ground.value, 1, time);
+      const limit = Math.max(1, altitude / (2 * size));
+      if (distance < limit) {
+        // Cap additional travel at 18% of the probe spacing (about
+        // 0.045 texel at road level). Pausing also finishes immediately.
+        filtered?.advance(spread && distance < limit * 0.18 && dt >= 0 && dt <= 0.15);
+        return;
+      }
+      this.update(renderer, position, ground.value, 1, time, spread && distance <= limit * 1.15);
     },
-    update(renderer, position, groundColor, intensity, time = 0) {
+    update(renderer, position, groundColor, intensity, time = 0, spread = false) {
       ground.value.copy(groundColor).multiplyScalar(intensity);
       camera.position.copy(position);
       dome.position.copy(position);
       camera.update(renderer, capture);
+      filtered?.capture(target.texture, spread);
       capturedAt = time;
       distribution = undefined;
     },

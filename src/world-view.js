@@ -649,8 +649,8 @@ export class WorldView {
     };
     this.sky.material.colorNode = grade(cloudlight.rgb, 1);
     this.clouds.grade = grade;
-    this.skyProbe = skyEnvironment(this.sky);
-    scene.environment = this.skyProbe.texture;
+    this.skyProbe = skyEnvironment(this.sky, renderer);
+    scene.environment = this.skyProbe.environment;
     this.mountainLight = mountainLight(world, this.sunDirection.value);
     const sunlight = this.mountainLight.visibility.mul(this.clouds.shadow);
     this.haze = uniform(1);
@@ -1048,7 +1048,7 @@ export class WorldView {
     }
   }
 
-  animate(time, camera, car, model, traced = false) {
+  animate(time, camera, car, model, traced = false, movingCinematic = false) {
     if (this.season === 'autumn') this.seasonalGround.updateBeds(camera.position, this.chunks, this.terrainRevision);
     // Both directional maps use explicit caster layers and the same sun
     // projection for the eye and every mirror. Refresh once per scene
@@ -1070,7 +1070,7 @@ export class WorldView {
     windTime.value = time;
     this.water.clock.value = time;
     this.clouds.clock.value = time;
-    this.skyProbe.follow(this.renderer, camera.position, time);
+    this.skyProbe.follow(this.renderer, camera.position, time, traced && movingCinematic);
     const s = car.s + Math.cos(car.heading) * 31;
     const x = car.x + Math.sin(car.heading) * 31;
     const target = this.sun.target.position.set(x, this.surfaceHeight(s, x), -s);

@@ -773,8 +773,9 @@ async function frame(now) {
     // refinement can take seconds. Jumping to wall time on resume moves
     // every shadow and invalidates the stationary bake just as driving starts.
     const time = ui.lighting.value === 'current' ? now / 1000 : landscape.clouds.clock.value + dt;
-    landscape.clouds.setMotion(isMoving() && ui.quality.value === 'cinematic');
-    landscape.animate(time, camera, focus, model, ui.lighting.value !== 'current');
+    const movingCinematic = isMoving() && ui.quality.value === 'cinematic';
+    landscape.clouds.setMotion(movingCinematic);
+    landscape.animate(time, camera, focus, model, ui.lighting.value !== 'current', movingCinematic);
     if (useCinematic || ui.lighting.value !== 'current') releaseStandardTarget();
     if (useCinematic) {
       if (isMoving() && resolutionBudget.observe(delta)) applyRenderScale();

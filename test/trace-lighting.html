@@ -6,7 +6,7 @@
 <script type="module">
 import { taau } from 'three/addons/tsl/display/TAAUNode.js';
 import { temporalResolve } from '../src/temporal-resolve.js';
-import { DepthTexture, RenderPipeline, Mesh, MeshStandardNodeMaterial, Color, Vector4, Data3DTexture, RGFormat, RepeatWrapping, PlaneGeometry, DataUtils, LinearFilter, DataTexture, RedFormat, FloatType, Vector2, PerspectiveCamera, Vector3, WebGLCoordinateSystem, Matrix4, Scene, HalfFloatType, NearestFilter, NodeMaterial, QuadMesh, RenderTarget, WebGPURenderer } from 'three/webgpu';
+import { PMREMGenerator, REVISION, DepthTexture, RenderPipeline, Mesh, MeshStandardNodeMaterial, Color, Vector4, Data3DTexture, RGFormat, RepeatWrapping, PlaneGeometry, DataUtils, LinearFilter, DataTexture, RedFormat, FloatType, Vector2, PerspectiveCamera, Vector3, WebGLCoordinateSystem, Matrix4, Scene, HalfFloatType, NearestFilter, NodeMaterial, QuadMesh, RenderTarget, WebGPURenderer } from 'three/webgpu';
 import { SeasonalGround, powderGradients, powderNoise } from '../src/seasonal-ground.js';
 import { rtt, context, pass, mx_noise_float, getViewPosition, cameraPosition, positionWorld, bool, float, Fn, int, ivec2, Loop, screenUV, texture, uniform, vec2, vec3, vec4 } from 'three/tsl';
 import { pressedBladeNormal } from '../src/forest.js';
@@ -2723,14 +2723,97 @@ async function checkAperture(renderer) {
   }
 }
 
+// The renderer's pixel readback helper only exposes mip zero. Read all
+// six faces of each level, including the 256-byte row padding on WebGPU.
+async function readProbe(renderer, texture) {
+  const { device } = renderer.backend;
+  const source = renderer.backend.get(texture).texture;
+  const encoder = device.createCommandEncoder();
+  let bytes = 0;
+  const levels = texture.mipmaps.map(({width, height}) => {
+    const bytesPerRow = Math.ceil(width * 8 / 256) * 256;
+    const offset = bytes;
+    bytes += bytesPerRow * height * 6;
+    return { width, height, bytesPerRow, offset };
+  });
+  const buffer = device.createBuffer({ size: bytes, usage: GPUBufferUsage.COPY_DST | GPUBufferUsage.MAP_READ });
+  levels.forEach(({width,height,bytesPerRow,offset},mipLevel) => {
+    encoder.copyTextureToBuffer({ texture: source, mipLevel }, { buffer, offset, bytesPerRow, rowsPerImage: height }, [width, height, 6]);
+  });
+  device.queue.submit([encoder.finish()]);
+  await buffer.mapAsync(GPUMapMode.READ);
+  const pixels = new Uint16Array(buffer.getMappedRange().slice(0));
+  buffer.destroy();
+  return pixels;
+}
+
+async function checkStagedSky(renderer) {
+  const sky = makeSky();
+  // Keep a moving procedural sky out of this comparison. Change both
+  // hemispheres and compare against the exact same input cubemap.
+  const polarity = uniform(1);
+  const ray = positionWorld.sub(cameraPosition).normalize();
+  sky.material.colorNode = vec4(ray.x.mul(polarity, 0.5).add(1), 1, ray.z.mul(0.5).add(1), 1);
+  const eye = new Vector3(0, 2, 0), first = new Color(0.04,0.08,0.06), last = new Color(0.5,0.12,0.06);
+  const probe = skyEnvironment(sky, renderer);
+  const generator = new PMREMGenerator(renderer);
+  let target;
+  const matches = async (expected, what) => {
+    const data = await readProbe(renderer, probe.environment);
+    const first = data.findIndex((value, i) => expected[i] !== value);
+    if (first !== -1 || expected.length !== data.length) throw new Error('Filtered sky mismatch at ' + what + ', component ' + first);
+  };
+  try {
+    probe.update(renderer, eye, first, 1, 0);
+    target = generator.fromCubemap(probe.texture);
+    if (probe.environment.mipmaps.length !== 6) throw new Error('Missing sky filter levels');
+    const initial = await readProbe(renderer, target.texture);
+    await matches(initial, 'initial');
+    polarity.value = -1;
+    probe.update(renderer, eye, last, 1, 2, true);
+    target = generator.fromCubemap(probe.texture, target);
+    const changed = await readProbe(renderer, target.texture);
+    if (changed.every((v, i) => v === initial[i])) throw new Error('No contrast in reference');
+    for (let i = 0; i < 3; i++) {
+      await matches(initial, 'incomplete ' + i);
+      probe.follow(renderer, eye, 2, true);
+    }
+    await matches(changed, 'finished');
+    let previous = changed;
+    for (const scenario of ['pause', 'fast motion', 'climate', 'late frame', 'immediate pause']) {
+      polarity.value *= -1;
+      probe.update(renderer, eye, first, 1, 3, true);
+      if (scenario !== 'immediate pause') probe.follow(renderer, eye, 3, true);
+      await matches(previous, 'pending ' + scenario);
+      if (scenario === 'climate') probe.update(renderer, eye, last, 1, 4);
+      else if (scenario === 'fast motion') probe.follow(renderer, new Vector3(5, 2, 0), 3, true);
+      else if (scenario === 'late frame') probe.follow(renderer, eye, 3.19, true);
+      else probe.follow(renderer, eye, 3, false);
+      target = generator.fromCubemap(probe.texture, target);
+      const expected = await readProbe(renderer, target.texture);
+      if (expected.every((v, i) => v === previous[i])) throw new Error('No contrast for ' + scenario);
+      await matches(expected, scenario);
+      previous = expected;
+    }
+    log('All six sky reflection levels match the synchronous PMREM on every face');
+  } finally {
+    target?.dispose();
+    generator.dispose();
+    probe.dispose();
+    sky.material.dispose();
+    sky.geometry.dispose();
+  }
+}
+
 async function checkSkyDistribution(renderer) {
   const sky = makeSky();
   const dir = positionWorld.sub(cameraPosition).normalize();
   const eye = new Vector3(510,4,-3100);
   const sign = uniform(1);
   sky.material.colorNode = vec4(dir.x.mul(sign,0.5).add(1),1,dir.z.mul(0.5).add(1),1);
-  const probe = skyEnvironment(sky);
+  const probe = skyEnvironment(sky, renderer);
   try {
+    if (!renderer.backend.isWebGPUBackend && probe.environment !== probe.texture) throw new Error('WebGL sky fallback');
     for (const polarity of [1,-1]) {
       sign.value = polarity;
       probe.update(renderer,eye,new Color(),0);
@@ -2748,6 +2831,7 @@ async function checkSkyDistribution(renderer) {
     }
     log('Directional sky readback and refresh passed on five cube faces');
   } finally {
+    probe.dispose();
     sky.material.dispose();
     sky.geometry.dispose();
   }
@@ -2920,6 +3004,7 @@ try {
       await checkPowderBlend(renderer);
       await checkFrameEdges(renderer);
       if (renderer.backend.isWebGPUBackend) {
+        if (REVISION === '187') await checkStagedSky(renderer);
         await checkResolveHistory(renderer);
         await checkSpatialUpscaling(renderer);
         await checkSpatialHistory(renderer);
