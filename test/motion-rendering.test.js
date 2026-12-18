@@ -1,6 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { Box2, Box3, Float32BufferAttribute, RenderTarget, Scene, Frustum, Matrix4, Mesh, PerspectiveCamera, WebGPUCoordinateSystem, Vector2, Vector3 } from 'three/webgpu';
+import { waterWaves } from '../src/trace-water.js';
 import { traceOffset } from '../src/trace-lighting.js';
 import { followTraceBounds } from '../src/trace-range.js';
 import { followPlane } from '../src/landscape.js';
@@ -75,6 +76,115 @@ test('distant lake bounds include the jittered reflection, allow offscreen geome
   camera.position.z = -54;
   camera.updateMatrixWorld();
   assert.equal(area(), null);
+});
+
+test('still lake bounds contain wave rays and blur taps after a turn', () => {
+  // A sum of waves with coefficients in [-1,1] has its largest norm
+  // at a corner of that box. Check every combination at peak wind.
+  assert.ok(waterWaves.length <= 16, 'use a different bound for larger wave sets');
+  let wave = 0;
+  for (let mask = 0; mask < 2 ** waterWaves.length; mask++) {
+    let x = 0, z = 0;
+    for (const [i, [u, v, amplitude]] of waterWaves.entries()) {
+      const s = (mask & 2 ** i ? 1 : -1) * amplitude / Math.hypot(u, v);
+      x += u * s;
+      z += v * s;
+    }
+    wave = Math.max(wave, Math.hypot(x, z) * 1.35);
+  }
+  // With no stream velocity, the other 12% comes from the two
+  // material ripples and fine noise. Normalizing the steeper one
+  // gives it less weight, so the unnormalized bound is conservative.
+  const ripple = Math.hypot(0.044 + 0.037 + 0.12, 0.065 + 0.024 + 0.12) * 1.33;
+  const blur = Math.sqrt(waterWaves.reduce((v, w) => v + w[2] ** 2 / 2, 0)) * 1.35 * 0.88;
+  assert.ok(wave * 0.88 + ripple * 0.12 <= 0.255 && blur <= 0.071);
+
+  const camera = new PerspectiveCamera(60, 1.5, 0.25, 16800);
+  camera.coordinateSystem = WebGPUCoordinateSystem;
+  camera.setViewOffset(1456, 947, -0.375, 0.25, 1456, 947);
+  camera.updateMatrixWorld();
+  const lake = new Mesh();
+  const positions = new Float32BufferAttribute([15,-3,-20, 16,-3,-20, 16,-3,-22], 3);
+  lake.geometry.setAttribute('position', positions);
+  lake.geometry.setAttribute('flow', new Float32BufferAttribute(new Float32Array(9), 3));
+  lake.geometry.setIndex([0,1,2]);
+  const old = camera.clone();
+  old.rotation.set(0.01, -0.03, 0.005);
+  old.setViewOffset(1456, 947, 0.375, -0.25, 1456, 947);
+  old.updateMatrixWorld();
+  const bounds = lakeFootprint()(camera, [lake], lake.material, old.projectionMatrix, old.matrixWorldInverse);
+  assert.ok(bounds && !bounds.isEmpty() && bounds.max.x < 0.6);
+  assert.deepEqual([bounds.min.y, bounds.max.y], [0, 1]);
+  for (const view of [camera, old]) {
+    for (let i = 0; i < positions.count; i++) {
+      for (let j = 0; j < 32; j++) {
+        const a = j * Math.PI / 16;
+        const normal = new Vector3(0.255 * Math.cos(a), 1, 0.255 * Math.sin(a)).normalize();
+        const ray = new Vector3().fromBufferAttribute(positions, i).normalize().reflect(normal);
+        ray.y *= -1;
+        const u = 0.5 - 0.5 * ray.project(view).x;
+        const radius = blur * camera.projectionMatrix.elements[0];
+        if (u > 0 && u < 1) {
+          assert.ok(Math.max(0, u - radius) >= bounds.min.x && Math.min(1, u + radius) <= bounds.max.x);
+        }
+      }
+    }
+  }
+  lake.position.x = 1;
+  lake.updateMatrixWorld();
+  assert.equal(lakeFootprint()(camera, [lake], lake.material), null);
+  lake.position.x = 0;
+  lake.updateMatrixWorld();
+  lake.geometry.attributes.flow.setX(1, 0.1);
+  assert.equal(lakeFootprint()(camera, [lake], lake.material), null);
+});
+
+test('empty water bounds skip reflection refreshes until the first visible frame', () => {
+  const camera = new PerspectiveCamera(60, 1.5, 0.25, 16800);
+  camera.coordinateSystem = WebGPUCoordinateSystem;
+  camera.updateProjectionMatrix();
+  camera.updateMatrixWorld();
+  const water = new Mesh();
+  const strips = [water];
+  // The strip's bounding sphere overlaps the view, but its indexed
+  // triangles pass on either side of the frustum.
+  water.geometry.setAttribute('position', new Float32BufferAttribute([
+    -50,-1,-20, -42,-1,-20, -42,-1,-24, 50,-1,-20, 42,-1,-20, 42,-1,-24,
+  ], 3));
+  water.geometry.setIndex([...Array(6).fill([0,1,2]).flat(), 3,4,5]);
+  const footprint = lakeFootprint();
+  assert.ok(footprint(camera, strips, water.material).isEmpty());
+  assert.equal(footprint(camera, [], water.material), null);
+  const clock = { value: 0 };
+  let draws = 0;
+  const mirror = { updateBefore() { draws++; this.hasOutput = true; this.forceUpdate = false; } };
+  const { setMotion } = followPlane(mirror, clock);
+  const draw = () => mirror.updateBefore({
+    camera, material: water.material, renderer: { domElement: { width: 2205, height: 1434 } },
+  });
+  setMotion('drive', strips);
+  draw();
+  assert.equal(draws, 1, 'initialize mirror');
+  draw();
+  assert.equal(draws, 1, 'reuse the initialized full mirror');
+  clock.value = 1;
+  draw();
+  draw();
+  assert.equal(draws, 1);
+  mirror.forceUpdate = true;
+  draw();
+  assert.equal(draws, 2);
+  clock.value = 2;
+  draw();
+  const bank = new Mesh(undefined, water.material);
+  bank.geometry.setAttribute('position', new Float32BufferAttribute([-5,-1,-20, 5,-1,-20, 0,-1,-22], 3));
+  bank.geometry.setIndex([0,1,2]);
+  strips.push(bank);
+  draw();
+  assert.equal(draws, 3);
+  setMotion(null);
+  draw();
+  assert.equal(draws, 4);
 });
 
 test('mirror reuse stops when distant water enters the local trace range', () => {

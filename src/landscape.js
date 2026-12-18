@@ -207,14 +207,27 @@ export function followPlane(mirror, clock) {
         camera.position.distanceToSquared(lastEye) < 9 &&
         camera.quaternion.angleTo(lastRotation) < 0.034;
     // A full capture already contains every possible sample.
-    const demand = strips && (!reusable || capturedArea) && footprint(camera, strips, frame.material);
+    const demand = strips && (!reusable || capturedArea) &&
+      footprint(camera, strips, frame.material, reusable && mirrorClip.value, mirrorView.value);
+    if (demand && demand.isEmpty() && mirror.hasOutput && !mirror.forceUpdate) {
+      // Capture again when the first water pixel comes back into view.
+      lastKey = undefined;
+      return;
+    }
     if (reusable && (!capturedArea || (demand && capturedArea.containsBox(demand)))) {
       reuse++;
       return;
     }
     // Leave room for several frames of camera motion. Revalidate the
     // actual sampled area on every reuse, including at the near boundary.
-    const area = demand ? demand.clone().expandByScalar(0.055) : null;
+    let area = null;
+    if (demand && !demand.isEmpty()) {
+      const fullHeight = demand.min.y === 0 && demand.max.y === 1;
+      area = demand.clone().expandByScalar(fullHeight ? 0.075 : 0.055);
+      // Near the bank, turning into the lake can move the edge quickly.
+      // Keep a full capture if cropping would save less than a quarter.
+      if (fullHeight && Math.min(1, area.max.x) - Math.max(0, area.min.x) >= 0.75) area = null;
+    }
     const result = area ? captureLake(mirror, frame, capture, area) : capture(frame);
     if (result === false) return false;
     capturedArea = area;

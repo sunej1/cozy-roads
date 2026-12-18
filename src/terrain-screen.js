@@ -186,13 +186,15 @@ export function terrainScreen() {
 }
 
 // The far lake reads only screenUV.flipX() plus distortion and three
-// filter taps. Keep the entire mirror for the projected wave rays near
-// the camera. Test every strip again before reusing a cropped capture.
+// filter taps. Nearby lake rays also use the wave normals, while nearby
+// flowing water keeps the full mirror. Test every strip again before reusing a cropped capture.
 export function lakeFootprint() {
   const clip = new Matrix4(), frustum = new Frustum();
   const bounds = new Box3(), projected = new Box3();
   const area = new Box2(), identity = new Matrix4();
   const chunks = new WeakMap(), point = new Vector3();
+  const prior = new Matrix4();
+  let reach, eyeY, padX, padW, margin, xScale, wScale;
   // A strip can span hundreds of metres behind the driver while only
   // its remote tip is visible. Refine that case in six-triangle groups.
   // The indexed water strips are static and already in world space.
@@ -202,16 +204,18 @@ export function lakeFootprint() {
     boxes = [];
     const indices = g.index.array;
     for (let first = 0; first < indices.length; first += 18) {
-      const box = new Box3();
+      const box = new Box3(), flow = g.attributes.flow;
+      let still = !!flow;
       for (let i = first; i < Math.min(indices.length, first + 18); i++) {
+        if (still && (flow.getX(indices[i]) !== 0 || flow.getY(indices[i]) !== 0)) still = false;
         box.expandByPoint(point.fromBufferAttribute(g.attributes.position, indices[i]));
       }
-      boxes.push(box);
+      boxes.push({ box, still });
     }
     chunks.set(g, boxes);
     return boxes;
   }
-  function include(box) {
+  function include(box, still = false) {
     projected.copy(box).expandByScalar(0.25);
     if (!frustum.intersectsBox(projected)) return true;
     const { min, max } = projected, m = clip.elements;
@@ -219,24 +223,68 @@ export function lakeFootprint() {
       + m[11] * (m[11] > 0 ? min.z : max.z) + m[15];
     // Clip w is positive view depth. Keep 2 m beyond the traced
     // transition before relying on the screen-space fallback alone.
-    if (depth < TRACE_RADIUS + MOVING_TRACE_STEP + 2) return false;
-    bounds.union(projected.applyMatrix4(clip));
+    if (depth >= TRACE_RADIUS + MOVING_TRACE_STEP + 2) {
+      bounds.union(projected.applyMatrix4(clip));
+      return true;
+    }
+    if (!still || depth < 1 || !(reach <= 2)) return false;
+    // P is the eye-to-water vector divided by view depth. Its length
+    // cannot exceed the corner ray, and the strip bounds its vertical part.
+    const y = Math.min(reach, Math.max(Math.abs(min.y - eyeY), Math.abs(max.y - eyeY)) / depth);
+    // For a normal proportional to (s.x, 1, s.y), reflect P then flip Y.
+    // Bound the resulting horizontal and vertical shifts separately.
+    // The wave and ripple limits are checked against the shader in tests.
+    const slope = 0.255, factor = 2 * slope / (1 + slope * slope);
+    const horizontal = factor * (y + slope * reach);
+    const vertical = factor * (reach + slope * y);
+    const dx = xScale * horizontal + Math.abs(m[4]) * vertical + padX;
+    const dw = wScale * horizontal + Math.abs(m[7]) * vertical + padW;
+    if (!(dw < 0.99)) return false;
+    projected.applyMatrix4(clip);
+    // Keep the full height. For each horizontal extreme,
+    // use the denominator that moves it farther out in the signed direction.
+    const lo = min.x - dx, hi = max.x + dx;
+    min.x = lo / (1 + Math.sign(lo) * dw) - margin;
+    max.x = hi / (1 - Math.sign(hi) * dw) + margin;
+    min.y = -1;
+    max.y = 1;
+    bounds.union(projected);
     return true;
   }
-  return (camera, strips, material) => {
+  return (camera, strips, material, lastProjection, lastView) => {
+    let matched = false;
     clip.multiplyMatrices(camera.projectionMatrix, camera.matrixWorldInverse);
+    const p = camera.projectionMatrix.elements;
+    if (!camera.isPerspectiveCamera || p[1] || p[3] || p[4] || p[7] ||
+        p[11] !== -1 || p[12] || p[13] || p[15]) return null;
+    reach = Math.hypot(1, (1.002 + Math.abs(p[8])) / p[0], (1.002 + Math.abs(p[9])) / p[5]);
+    eyeY = camera.matrixWorld.elements[13];
+    // Blur taps displace X by at most .071 * focal length in UV.
+    // Only extend the fallback's .08 margin if that is insufficient.
+    margin = 2 * Math.max(0, 0.071 * Math.abs(p[0]) + 0.005 - 0.08);
+    const m = clip.elements;
+    xScale = Math.hypot(m[0], m[8]);
+    wScale = Math.hypot(m[3], m[11]);
+    // mirrorProjection transforms a direction, so translation drops out.
+    // Include the previous capture's rotation and jitter during reuse.
+    const q = lastProjection ? prior.multiplyMatrices(lastProjection, lastView).elements : m;
+    padX = 0.002 + reach * Math.hypot(m[0] - q[0], m[4] - q[4], m[8] - q[8]);
+    padW = 0.002 + reach * Math.hypot(m[3] - q[3], m[7] - q[7], m[11] - q[11]);
     frustum.setFromProjectionMatrix(clip, camera.coordinateSystem, camera.reversedDepth);
     bounds.makeEmpty();
     for (const mesh of strips.values()) {
       if (!mesh?.visible || mesh.material !== material || !camera.layers.test(mesh.layers)) continue;
       const geometry = mesh.geometry;
       if (!geometry.index || !mesh.matrixWorld.equals(identity)) return null;
+      matched = true;
       if (!geometry.boundingBox) geometry.computeBoundingBox();
       if (!include(geometry.boundingBox)) {
-        for (const box of pieces(geometry)) if (!include(box)) return null;
+        for (const part of pieces(geometry)) if (!include(part.box, part.still)) return null;
       }
     }
-    if (bounds.isEmpty()) return null;
+    // An empty box proves that the sphere test admitted a strip with
+    // no visible water. Null still requests the full mirror when uncertain.
+    if (bounds.isEmpty()) return matched ? area.makeEmpty() : null;
     // Both axes flip from NDC to mirror texture coordinates. Include
     // the largest ripple, current and filter spread, even in shallow water.
     // With current c in [0,1], each disturbance component is bounded

@@ -21,7 +21,7 @@ export function mirrorProjection(ray, worldToView, projection) {
 
 // A shared differentiable slope field for reflected, transmitted and incident
 // rays. Wave numbers in radians per metre, deep-water gravity dispersion.
-const waves = [
+export const waterWaves = [
   [1.4, 1.9, 0.045], [-3.2, 2.8, 0.039], [7.2, 3.1, 0.032],
   [5.1, -11.3, 0.027], [-17.1, 7.9, 0.021], [14.6, 22.2, 0.017],
   [-28.3, -16.1, 0.012], [37.4, -11.4, 0.008],
@@ -29,7 +29,7 @@ const waves = [
 ];
 function waveField(point, time, strength, dx, dy) {
   const slope = vec2(0).toVar(), variance = float(0).toVar();
-  for (const [x, z, amplitude] of waves) {
+  for (const [x, z, amplitude] of waterWaves) {
     const k = Math.hypot(x, z);
     // Slowly varying phase across the wave front breaks up long parallel
     // caustic lines without introducing discontinuities in the derivative.
