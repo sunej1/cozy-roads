@@ -3,7 +3,7 @@ import { pressedBladeNormal } from './forest.js';
 import { captureVehicle } from './trace-vehicle.js';
 import { followTraceBounds, traceCoverage } from './trace-range.js';
 import { beamDepths } from './beam-depth.js';
-import { distantShading } from './distant-shading.js';
+import { distantShading, warmLake } from './distant-shading.js';
 import { plateLight } from './plate-light.js';
 import { SOLAR_RADIUS, solarOffset } from './solar-disc.js';
 import { throughBead, windowBeads } from './rain-surface.js';
@@ -1315,7 +1315,7 @@ export function makeTraceLighting(renderer, scene, camera, landscape, requestFra
   const filmExposure = full ? makeExposure(renderer, mix(base.rgb, resolved.rgb, landscape.night.max(landscape.weather.fog)), landscape.night) : null;
   const finalColor = fxaa(vec4(cameraResponse(shaded, exposure.gain, landscape.night), 1));
   const main = new RenderPipeline(renderer, finalColor);
-  let powder, cinematic, generator, shrubReady = false;
+  let powder, cinematic, generator, shrubReady = false, grassReady = false, lakeReady = false;
   let sampleIndex = 0;
   const background = temporal ? distantShading(renderer, scene, camera, landscape) : null;
   const horizonContext = temporal ? context({ ...beauty.contextNode.getFlowContextData(), distantTerrain: true }) : null;
@@ -1358,9 +1358,12 @@ export function makeTraceLighting(renderer, scene, camera, landscape, requestFra
     const shrub = !shrubReady && warm
       ? [...landscape.chunks.values()].find(({ shrubs: s }) => s?.visible && s.count && s.instanceColor)?.shrubs
       : null;
+    const clearGrass = !grassReady && warm && !landscape.winter.value ? landscape.meadow.warmGrass(camera) : null;
+    let clearLake;
     const culling = shrub?.frustumCulled;
     if (shrub) shrub.frustumCulled = false;
     try {
+      if (warm && !lakeReady) clearLake = warmLake(scene, camera, landscape);
       // Use the exact view offset applied to this frame and its lake mirror.
       landscape.updateTreeShadows(camera);
       projection.value.copy(camera.projectionMatrixInverse);
@@ -1371,7 +1374,11 @@ export function makeTraceLighting(renderer, scene, camera, landscape, requestFra
         Math.floor(renderer.domElement.height * sceneScale), climateKey() + '/' + landscape.haze.value, horizonContext);
       beauty.updateBefore({ renderer });
       if (shrub) shrubReady = true;
+      if (clearGrass) grassReady = true;
+      if (clearLake) lakeReady = true;
     } finally {
+      clearLake?.();
+      clearGrass?.();
       if (flight) flight.count = 0;
       if (shrub) shrub.frustumCulled = culling;
       if (driving) background.end();

@@ -245,6 +245,32 @@ export class Meadow {
     return { mesh, flowers, cx, cs, low, hasWoods };
   }
 
+  // Forest starts can be hundreds of metres from the first visible
+  // clump. Submit one of each grass material while the traced scene
+  // warms up, behind the camera and outside the entire growth radius.
+  warmGrass(camera) {
+    const behind = camera.getWorldDirection(new THREE.Vector3()).multiplyScalar(-200).add(camera.position);
+    const transform = new THREE.Matrix4().makeTranslation(behind.x, behind.y, behind.z);
+    const meshes = [];
+    for (const [geometry, material] of [[patch, grassMaterial], [this.leafLevels[0], bladeMaterial]]) {
+      if (!geometry) continue;
+      const mesh = new THREE.InstancedMesh(geometry, material, 1);
+      mesh.setMatrixAt(0, transform);
+      mesh.setColorAt(0, new THREE.Color());
+      mesh.frustumCulled = false;
+      mesh.receiveShadow = true;
+      mesh.layers.set(MEADOW_DETAIL_LAYER);
+      this.scene.add(mesh);
+      meshes.push(mesh);
+    }
+    return () => {
+      for (const mesh of meshes) {
+        this.scene.remove(mesh);
+        mesh.dispose();
+      }
+    };
+  }
+
   setAutumn(autumn) {
     if (this.autumn === autumn) return;
     this.autumn = autumn;

@@ -1,7 +1,38 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { BoxGeometry, Frustum, InstancedMesh, Matrix4, PerspectiveCamera, Sphere, Vector3 } from 'three/webgpu';
-import { makeHiddenFirTest, leadBackdrop, makeBackdropTest } from '../src/distant-shading.js';
+import { BoxGeometry, Frustum, InstancedMesh, Matrix4, Mesh, PerspectiveCamera, Scene, Sphere, Vector3 } from 'three/webgpu';
+import { makeHiddenFirTest, leadBackdrop, makeBackdropTest, warmLake } from '../src/distant-shading.js';
+
+test('only lakes warm reflection materials and culling is restored after the draw', () => {
+  const scene = new Scene(), camera = new PerspectiveCamera();
+  const stream = new Mesh(), lake = new Mesh(), rock = new Mesh(), scanned = new Mesh();
+  scanned.count = 1;
+  scanned.frustumCulled = false;
+  const landscape = {
+    waterStrips: new Map([[0, null], [1, stream]]),
+    water: { material: lake.material, anchor: { position: new Vector3(0, 5, 0) } },
+    chunks: new Map([[1, { outcrops: new Map([[0, null], [1, { mesh: rock }]]), scanned: [scanned] }]]),
+    treeImpostors: { fir: new Mesh() },
+  };
+  assert.equal(warmLake(scene, camera, landscape), undefined);
+  landscape.waterStrips.set(2, lake);
+  camera.position.set(0, 50, 0);
+  camera.lookAt(0, 0, -1);
+  const restore = warmLake(scene, camera, landscape);
+  const [fir] = scene.children;
+  assert.equal(fir.material, landscape.treeImpostors.fir.material);
+  assert.ok(!camera.layers.test(fir.layers));
+  const matrix = new Matrix4();
+  fir.getMatrixAt(0, matrix);
+  const virtualEye = new Vector3(0, -40, 0);
+  const virtualForward = camera.getWorldDirection(new Vector3());
+  virtualForward.y *= -1;
+  assert.ok(new Vector3().setFromMatrixPosition(matrix).sub(virtualEye).dot(virtualForward) < -190);
+  assert.ok(stream.frustumCulled && !lake.frustumCulled && !rock.frustumCulled);
+  restore();
+  assert.equal(scene.children.length, 0);
+  assert.ok(lake.frustumCulled && rock.frustumCulled && !scanned.frustumCulled);
+});
 
 test('fir batches retain every instance when a single tree or billboard can be seen', () => {
   const camera = new PerspectiveCamera(60, 1, 0.25, 16800);

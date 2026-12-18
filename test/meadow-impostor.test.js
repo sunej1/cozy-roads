@@ -1,11 +1,39 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { PlaneGeometry, Scene, Texture, Vector2, Vector3 } from 'three/webgpu';
+import { Matrix4, PerspectiveCamera, PlaneGeometry, Scene, Texture, Vector2, Vector3 } from 'three/webgpu';
 import { float } from 'three/tsl';
-import { Meadow } from '../src/meadow.js';
+import { Meadow, MEADOW_DETAIL_LAYER } from '../src/meadow.js';
+import { grassMaterial, bladeMaterial } from '../src/forest.js';
 import { meadowImpostor } from '../src/meadow-impostor.js';
 import { ROAD_EDGE } from '../src/route.js';
 import { gravelWidth } from '../src/terrain.js';
+
+test('grass warmup stays behind a turned camera and releases only its own batches', () => {
+  const scene = new Scene(), camera = new PerspectiveCamera();
+  camera.position.set(20, 10, -697);
+  camera.lookAt(44, 9, -682);
+  scene.add(camera);
+  const blades = new PlaneGeometry();
+  const meadow = new Meadow(scene, { seed: 42 }, () => 0, [blades]);
+  const clear = meadow.warmGrass(camera);
+  const batches = scene.children.filter(m => m.isInstancedMesh);
+  assert.deepEqual(batches.map(m => m.material), [grassMaterial, bladeMaterial]);
+  const forward = camera.getWorldDirection(new Vector3());
+  let disposed = 0;
+  for (const batch of batches) {
+    const matrix = new Matrix4();
+    batch.getMatrixAt(0, matrix);
+    const delta = new Vector3().setFromMatrixPosition(matrix).sub(camera.position);
+    assert.ok(delta.dot(forward) < -60);
+    assert.equal(batch.layers.mask, 1 << MEADOW_DETAIL_LAYER);
+    assert.ok(batch.instanceColor && batch.receiveShadow && !batch.castShadow && !batch.frustumCulled);
+    batch.addEventListener('dispose', () => disposed++);
+  }
+  clear();
+  assert.equal(disposed, 2);
+  assert.deepEqual(scene.children, [camera]);
+  blades.dispose();
+});
 
 test('high grassy woodland and road verges can flower at both meadow distances', () => {
   const world = { seed: 17, centerX: () => 0, turnoutWidth: () => 0, section: () => ({ x: 0 }), aspenWoodsCenter: () => 0 };

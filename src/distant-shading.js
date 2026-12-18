@@ -1,5 +1,5 @@
 import { visibleCrowns } from './tree-casters.js';
-import { Box3, Sphere, Frustum, BackSide, DepthTexture, HalfFloatType, Matrix4, Mesh, MeshBasicNodeMaterial, Quaternion, RenderTarget,
+import { Box3, Color, Sphere, Frustum, InstancedMesh, BackSide, DepthTexture, HalfFloatType, Matrix4, Mesh, MeshBasicNodeMaterial, Quaternion, RenderTarget,
   RendererUtils, Vector3, Vector4 } from 'three/webgpu';
 import { cameraPosition, cameraViewMatrix, float, perspectiveDepthToViewZ, positionWorld, texture,
   uniform, vec2, vec4, viewZToPerspectiveDepth } from 'three/tsl';
@@ -8,6 +8,41 @@ import { terrainScreen } from './terrain-screen.js';
 const reflected = 3, distant = 4, replay = 5;
 const overscan = 1.12;
 const minDistance = 512, maxTravel = 5;
+
+// A lake can enter the view minutes after launch. Its first reflection
+// needs single-target versions of the rock and fir shaders, even if the
+// main view has already drawn those materials with motion and normals.
+// Submit one existing lake and rock batch of each kind during warmup.
+// The GPU still clips their geometry. The temporary fir is mirror-only.
+export function warmLake(scene, camera, landscape) {
+  const lake = [...landscape.waterStrips.values()].find(m => m?.visible && m.material === landscape.water.material);
+  if (!lake) return;
+  let outcrop, scan;
+  for (const { outcrops, scanned } of landscape.chunks.values()) {
+    outcrop ??= [...outcrops.values()].find(p => p?.mesh.visible)?.mesh;
+    scan ??= scanned.find(m => m.visible && m.count);
+    if (outcrop && scan) break;
+  }
+  const { geometry, material } = landscape.treeImpostors.fir;
+  const fir = new InstancedMesh(geometry, material, 1);
+  const behind = camera.getWorldDirection(new Vector3()).multiplyScalar(-200).add(camera.position);
+  // Reflect the point too, so it stays behind the virtual camera even
+  // if the real camera is looking straight down into the lake.
+  behind.y = 2 * landscape.water.anchor.position.y - behind.y;
+  fir.setMatrixAt(0, new Matrix4().makeTranslation(behind.x, behind.y, behind.z));
+  fir.setColorAt(0, new Color());
+  fir.receiveShadow = true;
+  fir.layers.set(reflected);
+  fir.frustumCulled = false;
+  scene.add(fir);
+  const changed = [lake, outcrop, scan].filter(mesh => mesh?.frustumCulled);
+  for (const mesh of changed) mesh.frustumCulled = false;
+  return () => {
+    for (const mesh of changed) mesh.frustumCulled = true;
+    scene.remove(fir);
+    fir.dispose();
+  };
+}
 
 // Move the capture window by whole texels toward an ongoing turn.
 // Leave at least 30% of the spare width on the trailing side and keep
