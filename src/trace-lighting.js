@@ -961,18 +961,18 @@ export function makeTraceLighting(renderer, scene, camera, landscape, requestFra
     return detail;
   };
 
-  const compute = fullResolution => Fn(() => {
+  const compute = (fullResolution, pixel, grid) => Fn(() => {
     // Select one actual G-buffer pixel per stratum. A filtered HDR
     // colour paired with another surface's packed material produces
     // large, square corrections around glints and silhouette edges.
     const size = base.size().xy.toVec2();
-    const uv = screenUV.add(shift.div(screenSize));
+    const uv = grid ? pixel.div(grid).add(shift.div(grid)) : screenUV.add(shift.div(screenSize));
     const at = uv.mul(size).floor().add(0.5).div(size).toVar();
-    const sampleBase = fullResolution ? base.sample(at) : base;
-    const sampleMotion = fullResolution ? motion.sample(at) : motion;
-    const sampleSurface = fullResolution ? surface.sample(at) : surface;
-    const samplePigment = fullResolution ? pigment.sample(at) : pigment;
-    const point = getViewPosition(at, depth.sample(at).r, projection);
+    const sampleBase = fullResolution ? base.sample(at).level(0) : base;
+    const sampleMotion = fullResolution ? motion.sample(at).level(0) : motion;
+    const sampleSurface = fullResolution ? surface.sample(at).level(0) : surface;
+    const samplePigment = fullResolution ? pigment.sample(at).level(0) : pigment;
+    const point = getViewPosition(at, depth.sample(at).level(0).r, projection);
     const sampleView = fullResolution ? point.mul(sampleMotion.w.lessThan(0)
       .select(sampleMotion.w.div(point.z), 1)).toVar() : view;
     const delta = vec3(0).toVar();
@@ -1217,7 +1217,7 @@ export function makeTraceLighting(renderer, scene, camera, landscape, requestFra
         specular.mul(transmission).add(top).mul(sampleMotion.z.abs(), glossScale)).sub(shadowed).mul(edge));
     });
     if (fullResolution) {
-      const air = traceAir(landscape, sampleView, viewToWorld, sunRGB, sunOcclusion, phase, beamQuery, skyRGB, voxels.trace, sunDepth, rear, fromCar, airSteps).toVar();
+      const air = traceAir(landscape, sampleView, viewToWorld, sunRGB, sunOcclusion, phase, beamQuery, skyRGB, voxels.trace, sunDepth, rear, fromCar, airSteps, pixel).toVar();
       const lit = sampleBase.rgb.add(delta).mul(air.a).add(air.rgb).clamp(0, 65504).toVar();
       const relative = lightingStops(sampleBase.rgb, lit, landscape.traceMotion)
         .sub(bladeDetail(sampleSurface, samplePigment.a, sampleMotion, sampleView.z));
@@ -1245,7 +1245,7 @@ export function makeTraceLighting(renderer, scene, camera, landscape, requestFra
   const exposure = makeExposure(renderer, base, landscape.night);
   // Night views can be dominated by foreground scatter absent from the
   // opaque pass. Meter that same lit image after all trace bands finish.
-  const full = temporal ? makeTracePass(compute(true)) : null;
+  const full = temporal ? makeTracePass(compute(true), 1, (pixel, grid) => compute(true, pixel, grid)) : null;
   // Use the same vehicle bounds at both resolutions, including in
   // freecam. A screen-space radius would move with the camera.
   const viewToCar = uniform(new Matrix4());

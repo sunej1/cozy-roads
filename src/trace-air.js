@@ -275,7 +275,7 @@ export function reflectionAir(landscape, eye, skyRGB, sunRGB, sunDepth, sunOcclu
   }, { start: 'vec3', dir: 'vec3', distance: 'float', radiance: 'vec3', share: 'float', return: 'vec3' });
 }
 
-export function traceAir(landscape, view, viewToWorld, sunRGB, sunOcclusion, rotation, visibility, skyRGB, probe, sunDepth, rear, fromCar, steps = int(32)) {
+export function traceAir(landscape, view, viewToWorld, sunRGB, sunOcclusion, rotation, visibility, skyRGB, probe, sunDepth, rear, fromCar, steps = int(32), pixel = screenCoordinate.xy) {
   const { weather, mountainLight, clouds, sunDirection: sun, traceCenter } = landscape;
   return Fn(() => {
     const scatter = float(0).toVar(), passed = float(1).toVar();
@@ -288,7 +288,7 @@ export function traceAir(landscape, view, viewToWorld, sunRGB, sunOcclusion, rot
     // pattern onto the fog. Use segment midpoints for that grid. Stationary
     // refinement still rotates the strata and integrates over the sequence.
     const moving = steps.lessThan(32);
-    const noise = interleavedGradientNoise(screenCoordinate.xy).add(rotation.div(2*Math.PI)).fract();
+    const noise = interleavedGradientNoise(pixel).add(rotation.div(2*Math.PI)).fract();
     const jitter = moving.select(float(0.5), noise).toVar();
     const extra = vec3(0).toVar(), rainThrough = float(1).toVar();
     // ITU-R P.1817-1 strong rain (25 mm/h), 6.9 dB/km in natural units.

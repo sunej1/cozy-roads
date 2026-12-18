@@ -1,5 +1,5 @@
-import { HalfFloatType, NodeMaterial, QuadMesh, RenderTarget, RendererUtils, Vector2 } from 'three/webgpu';
-import { texture } from 'three/tsl';
+import { StorageTexture, HalfFloatType, NodeMaterial, QuadMesh, RenderTarget, RendererUtils, Vector2 } from 'three/webgpu';
+import { Fn, If, globalId, texture, textureStore, uniform, uvec2, vec2 } from 'three/tsl';
 
 // A finished full-resolution pixel has alpha one. Upsampling stores
 // negative view Z instead. A cleared texel has neither. Check the half
@@ -22,9 +22,26 @@ export function incompleteRows(data, width, full) {
 
 // Bound the number of paths in flight. Keep the full viewport so projected
 // positions, random sequences and history stay continuous across scissors.
-export function makeTracePass(node, scale = 1) {
+export function makeTracePass(node, scale = 1, motionSample = null) {
   const target = new RenderTarget(1, 1, { depthBuffer: false, type: HalfFloatType });
   const size = new Vector2(), state = {};
+  // The same half-float attachment is sampled by the denoiser after
+  // either path. Keep each 32-lane group on a compact patch of road.
+  const groupX = 4, groupY = 8;
+  const grid = uniform(new Vector2());
+  let kernel, started = false, ready = false;
+  if (motionSample) {
+    const storage = new StorageTexture();
+    storage.copy(target.texture);
+    target.texture = storage;
+    kernel = Fn(() => {
+      const cell = globalId.xy;
+      If(cell.lessThan(uvec2(grid)).all(), () => {
+        textureStore(storage, cell, motionSample(vec2(cell).add(0.5), grid)).toWriteOnly();
+      });
+    })().computeKernel([groupX, groupY, 1]);
+    kernel.name = 'Local lighting compute';
+  }
   const material = new NodeMaterial();
   material.fragmentNode = node;
   material.name = 'Local lighting';
@@ -44,7 +61,7 @@ export function makeTracePass(node, scale = 1) {
   }
   return {
     output: texture(target.texture),
-    dispose() { material.dispose(); target.dispose(); },
+    dispose() { kernel?.dispose(); material.dispose(); target.dispose(); },
     async render(renderer, invalidated, resolution = scale, full = scale === 1, moving = false) {
       renderer.getDrawingBufferSize(size);
       const width = Math.max(1, Math.floor(size.x * resolution));
@@ -60,7 +77,21 @@ export function makeTracePass(node, scale = 1) {
           renderer.setClearColor(0, 0);
           renderer.setRenderTarget(target);
           renderer.autoClear = clear;
-          quad.render(renderer);
+          // Let the existing quad draw during asynchronous compilation.
+          if (kernel && !started) {
+            started = true;
+            renderer.initRenderTarget(target);
+            renderer.compileComputeAsync(kernel).then(() => { ready = true; }, error => {
+              console.warn('Using fragment lighting after compute compilation failed', error);
+            });
+          }
+          if (ready && moving && !full && clear && count === height && motionBudget === maxMotionPixels) {
+            // Sentinel for incompleteRows. Retries and reduced budgets
+            // use the banded quad so a failed dispatch cannot repeat.
+            renderer.clear(true, false, false);
+            grid.value.set(width, height);
+            renderer.compute(kernel, [Math.ceil(width / groupX), Math.ceil(height / groupY), 1]);
+          } else quad.render(renderer);
         } finally {
           RendererUtils.restoreRendererState(renderer, state);
         }
