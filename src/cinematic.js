@@ -9,6 +9,7 @@ import { godrays } from 'three/addons/tsl/display/GodraysNode.js';
 import { ssr } from 'three/addons/tsl/display/SSRNode.js';
 import { sss } from 'three/addons/tsl/display/SSSNode.js';
 import { ssgi } from 'three/addons/tsl/display/SSGINode.js';
+import { temporalResolve } from './temporal-resolve.js';
 import { taau } from 'three/addons/tsl/display/TAAUNode.js';
 
 // Accumulate optical depth in a separate color target. Overlapping billows add in any order,
@@ -189,7 +190,8 @@ export function cinematicFinish(renderer, camera, landscape, beauty, fogged, mot
   const composite = vec4(fogged.add(air, highlight), traced ? traced.source.a : base.a);
   const shaded = rtt(composite, null, null, { depthBuffer: false });
   // Scope the load policy to this resolve. The scene pass also feeds SSR and GI.
-  const resolve = taau(clampFrameLoads(shaded), clampFrameLoads(depth.clone()), clampFrameLoads(motion.clone()), camera);
+  const createResolve = traced && renderer.backend.isWebGPUBackend ? temporalResolve : taau;
+  const resolve = createResolve(clampFrameLoads(shaded), clampFrameLoads(depth.clone()), clampFrameLoads(motion.clone()), camera);
   resolve.currentFrameWeight = traced ? 0.055 : 0.105;
   // Restore contrast after the Gaussian reconstruction, in scene light.
   // Use a bounded local correction so the sun and lamps cannot produce

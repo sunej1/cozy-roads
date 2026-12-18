@@ -4,9 +4,11 @@
 <title>Cozy Roads lighting checks</title>
 <pre></pre>
 <script type="module">
-import { Mesh, MeshStandardNodeMaterial, Color, Vector4, Data3DTexture, RGFormat, RepeatWrapping, PlaneGeometry, DataUtils, LinearFilter, DataTexture, RedFormat, FloatType, Vector2, PerspectiveCamera, Vector3, WebGLCoordinateSystem, Matrix4, Scene, HalfFloatType, NearestFilter, NodeMaterial, QuadMesh, RenderTarget, WebGPURenderer } from 'three/webgpu';
+import { taau } from 'three/addons/tsl/display/TAAUNode.js';
+import { temporalResolve } from '../src/temporal-resolve.js';
+import { DepthTexture, RenderPipeline, Mesh, MeshStandardNodeMaterial, Color, Vector4, Data3DTexture, RGFormat, RepeatWrapping, PlaneGeometry, DataUtils, LinearFilter, DataTexture, RedFormat, FloatType, Vector2, PerspectiveCamera, Vector3, WebGLCoordinateSystem, Matrix4, Scene, HalfFloatType, NearestFilter, NodeMaterial, QuadMesh, RenderTarget, WebGPURenderer } from 'three/webgpu';
 import { SeasonalGround, powderGradients, powderNoise } from '../src/seasonal-ground.js';
-import { context, pass, mx_noise_float, getViewPosition, cameraPosition, positionWorld, bool, float, Fn, int, ivec2, Loop, screenUV, texture, uniform, vec2, vec3, vec4 } from 'three/tsl';
+import { rtt, context, pass, mx_noise_float, getViewPosition, cameraPosition, positionWorld, bool, float, Fn, int, ivec2, Loop, screenUV, texture, uniform, vec2, vec3, vec4 } from 'three/tsl';
 import { pressedBladeNormal } from '../src/forest.js';
 import { accumulateSky } from '../src/sky-radiance.js';
 import { plateLight, addPlateLight } from '../src/plate-light.js';
@@ -714,6 +716,70 @@ async function checkSparseLighting(renderer) {
   } finally {
     renderer.setRenderTarget(null);
     for (const resource of [light, surface, motion, target, material, rayMaterial, rayData]) resource.dispose();
+  }
+}
+
+// Exercise the actual display binding. A one-frame delay can leave both
+// targets valid while the driving image alternates between old frames.
+async function checkResolveHistory(renderer) {
+  const camera = new PerspectiveCamera(60, 2, 0.2, 200);
+  const original = renderer.getSize(new Vector2());
+  const input = new RenderTarget(32, 16, { depthTexture: new DepthTexture(32, 16) });
+  const material = new NodeMaterial(), frame = uniform(0);
+  material.fragmentNode = vec4(screenUV, frame, 1);
+  material.depthNode = screenUV.x.lessThan(frame).select(0.2, 0.9);
+  const source = new QuadMesh(material);
+  const motion = new DataTexture(new Uint8Array([3, 0, 0, 0]), 1, 1);
+  motion.needsUpdate = true;
+  function make(create) {
+    const view = camera.clone();
+    const beauty = rtt(texture(input.texture), 32, 16, { depthBuffer: false });
+    const resolve = create(clampFrameLoads(beauty), clampFrameLoads(texture(input.depthTexture)),
+      clampFrameLoads(texture(motion)), view);
+    resolve.currentFrameWeight = 0.055;
+    const image = resolve.getTextureNode();
+    const pipeline = new RenderPipeline(renderer, image.sample(screenUV));
+    pipeline.outputColorTransform = false;
+    return { resolve, beauty, pipeline };
+  }
+  const reference = make(taau), actual = make(temporalResolve);
+  const output = new RenderTarget(1, 1, { depthBuffer: false, type: HalfFloatType });
+  const read = async ({ pipeline }) => {
+    renderer.setRenderTarget(output);
+    pipeline.render();
+    renderer.setRenderTarget(null);
+    return renderer.readRenderTargetPixelsAsync(output, 0, 0, output.width, output.height);
+  };
+  try {
+    let prior;
+    for (let i = 0; i < 12; i++) {
+      // TAAU updates once per animation frame, even if readback finishes early.
+      await new Promise(requestAnimationFrame);
+      const w = i < 7 ? 64 : 96;
+      renderer.setSize(w, 32, false);
+      output.setSize(w, 32);
+      if (i === 4) for (const {resolve} of [reference, actual]) resolve.setSize(1, 1);
+      frame.value = (i + 1) / 16;
+      renderer.setRenderTarget(input);
+      source.render(renderer);
+      renderer.setRenderTarget(null);
+      const expected = await read(reference), result = await read(actual);
+      if (result.length !== expected.length || result.some((v, j) => v !== expected[j])) {
+        throw new Error('Temporal history differs on frame ' + i);
+      }
+      if (!result[2] || prior === result[2]) throw new Error('Temporal frame did not advance ' + i);
+      prior = result[2];
+    }
+    log('Temporal upscaling matched through reset and resize');
+  } finally {
+    renderer.setRenderTarget(null);
+    renderer.setSize(original.x, original.y, false);
+    for (const {resolve, pipeline, beauty} of [reference, actual]) {
+      pipeline.dispose();
+      resolve.dispose();
+      beauty.dispose();
+    }
+    for (const resource of [input, motion, material, output]) resource.dispose();
   }
 }
 
@@ -2854,6 +2920,7 @@ try {
       await checkPowderBlend(renderer);
       await checkFrameEdges(renderer);
       if (renderer.backend.isWebGPUBackend) {
+        await checkResolveHistory(renderer);
         await checkSpatialUpscaling(renderer);
         await checkSpatialHistory(renderer);
       }
