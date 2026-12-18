@@ -1210,6 +1210,19 @@ async function checkSun(renderer) {
 async function checkHorizon(renderer) {
   const geometry = new PlaneGeometry(50, 50).rotateY(-Math.PI/2).translate(100, 0, 0);
   const ridge = { geometry, visible: true };
+  const ground = new Mesh(new PlaneGeometry(16, 16).rotateX(-Math.PI / 2).translate(0, -100, 0));
+  let clips = 0, restores = 0;
+  ground.onBeforeRender = function (renderer, scene, camera) {
+    if (this === ground || this.geometry !== ground.geometry || Math.abs(camera.fov) !== 90) {
+      throw new Error('Ground culling did not use the borrowed mesh and cube camera');
+    }
+    this.geometry.setDrawRange(0, 3);
+    clips++;
+  };
+  ground.onAfterRender = function () {
+    this.geometry.setDrawRange(0, Infinity);
+    restores++;
+  };
   const sky = skyEnvironment(makeSky());
   sky.dome.material.colorNode = vec3(0,1,0);
   const view = {
@@ -1217,7 +1230,7 @@ async function checkHorizon(renderer) {
     skyProbe: sky, traceCenter: vec3(0), sunDirection: vec3(-1,0,0),
     mountainLight: { visibility: float(1), visibilityAt: () => float(1) },
     clouds: { shadow: float(1), clock: { value: 0 } },
-    chunks: new Map(), horizon: { pages: new Map([[0, { mesh: ridge }]]) },
+    chunks: new Map([[0, { groundMesh: ground }]]), horizon: { pages: new Map([[0, { mesh: ridge }]]) },
   };
   const probe = terrainReflections(view, vec3(1), vec3(0), vec3(0));
   const material = new NodeMaterial();
@@ -1240,6 +1253,10 @@ async function checkHorizon(renderer) {
         throw new Error('Reflection horizon at ' + [x,eye,z,r,g]);
       }
     }
+    if (!clips || clips !== restores || ground.geometry.drawRange.count !== Infinity) {
+      throw new Error('Full reflection capture left terrain clipped');
+    }
+    const before = clips;
     // Move the ridge across the seam between +X and +Z. Both faces
     // must retain it even though its centre lies outside one of them.
     geometry.translate(0, 0, 118);
@@ -1255,6 +1272,9 @@ async function checkHorizon(renderer) {
         throw new Error('Incremental reflection seam at ' + [z, r, g]);
       }
     }
+    if (clips === before || clips !== restores || ground.geometry.drawRange.count !== Infinity) {
+      throw new Error('Incremental reflection capture left terrain clipped');
+    }
     log('Offscreen terrain, opposite sky, moving probe, cube seam and parallax passed');
   } finally {
     renderer.setRenderTarget(null);
@@ -1264,6 +1284,8 @@ async function checkHorizon(renderer) {
     sky.dome.material.dispose();
     sky.dome.geometry.dispose();
     sky.texture.dispose();
+    ground.geometry.dispose();
+    ground.material.dispose();
     geometry.dispose();
   }
 }

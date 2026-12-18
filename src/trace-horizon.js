@@ -34,11 +34,17 @@ export function terrainReflections(landscape, sunRGB, skyRGB, groundRGB, air) {
   // local objects, mirrors, shadow passes and the car itself.
   const copies = new WeakMap();
   const frustum = new Frustum(), clip = new Matrix4();
-  function include(source) {
+  function include(source, ground = false) {
     if (!source.visible) return;
     let copy = copies.get(source.geometry);
     if (!copy) {
       copy = new Mesh(source.geometry, material);
+      // Local ground indices are grouped by column. Restrict the shared
+      // draw range to this cube face and restore it before any other view.
+      if (ground) {
+        copy.onBeforeRender = source.onBeforeRender;
+        copy.onAfterRender = source.onAfterRender;
+      }
       copies.set(source.geometry, copy);
     }
     capture.add(copy);
@@ -84,7 +90,7 @@ export function terrainReflections(landscape, sunRGB, skyRGB, groundRGB, air) {
         clip.multiplyMatrices(view.projectionMatrix, view.matrixWorldInverse);
         frustum.setFromProjectionMatrix(clip, view.coordinateSystem, view.reversedDepth);
       }
-      for (const { groundMesh } of landscape.chunks.values()) include(groundMesh);
+      for (const { groundMesh } of landscape.chunks.values()) include(groundMesh, true);
       for (const { mesh } of landscape.horizon.pages.values()) {
         if (!mesh.visible) continue;
         if (spread) {
