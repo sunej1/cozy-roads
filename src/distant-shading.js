@@ -3,7 +3,7 @@ import { Box3, Color, Sphere, Frustum, InstancedMesh, BackSide, DepthTexture, Ha
   RendererUtils, Vector3, Vector4 } from 'three/webgpu';
 import { cameraPosition, cameraViewMatrix, float, perspectiveDepthToViewZ, positionWorld, texture,
   uniform, vec2, vec4, viewZToPerspectiveDepth } from 'three/tsl';
-import { terrainScreen } from './terrain-screen.js';
+import { terrainMask, terrainScreen } from './terrain-screen.js';
 
 const reflected = 3, distant = 4, replay = 5;
 const overscan = 1.12;
@@ -165,6 +165,10 @@ export function distantShading(renderer, scene, camera, landscape) {
     mirror.getVirtualCamera(camera).layers.enable(distant);
   }
   const state = {}, screen = terrainScreen(), changed = [];
+  const mask = terrainMask();
+  mask.mesh.layers.set(distant);
+  scene.add(mask.mesh);
+  let masked = false;
   let previous, lastTime, count = 0;
   const forest = [], view = new Frustum(), matrix = new Matrix4();
   const hiddenFir = makeHiddenFirTest(view, screen, landscape.treeImpostors.fir);
@@ -188,7 +192,16 @@ export function distantShading(renderer, scene, camera, landscape) {
     try {
       renderer.contextNode = context;
       renderer.setRenderTarget(target);
-      renderer.render(scene, source);
+      // This depth mask is for the cached backdrop only. Lake mirrors
+      // and the live camera must always see the original geometry.
+      masked = renderer.backend?.isWebGPUBackend && screen.highRidge() &&
+        mask.update(landscape.chunks, source, target.width, target.height);
+      mask.mesh.visible = !!masked;
+      try {
+        renderer.render(scene, source);
+      } finally {
+        mask.mesh.visible = false;
+      }
       clip.value.multiplyMatrices(source.projectionMatrix, source.matrixWorldInverse);
     } finally {
       renderer.contextNode = savedContext;
@@ -200,7 +213,8 @@ export function distantShading(renderer, scene, camera, landscape) {
       const time = landscape.clouds.clock.value;
       const { horizon, sky, skyLight, sun } = landscape;
       const version = [width, height, key, camera.fov, renderer.domElement.width, renderer.domElement.height].join('/');
-      const redraw = previous !== version || count >= 10 || Math.abs(time - lastTime) > 0.28 ||
+      const redraw = previous !== version ||
+        (masked && !mask.valid(landscape.chunks, camera.position)) || count >= 10 || Math.abs(time - lastTime) > 0.28 ||
         camera.position.distanceToSquared(source.position) > maxTravel * maxTravel ||
         !fits(camera, source, clip.value, target.width, target.height);
       screen.update(landscape.chunks, camera.position);

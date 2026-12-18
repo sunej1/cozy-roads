@@ -1,16 +1,125 @@
 import { TRACE_RADIUS } from './trace-range.js';
 import { MOVING_TRACE_STEP } from './voxel-trace.js';
-import { Box2, Box3, BufferAttribute, Frustum, Matrix4, Vector3 } from 'three/webgpu';
+import { BufferGeometry, Mesh, MeshBasicNodeMaterial, Box2, Box3, BufferAttribute, Frustum, Matrix4, Vector3 } from 'three/webgpu';
 // A terrain row is an unbroken line of edges in the indexed ground.
 // For every horizontal direction interval, store a lower bound on the
 // elevation of the highest intervening row. A peak, or even a single
 // uncovered direction, keeps the entire far mesh visible.
 import { CHUNK_LENGTH } from './route.js';
-import { TERRAIN_STEP } from './terrain.js';
+import { TERRAIN_COLUMNS, TERRAIN_STEP } from './terrain.js';
 
 const bins = 512, radius = 768, half = bins / 2;
 const slopeScale = half / 3;
 const rows = CHUNK_LENGTH / TERRAIN_STEP + 1;
+
+// During reprojection the eye moves at most 5 m. Keep the mask at
+// least 110 m behind its blockers, away from the nearest terrain allowed
+// in the background texture. Use only the forward, contiguous main strip.
+export function terrainMask() {
+  // At ±1 slope a 5 m shift moves the intersection of each row by
+  // at most 5√2 m. A full bilinear footprint at the maximum angular
+  // pixel size adds <4 m at 450 m. Leave the rest for rounding.
+  const slices = 192, depth = 560, clearance = 13;
+  const heights = new Float32Array(slices);
+  const points = new BufferAttribute(new Float32Array(slices * 12), 3);
+  const indices = [];
+  for (let j = 0; j < slices * 4; j += 4) indices.push(j, j + 1, j + 3, j, j + 3, j + 2);
+  const geometry = new BufferGeometry();
+  geometry.setAttribute('position', points);
+  geometry.setIndex(indices);
+  const mesh = new Mesh(geometry, new MeshBasicNodeMaterial({ fog: false, color: 0x000000 }));
+  mesh.visible = mesh.frustumCulled = false;
+  mesh.renderOrder = -1;
+  const strip = [];
+  const stride = TERRAIN_COLUMNS.length * 3;
+  function valid(chunks, eye) {
+    if (!strip.length) return false;
+    for (const entry of strip) {
+      if (chunks.get(entry.id + ':0') !== entry || !entry.chunk.visible || !entry.groundMesh.visible) return false;
+    }
+    // Keep the entire near plane above the terrain. Use both endpoints
+    // of every segment in the two rows containing a possible near pixel.
+    const s = -eye.z;
+    for (let id = Math.floor((s - 1) / CHUNK_LENGTH); id <= Math.floor((s + 1) / CHUNK_LENGTH); id++) {
+      const entry = chunks.get(id + ':0');
+      if (!entry || !strip.includes(entry)) return false;
+      const p = entry.tile.position;
+      const row = (s - id * CHUNK_LENGTH) / TERRAIN_STEP;
+      const start = Math.max(0, Math.floor(row - 1 / TERRAIN_STEP)) * stride;
+      const end = Math.min(rows - 1, Math.ceil(row + 1 / TERRAIN_STEP)) * stride;
+      for (let a = start; a < end; a += stride) {
+        for (let k = a; k < a + stride - 3; k += 3) {
+          if (Math.max(p[k + 3], p[k + stride + 3]) < eye.x - 1) continue;
+          if (Math.min(p[k], p[k+stride]) > eye.x + 1) break;
+          if (Math.max(p[k + 1], p[k + 4], p[k + stride + 1], p[k + stride + 4]) > eye.y - 1) return false;
+        }
+      }
+    }
+    return true;
+  }
+  function update(chunks, camera, width, height) {
+    strip.length = 0;
+    const q = camera.projectionMatrix.elements;
+    const dx = (1 + Math.abs(q[8])) / q[0], dy = (1 + Math.abs(q[9])) / q[5];
+    if (camera.near > 0.3 || Math.hypot(1, dx, dy) > 1.8 ||
+        Math.hypot(2 / (width * q[0]), 2 / (height * q[5])) > 0.003) return false;
+    const eye = camera.position;
+    // Require the entire cone of potentially blocked rays to stay inside
+    // every row. A gap or an unloaded page ends the usable strip.
+    const last = Math.floor((450 - eye.z) / CHUNK_LENGTH);
+    pages: for (let id = Math.floor((-eye.z - 6) / CHUNK_LENGTH); id <= last; id++) {
+      const entry = chunks.get(id + ':0');
+      if (!entry || !entry.groundMesh.visible || !entry.chunk.visible) break;
+      const p = entry.tile.position;
+      for (let a = 0; a < p.length; a += stride) {
+        const radius = Math.abs(eye.z - p[a + 2]) + clearance;
+        if (eye.x - radius < p[a] || eye.x + radius > p[a + stride - 3]) break pages;
+      }
+      strip.push(entry);
+    }
+    if (!valid(chunks, eye)) {
+      strip.length = 0;
+      return false;
+    }
+    heights.fill(-1);
+    for (const { tile } of strip) {
+      const p = tile.position;
+      for (let a = 0; a < p.length - stride; a += 3 * stride) {
+        const d = eye.z - p[a + 2];
+        if (d < 32 || d > 450) continue;
+        const step = 2 * d / slices;
+        let k = a;
+        for (let i = 0; i < slices; i++) {
+          const left = eye.x - d + step * i - clearance, right = left + step + 2 * clearance;
+          while (k + 6 < a + stride && p[k + 3] < left) k += 3;
+          let y = p[k + 1];
+          for (let j = k; j + 3 < a + stride && p[j] < right; j += 3) y = Math.min(y, p[j + 4]);
+          const h = Math.min(1, (y - eye.y - clearance) / d);
+          if (h <= heights[i]) continue;
+          // Bound the entire newly hidden slope interval, including
+          // its most oblique corner. The first depth sample can come
+          // from a different pixel. Stop well short of its 512 m limit.
+          const sx = (Math.abs(2 * i + 1 - slices) + 1) / slices;
+          const sy = Math.max(Math.abs(heights[i]), Math.abs(h));
+          if ((d + 5) ** 2 * (1 + sx * sx + sy * sy) <= 455 ** 2) heights[i] = h;
+        }
+      }
+    }
+    for (let i = 0; i < slices; i++) {
+      const x = i * 2 / slices - 1, next = (i + 1) * 2 / slices - 1;
+      const y = Math.min(1, heights[i]), j = 4 * i;
+      points.setXYZ(j, x, -1, -1);
+      points.setXYZ(j + 1, next, -1, -1);
+      points.setXYZ(j + 2, x, y, -1);
+      points.setXYZ(j + 3, next, y, -1);
+    }
+    points.needsUpdate = true;
+    mesh.position.copy(eye);
+    mesh.scale.setScalar(depth);
+    return true;
+  }
+  return { mesh, valid, update };
+}
 
 export function terrainScreen() {
   const skyline = new Float32Array(bins * 2);
@@ -62,7 +171,18 @@ export function terrainScreen() {
     for (let i = first; i <= last; i++) if (top >= skyline[side+i]) return false;
     return true;
   }
-  return { update, hidden };
+  // Only build a tighter mask if a mountain covers a substantial
+  // part of the forward horizon. This is a cost estimate. The mask
+  // still checks the full terrain rows before excluding any pixel.
+  function highRidge() {
+    const side = Math.floor(slopeScale);
+    let high = 0;
+    for (let i = half - side; i < half + side; i++) {
+      if (skyline[i] > 0.5 && ++high >= side / 4) return true;
+    }
+    return false;
+  }
+  return { update, hidden, highRidge };
 }
 
 // The far lake reads only screenUV.flipX() plus distortion and three

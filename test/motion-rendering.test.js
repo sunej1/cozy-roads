@@ -4,12 +4,12 @@ import { Box2, Box3, Float32BufferAttribute, RenderTarget, Scene, Frustum, Matri
 import { traceOffset } from '../src/trace-lighting.js';
 import { followTraceBounds } from '../src/trace-range.js';
 import { followPlane } from '../src/landscape.js';
-import { captureLake, lakeFootprint, limitTerrainDraw, terrainScreen } from '../src/terrain-screen.js';
+import { captureLake, lakeFootprint, limitTerrainDraw, terrainMask, terrainScreen } from '../src/terrain-screen.js';
 import { readFileSync } from 'node:fs';
 import { carveBedrock } from '../src/highlands.js';
 import { createWorld } from '../src/world.js';
 import { CHUNK_LENGTH } from '../src/route.js';
-import { buildTerrain, TERRAIN_STEP } from '../src/terrain.js';
+import { buildTerrain, TERRAIN_COLUMNS, TERRAIN_STEP } from '../src/terrain.js';
 
 test('lighting strata cover both axes with zero mean and no viewport overrun', () => {
   const offsets = Array.from({ length: 8 }, (_, i) => traceOffset(i, new Vector2()));
@@ -138,6 +138,62 @@ test('lake viewport preserves projected texels, clip depth and renderer callback
   assert.equal(target.setSize, resize);
   target.setSize(1103, 717);
   assert.deepEqual(target.viewport.toArray(), [0, 0, 1103, 717]);
+});
+
+test('cached terrain blocks only complete foreground ridges and retains an open notch during camera travel', () => {
+  const camera = new PerspectiveCamera(59, 2205/1434, 0.25, 16800);
+  camera.zoom = 1/1.12;
+  camera.updateProjectionMatrix();
+  const mask = terrainMask(), chunks = new Map();
+  const points = mask.mesh.geometry.getAttribute('position');
+  const top = i => points.getY(i * 4 + 2);
+  const center = points.count / 8;
+  function build(open = false, wall = 128) {
+    chunks.clear();
+    for (let id = -1; id <= 4; id++) {
+      const position = [];
+      for (let r = 0; r <= CHUNK_LENGTH; r += TERRAIN_STEP) {
+        const s = id * CHUNK_LENGTH + r;
+        for (const x of TERRAIN_COLUMNS) {
+          const ridge = s === wall && !(open && x === 10);
+          position.push(x, ridge ? wall * 0.6 : -20, -s);
+        }
+      }
+      chunks.set(id + ':0', { id, band: 0, tile: { position }, chunk: { visible: true }, groundMesh: { visible: true } });
+    }
+  }
+  const update = () => mask.update(chunks, camera, 1631, 1061);
+  build();
+  const screen = terrainScreen();
+  screen.update(chunks, camera.position);
+  assert.ok(screen.highRidge());
+  assert.ok(update());
+  assert.ok(top(center) > 0.4);
+  assert.ok(mask.valid(chunks, new Vector3(3, -4, 0)));
+  assert.ok(!mask.valid(chunks, new Vector3(0, -19.8, 0)));
+  chunks.get('1:0').chunk.visible = false;
+  assert.ok(!mask.valid(chunks, camera.position));
+  assert.ok(update());
+  assert.ok(top(center) < 0);
+  build(true);
+  assert.ok(update());
+  assert.ok(top(center) < 0);
+  assert.ok(top(center + 32) > 0.4);
+  build(false, 384);
+  assert.ok(update());
+  assert.ok(top(points.count / 4 - 1) < 0);
+  chunks.delete('3:0');
+  screen.update(chunks, camera.position);
+  assert.ok(!screen.highRidge());
+  chunks.delete('0:0');
+  assert.ok(!mask.valid(chunks, camera.position));
+  assert.ok(!update());
+  build();
+  assert.ok(!mask.update(chunks, camera, 320, 200));
+  camera.near = 2;
+  assert.ok(!update());
+  mask.mesh.geometry.dispose();
+  mask.mesh.material.dispose();
 });
 
 test('only continuous, intervening ridge edges can occlude a distant mesh', () => {
