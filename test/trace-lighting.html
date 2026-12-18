@@ -2970,7 +2970,7 @@ async function checkCloudCover(renderer) {
   camera.lookAt(sun.value);
   const field = new Uint8Array(CLOUD_WIDTH ** 2 * (2*CLOUD_LAYERS + 1));
   const star = uniform(1);
-  const clouds = cloudLayer(sky, sun, field, float(0), float(1), vec3(star));
+  const clouds = cloudLayer(sky, sun, field, float(0), float(1), vec3(star), renderer.backend.isWebGPUBackend);
   const target = new RenderTarget(8, 8, { depthBuffer: false });
   renderer.setRenderTarget(target);
   async function contrast() {

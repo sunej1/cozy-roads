@@ -4,7 +4,27 @@ import { DataUtils, Vector3 } from 'three/webgpu';
 import { CLOUD_BOTTOM, CLOUD_TOP, CLOUD_EXTINCTION, CLOUD_LAYERS, CLOUD_SCALE_X, CLOUD_WIDTH,
   illuminateClouds } from '../src/cloud-field.js';
 import { skyVisibility } from '../src/trace-radiance.js';
+import { cloudNoise, CLOUD_DETAIL_SIZE } from '../src/cloud-noise.js';
 import { mountainLight } from '../src/mountain-light.js';
+
+test('cloud detail pairs adjacent height slices without changing either noise channel', () => {
+  const size = CLOUD_DETAIL_SIZE;
+  assert.equal(size & (size - 1), 0, 'shader wraps layer indices with a bit mask');
+  const volume = cloudNoise(), layers = cloudNoise(true);
+  assert.equal(layers.length, volume.length * 2);
+  for (let y = 0; y < size; y++) {
+    for (let z = 0; z < size; z++) {
+      for (let x = 0; x < size; x++) {
+        const offset = ((y * size + z) * size + x) * 4;
+        for (let dy = 0; dy < 2; dy++) {
+          const source = ((z * size + (y + dy) % size) * size + x) * 2;
+          assert.equal(layers[offset + 2 * dy], volume[source]);
+          assert.equal(layers[offset + 2 * dy + 1], volume[source + 1]);
+        }
+      }
+    }
+  }
+});
 
 test('a low sun along either valley axis casts the same finite mountain shadow', () => {
   const world = {

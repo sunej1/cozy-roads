@@ -1,4 +1,4 @@
-import { cloudNoise } from './cloud-noise.js';
+import { cloudNoise, CLOUD_DETAIL_SIZE } from './cloud-noise.js';
 import * as THREE from 'three/webgpu';
 import {
   Break,
@@ -12,14 +12,14 @@ import {
   mix,
   positionWorld,
   smoothstep,
-  texture3D, varying,
+  texture, texture3D, varying,
   uniform,
   vec3,
   vec4,
 } from 'three/tsl';
 import { CLOUD_WIDTH, CLOUD_LAYERS, CLOUD_BOTTOM, CLOUD_TOP, CLOUD_SCALE_X, CLOUD_SCALE_Z, WIND_X, WIND_Z, CLOUD_EXTINCTION, illuminateClouds } from './cloud-field.js';
 
-export function cloudLayer(sky, sun, field, rain, clearNight, moonlit) {
+export function cloudLayer(sky, sun, field, rain, clearNight, moonlit, layered = false) {
   const length = CLOUD_WIDTH * CLOUD_WIDTH * CLOUD_LAYERS * 2;
   if (field.length !== length + CLOUD_WIDTH ** 2) throw new Error('Incomplete cloud density and shadow field');
   function cloudTexture() {
@@ -33,11 +33,22 @@ export function cloudLayer(sky, sun, field, rain, clearNight, moonlit) {
   // Fog billows use the original noise. Their shape must not change when
   // the sun moves and the sky receives a new optical depth field.
   const volume = cloudTexture(), noise = cloudTexture();
-  const detail = new THREE.Data3DTexture(cloudNoise(), 64, 64, 64);
-  detail.format = THREE.RGFormat;
+  const size = CLOUD_DETAIL_SIZE;
+  const detail = layered
+    ? new THREE.DataArrayTexture(cloudNoise(true), size, size, size)
+    : new THREE.Data3DTexture(cloudNoise(), size, size, size);
+  if (!layered) detail.format = THREE.RGFormat;
   detail.wrapS = detail.wrapT = detail.wrapR = THREE.RepeatWrapping;
   detail.minFilter = detail.magFilter = THREE.LinearFilter;
   detail.needsUpdate = true;
+  // On WebGPU, bilinearly filter two heights in one RGBA lookup.
+  // Retain the 3D sampler's half-texel offset and repeat at negative UVs.
+  const sampleDetail = uv => {
+    if (!layered) return texture3D(detail, uv).level(0).rg;
+    const h = uv.y.mul(size).sub(0.5).toVar();
+    const pair = texture(detail, uv.xz).depth(int(h.floor()).bitAnd(size - 1)).level(0).toVar();
+    return mix(pair.rg, pair.ba, h.fract());
+  };
   const clock = uniform(0), drift = uniform(0);
   const elapsed = clock.add(drift);
   const fields = new Map();
@@ -57,12 +68,12 @@ export function cloudLayer(sky, sun, field, rain, clearNight, moonlit) {
   const wind = vec3(elapsed.mul(WIND_X), 0, elapsed.mul(WIND_Z));
   const detailedDensity = Fn(([point, coarse, spacing]) => {
     const q = point.add(wind);
-    const broad = texture3D(detail, q.div(920)).level(0).rg.toVar();
+    const broad = sampleDetail(q.div(920)).toVar();
     const billow = broad.r.sub(0.5).add(broad.g.sub(0.45).mul(0.84));
     // The fine octave has zero weight once a step spans 60 metres.
     const erosion = float(0).toVar();
     If(spacing.lessThan(60), () => {
-      const fine = texture3D(detail, q.div(305)).level(0).rg.toVar();
+      const fine = sampleDetail(q.div(305)).toVar();
       erosion.assign(fine.g.sub(0.45).add(fine.r.sub(0.5).mul(0.53)));
     });
     // Redistribute density inside a coarse voxel. Keep dense cores,

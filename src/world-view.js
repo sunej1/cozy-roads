@@ -638,7 +638,8 @@ export class WorldView {
     const sight = positionWorld.sub(cameraPosition).normalize();
     const clearNight = this.night.mul(this.weather.rain.oneMinus());
     const moonlit = nightSky(sight, this.sunDirection, assets.moon, assets.stars, clearNight);
-    this.clouds = cloudLayer(this.sky, this.sunDirection, assets.clouds, this.weather.rain, clearNight, moonlit);
+    this.clouds = cloudLayer(this.sky, this.sunDirection, assets.clouds,
+      this.weather.rain, clearNight, moonlit, renderer?.backend?.isWebGPUBackend);
     const elevation = positionWorld.sub(cameraPosition).normalize().y;
     const horizonTint = mixColor(color('#f2bda3'), color('#acbfdc'), smoothstep(0.01, 0.54, elevation));
     const cloudlight = this.sky.material.colorNode;
