@@ -8,6 +8,38 @@ const SIZE = 192,
   // Recenter only by whole texels so the forest floor stays put.
   SNAP = 24 * STEP;
 
+// Project the tilted trunk and its cosine-weighted sky disc in texels.
+// Use the same support for drawing and for invalidating cached texels.
+function crown(trees, i, broadleaf) {
+  const m = trees.instanceMatrix.array;
+  const breadth = Math.hypot(m[i], m[i + 1], m[i + 2]);
+  const radius = (broadleaf ? trees.geometry.userData.crownRadius : 3.5) * breadth / STEP;
+  // The fir mesh extends 2.4 m from its axis and is 8.2 m tall.
+  const height = broadleaf ? 4.5 : 4;
+  const offsetX = m[i + 4] * height / STEP, offsetZ = m[i + 6] * height / STEP;
+  const h = Math.max(1, m[i + 5] * height / STEP);
+  const r = broadleaf ? radius : 2.4 * breadth / STEP;
+  const area = h * h + r * r;
+  const extent = Math.ceil(2 * Math.sqrt(area) + Math.max(Math.abs(offsetX), Math.abs(offsetZ)));
+  return { breadth, radius, offsetX, offsetZ, r, area, extent };
+}
+
+// Terrain streams in lateral bands. A band on the same stretch of
+// road can be far outside the shared part of the two shade maps.
+function touches(chunk, left, right, top, bottom) {
+  for (const trees of [chunk.trees, ...chunk.broadleaves]) {
+    const broadleaf = trees !== chunk.trees;
+    const count = broadleaf ? trees.count : chunk.treeCount ?? trees.count;
+    const m = trees.instanceMatrix.array;
+    for (let i = 0; i < count * 16; i += 16) {
+      const x = m[i + 12], z = m[i + 14];
+      const reach = crown(trees, i, broadleaf).extent * STEP;
+      if (x + reach >= left && x - reach <= right && z + reach >= top && z - reach <= bottom) return true;
+    }
+  }
+  return false;
+}
+
 export function canopyShade() {
   // R stores the litter / plant growth mask. G stores the fraction of
   // diffuse sky hidden by the crowns, independent of direct sun shadows.
@@ -33,11 +65,11 @@ export function canopyShade() {
     const dx = (x - origin.value.x) / STEP, dz = (z - origin.value.y) / STEP;
     const active = Array.from(chunks.values()).filter(chunk =>
       chunk.id * CHUNK_LENGTH <= -z + 32 && (chunk.id + 1) * CHUNK_LENGTH >= -z - SPAN - 32);
-    const overlap = chunk => chunk.id * CHUNK_LENGTH <= -Math.max(z, origin.value.y) + 32 &&
-      (chunk.id + 1) * CHUNK_LENGTH >= -Math.min(z, origin.value.y) - SPAN - 32;
+    const overlap = chunk => touches(chunk, Math.max(x, origin.value.x), Math.min(x, origin.value.x) + SPAN,
+      Math.max(z, origin.value.y), Math.min(z, origin.value.y) + SPAN);
     const reuse = revision !== undefined && Math.abs(dx) < SIZE && Math.abs(dz) < SIZE &&
-      (revision === terrainRevision || (sources.every(c => !overlap(c) || active.includes(c)) &&
-        active.every(c => !overlap(c) || sources.includes(c))));
+      (revision === terrainRevision || (sources.every(c => active.includes(c) || !overlap(c)) &&
+        active.every(c => sources.includes(c) || !overlap(c))));
     revision = terrainRevision;
     sources = active;
     if (reuse && !dx && !dz) return;
@@ -60,25 +92,19 @@ export function canopyShade() {
         for (let i = 0; i < count * 16; i += 16) {
           const u = (matrices[i + 12] - x) / STEP - 0.5,
             v = (matrices[i + 14] - z) / STEP - 0.5;
-          const breadth = Math.hypot(matrices[i], matrices[i + 1], matrices[i + 2]);
-          const radius = (broadleaf ? trees.geometry.userData.crownRadius : 3.5) * breadth / STEP;
+          const { breadth, radius, offsetX, offsetZ, r, area, extent } = crown(trees, i, broadleaf);
           const lobeX = matrices[i] / breadth * 0.38, lobeZ = matrices[i + 2] / breadth * 0.38;
-          // The fir mesh extends 2.4 m from its axis and is 8.2 m tall.
-          // Project the crown along the tilted trunk. Approximate its
-          // cosine-weighted solid angle by a horizontal disc at mid-height.
-          const height = broadleaf ? 4.5 : 4;
-          const cx = u + matrices[i + 4] * height / STEP;
-          const cz = v + matrices[i + 6] * height / STEP;
-          const h = Math.max(1, matrices[i + 5] * height / STEP);
-          const r = broadleaf ? radius : 2.4 * breadth / STEP;
-          const area = h * h + r * r;
+          const cx = u + offsetX, cz = v + offsetZ;
           const peak = (broadleaf ? 0.62 : 0.84) * r * r / area;
-          const extent = Math.ceil(2 * Math.sqrt(area) + Math.max(Math.abs(cx - u), Math.abs(cz - v)));
           if (u + extent < 0 || u - extent >= SIZE || v + extent < 0 || v - extent >= SIZE) continue;
           if (reuse && u - extent >= left && u + extent < right && v - extent >= top && v + extent < bottom) continue;
+          const first = Math.max(0, Math.ceil(u - extent)), last = Math.min(SIZE - 1, u + extent);
           for (let j = Math.max(0, Math.ceil(v - extent)); j <= Math.min(SIZE - 1, v + extent); j++) {
-            for (let k = Math.max(0, Math.ceil(u - extent)); k <= Math.min(SIZE - 1, u + extent); k++) {
-              if (reuse && j >= top && j < bottom && k >= left && k < right) continue;
+            // Each shared row exposes only one strip, even on a diagonal shift.
+            const shared = reuse && j >= top && j < bottom;
+            const lo = shared && !left ? Math.max(first, right) : first;
+            const hi = shared && left ? Math.min(last, left - 1) : last;
+            for (let k = lo; k <= hi; k++) {
               const index = (j * SIZE + k) * 2;
               const d2 = ((k - cx) ** 2 + (j - cz) ** 2) / area;
               if (d2 < 4) {

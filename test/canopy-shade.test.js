@@ -8,8 +8,7 @@ function firField(height, count = 1) {
   const transform = new Matrix4().makeScale(1, height, 1).setPosition(0.625, 0, -0.625);
   const trees = { count, instanceMatrix: { array: Array(count).fill(transform.elements).flat() } };
   const chunks = [{ id: 0, trees, broadleaves: [] }];
-  let map;
-  shade.ambient.traverse(node => { if (node.value?.isDataTexture) map = node.value; });
+  const map = shadeTexture(shade);
   return (x = 0, s = 0) => {
     shade.update({ x, s }, chunks, 1);
     const { data, width } = map.image;
@@ -41,6 +40,37 @@ test('recentering preserves both masks on exactly the same world texels', () => 
   assert.deepEqual(patch(field(-33, -33), 24, -24), initial);
 });
 
+function shadeTexture(field) {
+  let map;
+  field.ambient.traverse(node => { if (node.value?.isDataTexture) map = node.value; });
+  return map;
+}
+
+test('lateral streaming keeps the shade map until a crown reaches its footprint', () => {
+  const field = canopyShade(), map = shadeTexture(field);
+  const car = { x: 0, s: 0 };
+  const fir = x => ({
+    id: 0, broadleaves: [], treeCount: 1,
+    // Low quality draws a subset of the planted trees. All still affect the mask.
+    trees: { count: 0, instanceMatrix: { array: new Matrix4().makeTranslation(x, 0, -35).elements } },
+  });
+  const local = fir(10), distant = fir(970);
+  field.update(car, [local], 1);
+  const initial = map.version, original = map.image.data.slice();
+  field.update(car, [local, distant], 2);
+  field.update(car, [local], 3);
+  assert.equal(map.version, initial);
+  assert.deepEqual(map.image.data, original);
+
+  // The root and litter miss the field. The tilted crown still occludes sky.
+  const edge = fir(130);
+  edge.trees.instanceMatrix.array[4] = -0.65;
+  field.update(car, [local, edge], 4);
+  assert.notDeepEqual(map.image.data, original);
+  field.update(car, [local], 5);
+  assert.deepEqual(map.image.data, original);
+});
+
 test('newly exposed strips and streamed trees match a fresh field', () => {
   const makeChunk = (id, x, s) => ({
     id, broadleaves: [],
@@ -48,19 +78,17 @@ test('newly exposed strips and streamed trees match a fresh field', () => {
       array: new Matrix4().makeTranslation(x, 0, -s).elements,
     } },
   });
-  const image = shade => {
-    let data;
-    shade.ambient.traverse(node => { if (node.value?.isDataTexture) data = node.value.image.data; });
-    return data;
-  };
   const field = canopyShade();
-  const trees = [makeChunk(0, 0, 10), makeChunk(1, 145, 144)];
-  for (const [i, [x, s]] of [[0, 0], [30, 30], [30, 30], [0, 0], [140, 144], [500, 500]].entries()) {
+  const trees = [makeChunk(0, 0, 10), makeChunk(1, 145, 144), makeChunk(0, 121, 5),
+    makeChunk(-1, -111, -41), makeChunk(0, -42, 111), makeChunk(-1, 18, -121)];
+  for (const [i, [x, s]] of [
+    [0, 0], [30, 30], [30, 30], [0, 0], [-30, 30], [-30, -30], [30, -30], [0, 0], [140, 144], [500, 500],
+  ].entries()) {
     if (i === 2) trees.push(makeChunk(0, 22, 100));
     if (i === 3) trees.shift();
     const fresh = canopyShade();
     fresh.update({ x, s }, trees, i);
     field.update({ x, s }, trees, i);
-    assert.deepEqual(image(field), image(fresh));
+    assert.deepEqual(shadeTexture(field).image.data, shadeTexture(fresh).image.data);
   }
 });
