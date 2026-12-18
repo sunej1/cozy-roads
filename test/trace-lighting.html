@@ -6,10 +6,10 @@
 <script type="module">
 import { taau } from 'three/addons/tsl/display/TAAUNode.js';
 import { temporalResolve } from '../src/temporal-resolve.js';
-import { PMREMGenerator, REVISION, DepthTexture, RenderPipeline, Mesh, MeshStandardNodeMaterial, Color, Vector4, Data3DTexture, RGFormat, RepeatWrapping, PlaneGeometry, DataUtils, LinearFilter, DataTexture, RedFormat, FloatType, Vector2, PerspectiveCamera, Vector3, WebGLCoordinateSystem, Matrix4, Scene, HalfFloatType, NearestFilter, NodeMaterial, QuadMesh, RenderTarget, WebGPURenderer } from 'three/webgpu';
+import { DirectionalLight, DoubleSide, OrthographicCamera, PMREMGenerator, REVISION, DepthTexture, RenderPipeline, Mesh, MeshStandardNodeMaterial, Color, Vector4, Data3DTexture, RGFormat, RepeatWrapping, PlaneGeometry, DataUtils, LinearFilter, DataTexture, RedFormat, FloatType, Vector2, PerspectiveCamera, Vector3, WebGLCoordinateSystem, Matrix4, Scene, HalfFloatType, NearestFilter, NodeMaterial, QuadMesh, RenderTarget, WebGPURenderer } from 'three/webgpu';
 import { SeasonalGround, powderGradients, powderNoise } from '../src/seasonal-ground.js';
 import { rtt, context, pass, mx_noise_float, getViewPosition, cameraPosition, positionWorld, bool, float, Fn, int, ivec2, Loop, screenUV, texture, uniform, vec2, vec3, vec4 } from 'three/tsl';
-import { pressedBladeNormal } from '../src/forest.js';
+import { pressedBladeNormal, treeColor } from '../src/forest.js';
 import { accumulateSky } from '../src/sky-radiance.js';
 import { plateLight, addPlateLight } from '../src/plate-light.js';
 import { powderPipeline, clampFrameLoads, detailFade, groundDetail, limitDarkFlecks, restoreDetail } from '../src/cinematic.js';
@@ -2252,6 +2252,54 @@ async function checkHeadlights(renderer) {
   }
 }
 
+async function checkTreeOpacity(renderer) {
+  const scene = new Scene();
+  const camera = new OrthographicCamera(-1,1,1,-1,0.1,5);
+  // The camera lies between the caster and the receiver. The light sees both.
+  camera.position.z = 0.5;
+  const light = new DirectionalLight(0xffffff, 2);
+  light.position.set(0,0,4);
+  light.castShadow = true;
+  light.shadow.mapSize.set(96,96);
+  Object.assign(light.shadow.camera, {left:-1, right:1, bottom:-1, top:1, near:0.1, far:8});
+  light.shadow.camera.updateProjectionMatrix();
+  const geometry = new PlaneGeometry(2,2);
+  const ground = new Mesh(geometry, new MeshStandardNodeMaterial());
+  ground.receiveShadow = true;
+  // 90/255 clears the fir cutoff, but its square does not.
+  const map = new DataTexture(new Uint8Array([255,255,255,20, 255,255,255,90, 255,255,255,255]), 3, 1);
+  map.needsUpdate = true;
+  const leaf = new MeshStandardNodeMaterial({map, side:DoubleSide, alphaTest:0.23});
+  leaf.colorNode = treeColor(texture(map));
+  const tree = new Mesh(geometry, leaf);
+  tree.position.z = 1;
+  tree.castShadow = true;
+  scene.add(light, ground, tree);
+  const target = new RenderTarget(48,16);
+  const enabled = renderer.shadowMap.enabled;
+  const previous = renderer.getRenderTarget();
+  try {
+    renderer.shadowMap.enabled = true;
+    renderer.setRenderTarget(target);
+    renderer.render(scene,camera);
+    const bytes = await renderer.readRenderTargetPixelsAsync(target,0,0,48,16);
+    const [open, needle, solid] = [8,24,40].map(x => bytes[(48*8+x)*4]);
+    if (open < 40 || solid > 8 || Math.abs(needle - solid) > 3) {
+      throw new Error('Tree shadow map opacity mismatch ' + [open,needle,solid]);
+    }
+    log('Tree shadow opacity applied once ' + [open,needle,solid]);
+  } finally {
+    renderer.setRenderTarget(previous);
+    renderer.shadowMap.enabled = enabled;
+    target.dispose();
+    geometry.dispose();
+    map.dispose();
+    leaf.dispose();
+    ground.material.dispose();
+    light.shadow.dispose();
+  }
+}
+
 async function checkBranchShadow(renderer) {
   // A straight branch edge subtending half the solar disc. Vary the
   // separation while holding the receiver 2 cm inside or outside the edge.
@@ -3070,6 +3118,7 @@ try {
       await checkWater(renderer);
       await checkSun(renderer);
       await checkBranchShadow(renderer);
+      await checkTreeOpacity(renderer);
       await checkHorizon(renderer);
       await checkClosest(renderer);
       if (renderer.backend.isWebGPUBackend) await checkClosest(renderer, true);

@@ -27,7 +27,7 @@ import * as THREE from 'three/webgpu';
 import { mergeGeometries } from 'three/addons/utils/BufferGeometryUtils.js';
 import { CHUNK_LENGTH, mix, noise, randomFor, LANE_CENTER, restrictedPassing, ROAD_EDGE, smooth } from './route.js';
 import { atmosphere, makePuddles, makeSky, makeReliefTexture, makeTerrainMaterial, makeBoulderMaterial, poolCoverage, makeWater, skyEnvironment, SUN } from './landscape.js';
-import { windTime, applyMeadowWind, deciduousTree, aspenMaterial, coniferMaterial, grassMaterial, bladeMaterial, flowerMaterial, understory, understoryMaterial } from './forest.js';
+import { windTime, applyMeadowWind, treeColor, deciduousTree, aspenMaterial, coniferMaterial, grassMaterial, bladeMaterial, flowerMaterial, understory, understoryMaterial } from './forest.js';
 import { bandBounds, buildTerrain, buildWater, terrainBand, TERRAIN_STEP as STEP, tileSurface } from './terrain.js';
 
 const TREE_SHADOW_LAYER = 2;
@@ -538,7 +538,7 @@ export class WorldView {
     const isMaple = uv().x.greaterThan(2), isAspen = uv().x.lessThan(1);
     const scanned = isMaple.select(mapleBark.rgb, oakBark.rgb);
     const pale = texture(assets.spray).rgb.mul(luminance(mapleBark.rgb).mul(0.45).add(0.83));
-    aspenMaterial.colorNode = vec4(bark.select(isAspen.select(pale, scanned), materialColor.rgb).mul(woodsTint), materialColor.a);
+    aspenMaterial.colorNode = treeColor(vec4(bark.select(isAspen.select(pale, scanned), materialColor.rgb).mul(woodsTint), materialColor.a));
     // Nearly edge-on twigs can collapse the bump derivative. A normalized
     // bark normal must have unit length. Keep the geometric normal when
     // the derivative has no usable direction.
@@ -549,7 +549,7 @@ export class WorldView {
       .select(barkNormal, normalViewGeometry);
     const needles = texture(assets.canopy);
     const frost = smoothstep(0.12, 0.62, normalWorldGeometry.y.add(needles.g.mul(0.65))).mul(this.winter,0.79);
-    coniferMaterial.colorNode = vec4(mixColor(needles.rgb, color('#d6e1e8'), frost),needles.a);
+    coniferMaterial.colorNode = treeColor(vec4(mixColor(needles.rgb, color('#d6e1e8'), frost), needles.a));
     const reliefMap = makeReliefTexture(assets.elevations);
     const offsets = attribute('groundOffsets', 'vec4');
     const duff = texture(assets.duff, positionWorld.xz.div(2.35));

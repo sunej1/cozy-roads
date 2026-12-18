@@ -3,6 +3,13 @@ import { cameraPosition, diffuseColor, dot, float, Fn, If, interleavedGradientNo
 import { mergeGeometries } from 'three/addons/utils/BufferGeometryUtils.js';
 import { randomFor } from './route.js';
 
+// Three multiplies the map opacity by colorNode.a in a shadow pass.
+// Both trees already get the same alpha from their map. Avoid sampling
+// it twice or evaluating the bark and frost colours in that pass.
+export function treeColor(shaded) {
+  return Fn((_, { material }) => material.isShadowPassMaterial ? vec4(1) : shaded, 'vec4')();
+}
+
 export const coniferMaterial = new THREE.MeshStandardNodeMaterial({
   roughness: 0.93, alphaTest: 0.23, alphaToCoverage: true, side: THREE.DoubleSide,
 });
