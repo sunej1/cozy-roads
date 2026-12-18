@@ -272,30 +272,32 @@ export function makeSoftwareTrace(useBuffer = false, shortRays = false) {
     const face = int(-1).toVar();
     const inverse = direction.lessThan(0).select(vec3(-1), vec3(1)).div(direction.abs().max(1e-8)).toVar();
     // A ray can be visiting a box while its neighbours test triangles.
-    // Both records start with two vec4s. Advance one record per lane
-    // so all lanes can fetch them together on the next iteration.
+    // Issue all three loads together. For a box the third vec4 is the
+    // start of its child or first triangle, and that lane ignores it.
     // Only headers consume the budget. Finish even the last leaf.
     const maxBoxes = 1024;
     const triangles = int(0).toVar(), budget = int(maxBoxes).toVar();
     Loop(maxBoxes * (LEAF_SIZE + 1), () => {
       If(address.greaterThanEqual(stop), () => { Break(); });
       const low = load(address).toVar(), high = load(address.add(1)).toVar();
+      const e2 = load(address.add(2)).toVar();
       If(triangles.greaterThan(0), () => {
-        const a = low, e1 = high, e2 = load(address.add(2)).toVar();
+        const a = low, e1 = high;
         const h = direction.cross(e2.xyz).toVar();
-        const det = e1.xyz.dot(h).toVar();
-        If(det.abs().greaterThan(1e-8).and(skipTrees.not().or(a.w.greaterThanEqual(0))), () => {
-          const t = origin.sub(a.xyz).toVar(), q = t.cross(e1.xyz).toVar();
-          const u = t.dot(h).div(det), v = direction.dot(q).div(det);
-          const distance = e2.xyz.dot(q).div(det).toVar();
-          If(u.greaterThanEqual(0).and(v.greaterThanEqual(0)).and(u.add(v).lessThanEqual(1))
-            .and(distance.greaterThan(0.0001)).and(distance.lessThan(closest)), () => {
-            closest.assign(distance);
-            face.assign(address);
-            // Occlusion only needs the first accepted intersection.
-            If(anyHit, () => { Break(); });
-          });
-        });
+        // Keep parallel rays finite even when the GPU evaluates both
+        // sides of a select. A rejected face must preserve both hit fields.
+        const raw = e1.xyz.dot(h).toVar();
+        const stable = raw.abs().greaterThan(1e-8).toVar();
+        const det = stable.select(raw, 1).toVar();
+        const t = origin.sub(a.xyz).toVar(), q = t.cross(e1.xyz).toVar();
+        const u = t.dot(h).div(det), v = direction.dot(q).div(det);
+        const distance = e2.xyz.dot(q).div(det).toVar();
+        const accept = stable.and(skipTrees.not().or(a.w.greaterThanEqual(0)))
+          .and(u.greaterThanEqual(0)).and(v.greaterThanEqual(0)).and(u.add(v).lessThanEqual(1))
+          .and(distance.greaterThan(0.0001)).and(distance.lessThan(closest)).toVar();
+        closest.assign(accept.select(distance, closest));
+        face.assign(accept.select(address, face));
+        If(anyHit.and(accept), () => { Break(); });
         address.addAssign(3);
         triangles.subAssign(1);
       }).Else(() => {
