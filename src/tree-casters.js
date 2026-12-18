@@ -114,6 +114,26 @@ export function shadowReceivers(camera, light, direction, waterY) {
   };
 }
 
+function treeShadowBatch(geometry, material, capacity) {
+  const batch = new InstancedMesh(geometry, material, capacity);
+  batch.layers.set(CASTER_LAYER);
+  batch.castShadow = true;
+  batch.frustumCulled = false;
+  batch.instanceMatrix.setUsage(DynamicDrawUsage);
+  return batch;
+}
+
+// The first tree of either kind may reach the sun camera minutes into
+// a drive. Draw one instance beyond its clip volume on the first shadow
+// pass. Keep the hidden mesh with the light. Disposing the last user of
+// a pipeline makes Three compile it again at the next forest boundary.
+export function primeTreeShadow(light, geometry, material) {
+  const batch = treeShadowBatch(geometry, material, 1);
+  batch.position.y = -4 * light.shadow.camera.far;
+  batch.onAfterShadow = () => { batch.visible = false; };
+  light.target.add(batch);
+}
+
 export function updateTreeCasters(source, target, right, up, radius, reachesView) {
   let batch = batches.get(source);
   if (!source.visible || !source.castShadow || !source.count) {
@@ -121,11 +141,7 @@ export function updateTreeCasters(source, target, right, up, radius, reachesView
     return;
   }
   if (!batch) {
-    batch = new InstancedMesh(source.geometry, source.material, source.instanceMatrix.count);
-    batch.layers.set(CASTER_LAYER);
-    batch.castShadow = true;
-    batch.frustumCulled = false;
-    batch.instanceMatrix.setUsage(DynamicDrawUsage);
+    batch = treeShadowBatch(source.geometry, source.material, source.instanceMatrix.count);
     source.parent.add(batch); // The owning chunk disposes both meshes together.
     batches.set(source, batch);
   }

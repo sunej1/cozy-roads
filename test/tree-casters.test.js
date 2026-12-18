@@ -1,7 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { BoxGeometry, Color, DirectionalLight, Frustum, Group, InstancedMesh, Matrix4, PerspectiveCamera, PlaneGeometry, Vector3 } from 'three/webgpu';
-import { CASTER_LAYER, shadowReceivers, updateTreeCasters, visibleCrowns } from '../src/tree-casters.js';
+import { CASTER_LAYER, primeTreeShadow, shadowReceivers, updateTreeCasters, visibleCrowns } from '../src/tree-casters.js';
 
 const right = new Vector3(1, 0, 0), up = new Vector3(0, 1, 0);
 
@@ -39,6 +39,32 @@ test('the driving view packs only visible crowns without changing the source for
   assert.equal(mesh.instanceColor.getX(0), 0);
   mesh.geometry = new PlaneGeometry();
   assert.equal(cull(0), undefined);
+});
+
+test('the first canopy pass primes a clipped shadow caster once and keeps its pipeline alive', () => {
+  const light = new DirectionalLight();
+  Object.assign(light.shadow.camera, { left: -56, right: 56, top: 56, bottom: -56, near: 10, far: 285 });
+  light.shadow.camera.updateProjectionMatrix();
+  const tree = new InstancedMesh(new BoxGeometry(8, 24, 8), undefined, 1);
+  primeTreeShadow(light, tree.geometry, tree.material);
+  const [batch] = light.target.children;
+  assert.equal(batch.geometry, tree.geometry);
+  assert.equal(batch.material, tree.material);
+  assert.equal(batch.count, 1);
+  assert.equal(batch.layers.mask, 1 << CASTER_LAYER);
+  assert.ok(batch.castShadow && batch.visible && !batch.frustumCulled);
+  light.target.position.set(234, 88, -640);
+  light.target.updateMatrixWorld();
+  for (const y of [0.05, 0.7, 8]) {
+    light.position.set(1, y, -1).setLength(125).add(light.target.position);
+    light.updateMatrixWorld();
+    light.shadow.updateMatrices(light);
+    assert.equal(light.shadow.getFrustum().intersectsObject(batch), false);
+  }
+  batch.addEventListener('dispose', () => assert.fail('premature pipeline release'));
+  batch.onAfterShadow();
+  assert.equal(batch.visible, false);
+  assert.equal(batch.parent, light.target);
 });
 
 test('trees outside the driver view can shade the road without submitting the entire forest', () => {

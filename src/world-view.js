@@ -6,7 +6,7 @@ import { rainSlope } from './rain-surface.js';
 import { Fn, If, attribute, bumpMap, cameraPosition, cameraViewMatrix, color, diffuseColor, dot, float, instanceColor, luminance, lightTargetDirection, materialColor, normalMap, normalView, normalWorldGeometry, mix as mixColor, normalViewGeometry, positionWorld, shadow, smoothstep, texture, uniform, uv, varying, vec2, vec3, vec4 } from 'three/tsl';
 import { mountainLight } from './mountain-light.js';
 import { canopyShadowFilter } from './canopy-shadow.js';
-import { CASTER_LAYER, shadowReceivers, updateTreeCasters } from './tree-casters.js';
+import { CASTER_LAYER, primeTreeShadow, shadowReceivers, updateTreeCasters } from './tree-casters.js';
 import { solidShadowFilter } from './solid-shadow.js';
 import { canopyShade } from './canopy-shade.js';
 import { plantAspenWoods, WOODS_TREES, WOODS_CORE, WOODS_EDGE, WOODS_INNER_WIDTH, WOODS_OUTER_WIDTH, woodsFloor } from './aspen-woods.js';
@@ -705,7 +705,11 @@ export class WorldView {
     this.sun.shadow.radius = 2.12;
     const leafDepth = this.sun.shadow.clone();
     leafDepth.camera.layers.set(CASTER_LAYER);
-    if (renderer?.backend?.isWebGPUBackend) leafDepth.mapSize.set(4096, 4096);
+    if (renderer?.backend?.isWebGPUBackend) {
+      leafDepth.mapSize.set(4096, 4096);
+      primeTreeShadow(this.sun, this.conifer, coniferMaterial);
+      primeTreeShadow(this.sun, crowns.aspen, aspenMaterial);
+    }
     leafDepth.filterNode = canopyShadowFilter(this.canopyPhase);
     const solidDepth = this.sun.shadow.clone();
     solidDepth.filterNode = solidShadowFilter;
