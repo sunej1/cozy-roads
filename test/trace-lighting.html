@@ -1338,6 +1338,35 @@ async function checkClosest(renderer, buffer = false) {
       if (r !== 255 || g !== 0) throw new Error('Invalid BVH header ' + [escape,count,r,g]);
     }
     log('Invalid BVH escapes and oversized leaves rejected');
+    // Force a ray through every box. Keep their original bounds, but
+    // shorten the triangles so only one reaches the centre. The fourth
+    // face of box 1024 still counts. A later leaf must be unreachable.
+    const dense = new Float32Array(4096 * 12);
+    const face = panel(1, 0, 1);
+    for (let i = 0; i < dense.length; i += 12) dense.set(face, i);
+    const packed = packTraceBVH(dense);
+    let last, beyond;
+    for (let p = 0, box = 1; p < packed.length; box++) {
+      const count = packed[p+7];
+      p += 8;
+      for (let i = 0; i < count; i++, p += 12) {
+        packed[p+8] = 0.25;
+        if (box === 1024 && i === 3) last = p;
+        if (box > 1024) beyond ??= p;
+      }
+    }
+    if (!last || !beyond) throw new Error('Expected a full leaf at the traversal limit');
+    for (const p of [last, beyond]) {
+      packed[p+8] = 2;
+      scenery.upload(packed);
+      quad.render(renderer);
+      const [r,g] = await renderer.readRenderTargetPixelsAsync(target, 0, 0, 4, 4);
+      if (r !== (p === last ? 0 : 255) || g !== (p === last ? 255 : 0)) {
+        throw new Error('Wrong BVH leaf at traversal limit ' + [p,r,g]);
+      }
+      packed[p+8] = 0.25;
+    }
+    log('BVH box budget and last triangle passed');
     // Clear parallel panes each transmit 12/13 at normal incidence.
     // Test foreground, between-pane, background and empty scenery cases.
     const panes = [0,1].map(face => ({face, opacity: 0, environment: [0,0,0]}));
