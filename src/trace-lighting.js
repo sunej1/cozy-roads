@@ -1717,7 +1717,9 @@ export function makeTraceLighting(renderer, scene, camera, landscape, requestFra
           shadow.visible = showShadow && range > 44;
           model.shadowStrength.value = strength * smooth(44, 62, range);
         }
-        landscape.water.setMotion(driving ? next : null);
+        // Puddle cameras can sample lake strips outside the driver's view.
+        const cropLake = driving && mode === 'hybrid' && !landscape.puddles.material.visible;
+        landscape.water.setMotion(driving ? next : null, cropLake ? landscape.waterStrips : null);
         landscape.puddles.setMotion(driving ? next : null);
         if (!await draw(useCinematic, next !== previousMode, generate, upscaling)) {
           generator?.reset();

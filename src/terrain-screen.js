@@ -1,4 +1,6 @@
-import { Box3, BufferAttribute, Frustum, Matrix4, Vector3 } from 'three/webgpu';
+import { TRACE_RADIUS } from './trace-range.js';
+import { MOVING_TRACE_STEP } from './voxel-trace.js';
+import { Box2, Box3, BufferAttribute, Frustum, Matrix4, Vector3 } from 'three/webgpu';
 // A terrain row is an unbroken line of edges in the indexed ground.
 // For every horizontal direction interval, store a lower bound on the
 // elevation of the highest intervening row. A peak, or even a single
@@ -61,6 +63,104 @@ export function terrainScreen() {
     return true;
   }
   return { update, hidden };
+}
+
+// The far lake reads only screenUV.flipX() plus distortion and three
+// filter taps. Keep the entire mirror for the projected wave rays near
+// the camera. Test every strip again before reusing a cropped capture.
+export function lakeFootprint() {
+  const clip = new Matrix4(), frustum = new Frustum();
+  const bounds = new Box3(), projected = new Box3();
+  const area = new Box2(), identity = new Matrix4();
+  const chunks = new WeakMap(), point = new Vector3();
+  // A strip can span hundreds of metres behind the driver while only
+  // its remote tip is visible. Refine that case in six-triangle groups.
+  // The indexed water strips are static and already in world space.
+  function pieces(g) {
+    let boxes = chunks.get(g);
+    if (boxes) return boxes;
+    boxes = [];
+    const indices = g.index.array;
+    for (let first = 0; first < indices.length; first += 18) {
+      const box = new Box3();
+      for (let i = first; i < Math.min(indices.length, first + 18); i++) {
+        box.expandByPoint(point.fromBufferAttribute(g.attributes.position, indices[i]));
+      }
+      boxes.push(box);
+    }
+    chunks.set(g, boxes);
+    return boxes;
+  }
+  function include(box) {
+    projected.copy(box).expandByScalar(0.25);
+    if (!frustum.intersectsBox(projected)) return true;
+    const { min, max } = projected, m = clip.elements;
+    const depth = m[3] * (m[3] > 0 ? min.x : max.x) + m[7] * (m[7] > 0 ? min.y : max.y)
+      + m[11] * (m[11] > 0 ? min.z : max.z) + m[15];
+    // Clip w is positive view depth. Keep 2 m beyond the traced
+    // transition before relying on the screen-space fallback alone.
+    if (depth < TRACE_RADIUS + MOVING_TRACE_STEP + 2) return false;
+    bounds.union(projected.applyMatrix4(clip));
+    return true;
+  }
+  return (camera, strips, material) => {
+    clip.multiplyMatrices(camera.projectionMatrix, camera.matrixWorldInverse);
+    frustum.setFromProjectionMatrix(clip, camera.coordinateSystem, camera.reversedDepth);
+    bounds.makeEmpty();
+    for (const mesh of strips.values()) {
+      if (!mesh?.visible || mesh.material !== material || !camera.layers.test(mesh.layers)) continue;
+      const geometry = mesh.geometry;
+      if (!geometry.index || !mesh.matrixWorld.equals(identity)) return null;
+      if (!geometry.boundingBox) geometry.computeBoundingBox();
+      if (!include(geometry.boundingBox)) {
+        for (const box of pieces(geometry)) if (!include(box)) return null;
+      }
+    }
+    if (bounds.isEmpty()) return null;
+    // Both axes flip from NDC to mirror texture coordinates. Include
+    // the largest ripple, current and filter spread, even in shallow water.
+    // With current c in [0,1], each disturbance component is bounded
+    // by .278(1 - .78c) + 1.26(.28 + .04)c. At most .465 before
+    // distortion (.105, .17) and the outer tap (.0072, .012).
+    area.min.set(Math.max(0, 0.42 - bounds.max.x * 0.5), Math.max(0, 0.37 - bounds.max.y * 0.5));
+    area.max.set(Math.min(1, 0.58 - bounds.min.x * 0.5), Math.min(1, 0.63 - bounds.min.y * 0.5));
+    return area;
+  };
+}
+
+// Three resets the viewport on setSize and then builds the oblique
+// clip plane. Apply the crop after each step. The same pixel centres
+// map to the same world rays, and the depth and w rows stay intact.
+export function captureLake(mirror, frame, capture, region) {
+  const { scene, camera } = frame;
+  const virtual = mirror.getVirtualCamera(camera);
+  const target = mirror.getRenderTarget(virtual);
+  const resize = target.setSize, before = scene.onBeforeRender;
+  target.setSize = function (width, height, depth) {
+    resize.call(this, width, height, depth);
+    const x = Math.max(0, Math.floor(region.min.x * width) - 1);
+    const y = Math.max(0, Math.floor(region.min.y * height) - 1);
+    const right = Math.min(width, Math.ceil(region.max.x * width) + 1);
+    const bottom = Math.min(height, Math.ceil(region.max.y * height) + 1);
+    this.viewport.set(x, y, right - x, bottom - y);
+  };
+  scene.onBeforeRender = function (renderer, world, eye, output) {
+    before.call(this, renderer, world, eye, output);
+    if (eye !== virtual || output !== target) return;
+    const { x, y, width: w, height: h } = target.viewport;
+    const { width, height } = target;
+    const m = eye.projectionMatrix.elements;
+    for (let i = 0; i < 16; i += 4) {
+      m[i] = (m[i] * width + m[i+3] * (width - 2*x - w)) / w;
+      m[i+1] = (m[i+1] * height + m[i+3] * (2*y + h - height)) / h;
+    }
+  };
+  try {
+    return capture(frame);
+  } finally {
+    scene.onBeforeRender = before;
+    target.setSize = resize;
+  }
 }
 
 // A terrain tile is much wider than it is long. Its bounding sphere

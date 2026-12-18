@@ -1,10 +1,10 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { Box3, Frustum, Matrix4, Mesh, PerspectiveCamera, WebGPUCoordinateSystem, Vector2, Vector3 } from 'three/webgpu';
+import { Box2, Box3, Float32BufferAttribute, RenderTarget, Scene, Frustum, Matrix4, Mesh, PerspectiveCamera, WebGPUCoordinateSystem, Vector2, Vector3 } from 'three/webgpu';
 import { traceOffset } from '../src/trace-lighting.js';
 import { followTraceBounds } from '../src/trace-range.js';
 import { followPlane } from '../src/landscape.js';
-import { limitTerrainDraw, terrainScreen } from '../src/terrain-screen.js';
+import { captureLake, lakeFootprint, limitTerrainDraw, terrainScreen } from '../src/terrain-screen.js';
 import { readFileSync } from 'node:fs';
 import { carveBedrock } from '../src/highlands.js';
 import { createWorld } from '../src/world.js';
@@ -49,6 +49,95 @@ test('plane reuse is bounded and responds to camera, climate, resize and pause',
   draw();
   draw();
   assert.equal(captures, 9);
+});
+
+test('distant lake bounds include the jittered reflection, allow offscreen geometry and reject nearby rays', () => {
+  const camera = new PerspectiveCamera(60, 1.5, 0.25, 16800);
+  camera.coordinateSystem = WebGPUCoordinateSystem;
+  camera.setViewOffset(1456, 947, -0.375, 0.25, 1456, 947);
+  camera.updateMatrixWorld();
+  const footprint = lakeFootprint();
+  const lake = new Mesh();
+  // Foreground triangles miss the view. The entire strip's box does not.
+  const near = [-120, -9, -30, -120, -9, -34, -124, -9, -34];
+  const far = [-35, -9, -130, -31, -9, -130, -31, -9, -134];
+  lake.geometry.setAttribute('position', new Float32BufferAttribute([...near, ...far], 3));
+  lake.geometry.setIndex([...Array(6).fill([0, 1, 2]).flat(), 3, 4, 5]);
+  const area = () => footprint(camera, [lake], lake.material);
+  const bounds = area();
+  assert.ok(bounds && bounds.getSize(new Vector2()).x < 0.3);
+  for (let i = 0; i < far.length; i += 3) {
+    const p = new Vector3().fromArray(far, i).project(camera);
+    for (const dx of [-0.056, 0.056]) for (const dy of [-0.092, 0.092]) {
+      assert.ok(bounds.containsPoint(new Vector2(0.5 - p.x / 2 + dx, 0.5 - p.y / 2 + dy)));
+    }
+  }
+  camera.position.z = -54;
+  camera.updateMatrixWorld();
+  assert.equal(area(), null);
+});
+
+test('mirror reuse stops when distant water enters the local trace range', () => {
+  const camera = new PerspectiveCamera(60, 1.5, 0.25, 16800);
+  camera.coordinateSystem = WebGPUCoordinateSystem;
+  camera.updateProjectionMatrix();
+  const scene = new Scene(), virtual = camera.clone(), target = new RenderTarget();
+  const lake = new Mesh();
+  lake.geometry.setAttribute('position', new Float32BufferAttribute([-9,-3,-81, 8,-3,-81, 6,-3,-83], 3));
+  lake.geometry.setIndex([0, 1, 2]);
+  const widths = [];
+  const mirror = {
+    getVirtualCamera: () => virtual, getRenderTarget: () => target,
+    updateBefore() {
+      target.setSize(1103, 717);
+      widths.push(target.viewport.width);
+      this.hasOutput = true;
+    },
+  };
+  const { setMotion } = followPlane(mirror, { value: 0 });
+  const draw = () => {
+    camera.updateMatrixWorld();
+    mirror.updateBefore({ scene, camera, material: lake.material, renderer: { domElement: { width: 2205, height: 1434 } } });
+  };
+  setMotion('day', [lake]);
+  draw();
+  draw();
+  assert.equal(widths.length, 1);
+  assert.ok(widths[0] < 1103);
+  camera.position.z = -2;
+  draw();
+  assert.equal(widths[1], 1103);
+  setMotion(null);
+  draw();
+  assert.equal(widths[2], 1103);
+});
+
+test('lake viewport preserves projected texels, clip depth and renderer callbacks', () => {
+  const scene = new Scene(), target = new RenderTarget(), virtual = new PerspectiveCamera();
+  const mirror = { getVirtualCamera: () => virtual, getRenderTarget: () => target };
+  const before = scene.onBeforeRender, resize = target.setSize;
+  const region = new Box2(new Vector2(0.34, 0.20), new Vector2(0.81, 0.65));
+  const frame = { scene, camera: new PerspectiveCamera() };
+  const run = () => captureLake(mirror, frame, () => {
+    target.setSize(1103, 717);
+    const view = target.viewport;
+    assert.ok(view.width < 600 && view.height < 360);
+    virtual.projectionMatrix.elements[2] = -0.04;
+    virtual.projectionMatrix.elements[6] = 0.12;
+    const point = new Vector3(2, 1, -18);
+    const expected = point.clone().applyMatrix4(virtual.projectionMatrix);
+    scene.onBeforeRender(null, scene, virtual, target);
+    const actual = point.applyMatrix4(virtual.projectionMatrix);
+    assert.equal(actual.z, expected.z);
+    assert.ok(Math.abs(view.x + (actual.x+1)*view.width/2 - (expected.x+1)*target.width/2) < 1e-9);
+    assert.ok(Math.abs(view.y + (1-actual.y)*view.height/2 - (1-expected.y)*target.height/2) < 1e-9);
+    throw new Error('capture interrupted');
+  }, region);
+  assert.throws(run, /capture interrupted/);
+  assert.equal(scene.onBeforeRender, before);
+  assert.equal(target.setSize, resize);
+  target.setSize(1103, 717);
+  assert.deepEqual(target.viewport.toArray(), [0, 0, 1103, 717]);
 });
 
 test('only continuous, intervening ridge edges can occlude a distant mesh', () => {

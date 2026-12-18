@@ -1,3 +1,4 @@
+import { captureLake, lakeFootprint } from './terrain-screen.js';
 import { skyDistribution } from './sky-radiance.js';
 import * as THREE from 'three/webgpu';
 import { solarProfile } from './solar-disc.js';
@@ -126,20 +127,29 @@ export function followPlane(mirror, clock) {
   const mirrorView = uniform(new THREE.Matrix4()), mirrorClip = uniform(new THREE.Matrix4());
   const lastEye = new THREE.Vector3(), lastRotation = new THREE.Quaternion();
   const capture = mirror.updateBefore.bind(mirror);
+  const footprint = lakeFootprint();
+  let strips, capturedArea;
   let capturedAt = -Infinity, motionKey, lastKey, reuse = 0;
   mirror.updateBefore = frame => {
     const { camera, renderer } = frame;
     const key = motionKey && [motionKey, camera.id, camera.fov, camera.aspect,
       renderer.domElement.width, renderer.domElement.height].join('/');
-    if (key && lastKey === key && mirror.hasOutput && !mirror.forceUpdate &&
+    const reusable = key && lastKey === key && mirror.hasOutput && !mirror.forceUpdate &&
         reuse < 6 && Math.abs(clock.value - capturedAt) < 0.20 &&
         camera.position.distanceToSquared(lastEye) < 9 &&
-        camera.quaternion.angleTo(lastRotation) < 0.034) {
+        camera.quaternion.angleTo(lastRotation) < 0.034;
+    // A full capture already contains every possible sample.
+    const demand = strips && (!reusable || capturedArea) && footprint(camera, strips, frame.material);
+    if (reusable && (!capturedArea || (demand && capturedArea.containsBox(demand)))) {
       reuse++;
       return;
     }
-    const result = capture(frame);
+    // Leave room for several frames of camera motion. Revalidate the
+    // actual sampled area on every reuse, including at the near boundary.
+    const area = demand ? demand.clone().expandByScalar(0.055) : null;
+    const result = area ? captureLake(mirror, frame, capture, area) : capture(frame);
     if (result === false) return false;
+    capturedArea = area;
     mirrorView.value.copy(camera.matrixWorldInverse);
     mirrorClip.value.copy(camera.projectionMatrix);
     lastEye.copy(camera.position);
@@ -148,7 +158,7 @@ export function followPlane(mirror, clock) {
     lastKey = key;
     reuse = 0;
   };
-  const setMotion = key => { motionKey = key; };
+  const setMotion = (key, water) => { motionKey = key; strips = water; };
   return { mirrorView, mirrorClip, setMotion };
 }
 
