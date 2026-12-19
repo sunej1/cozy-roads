@@ -6,7 +6,7 @@
 <script type="module">
 import { taau } from 'three/addons/tsl/display/TAAUNode.js';
 import { temporalResolve } from '../src/temporal-resolve.js';
-import { DirectionalLight, DoubleSide, OrthographicCamera, PMREMGenerator, REVISION, DepthTexture, RenderPipeline, Mesh, MeshStandardNodeMaterial, Color, Vector4, Data3DTexture, RGFormat, RepeatWrapping, PlaneGeometry, DataUtils, LinearFilter, DataTexture, RedFormat, FloatType, Vector2, PerspectiveCamera, Vector3, WebGLCoordinateSystem, Matrix4, Scene, HalfFloatType, NearestFilter, NodeMaterial, QuadMesh, RenderTarget, WebGPURenderer } from 'three/webgpu';
+import { UnsignedIntType, RGBAIntegerFormat, DirectionalLight, DoubleSide, OrthographicCamera, PMREMGenerator, REVISION, DepthTexture, RenderPipeline, Mesh, MeshStandardNodeMaterial, Color, Vector4, Data3DTexture, RGFormat, RepeatWrapping, PlaneGeometry, DataUtils, LinearFilter, DataTexture, RedFormat, FloatType, Vector2, PerspectiveCamera, Vector3, WebGLCoordinateSystem, Matrix4, Scene, HalfFloatType, NearestFilter, NodeMaterial, QuadMesh, RenderTarget, WebGPURenderer } from 'three/webgpu';
 import { SeasonalGround, powderGradients, powderNoise } from '../src/seasonal-ground.js';
 import { rtt, context, pass, mx_noise_float, getViewPosition, cameraPosition, positionWorld, bool, float, Fn, int, ivec2, Loop, screenUV, texture, uniform, vec2, vec3, vec4 } from 'three/tsl';
 import { pressedBladeNormal, treeColor } from '../src/forest.js';
@@ -321,10 +321,6 @@ async function checkSparseLighting(renderer) {
   const light = map(), surface = map(), motion = map();
   const enabled = uniform(1);
   const material = new NodeMaterial();
-  const rayData = new RenderTarget(3, 3, { type: HalfFloatType, depthBuffer: false });
-  const rayMaterial = new NodeMaterial();
-  rayMaterial.fragmentNode = raySurfaceGuide(texture(surface), texture(motion), vec2(0));
-  const rayQuad = new QuadMesh(rayMaterial);
   const filtered = filterLightingStops(texture(light), texture(surface), texture(motion), enabled.greaterThan(0));
   material.fragmentNode = vec4(filtered.rgb, filtered.w.mul(-0.125));
   const quad = new QuadMesh(material), target = new RenderTarget(3, 3, { depthBuffer: false });
@@ -519,7 +515,7 @@ async function checkSparseLighting(renderer) {
     const ground = uniform(0);
     const stops = resolveLightingStops(texture(light), texture(surface), texture(motion),
       vec2(0), float(-4), enabled.greaterThan(0), { rain: float(0), fog: float(0) }, ground.greaterThan(0),
-      bool(false), float(0), texture(rayData.texture));
+      bool(false), float(0));
     material.fragmentNode = vec4(stops, 1);
     material.needsUpdate = true;
     for (const mode of ['gap', 'grass', 'history', 'canopy', 'leaf', 'road', 'pane', 'car', 'depth', 'metal', 'invalid', 'off']) {
@@ -538,8 +534,6 @@ async function checkSparseLighting(renderer) {
       }
       for (const map of [light, surface, motion]) map.needsUpdate = true;
       enabled.value = Number(mode !== 'off');
-      renderer.setRenderTarget(rayData);
-      rayQuad.render(renderer);
       renderer.setRenderTarget(target);
       quad.render(renderer);
       const pixels = await renderer.readRenderTargetPixelsAsync(target, 0, 0, 3, 3);
@@ -551,6 +545,13 @@ async function checkSparseLighting(renderer) {
     log('Sparse resolve filled missing rough surfaces and rejected incompatible samples');
 
     if (renderer.backend.isWebGPUBackend) {
+      const rayData = new RenderTarget(3, 3, {
+        type: UnsignedIntType, format: RGBAIntegerFormat, depthBuffer: false,
+        minFilter: NearestFilter, magFilter: NearestFilter,
+      });
+      const rayMaterial = new NodeMaterial();
+      rayMaterial.fragmentNode = raySurfaceGuide(texture(surface), texture(motion), vec2(0), texture(light));
+      const rayQuad = new QuadMesh(rayMaterial);
       const support = new RenderTarget(3, 3, {
         type: FloatType, depthBuffer: false, minFilter: NearestFilter, magFilter: NearestFilter,
       });
@@ -572,7 +573,9 @@ async function checkSparseLighting(renderer) {
           for (const gap of [0, 2, 4, 6, 8]) {
             for (let i = 0; i < 9; i++) {
               const match = i === gap || i % 2 === 1;
-              light.image.data.set([match ? 0.35 : 1, i / 10, 0, i === gap ? 0 : -4], i * 4);
+              // Exercise missing, invalid and positive history depths with the packed guide.
+              const depth = i === gap ? 0 : name === 'grass' ? 4 : -4;
+              light.image.data.set([match ? 0.35 : 1, i === 1 && gap === 4 ? NaN : i / 10, 0, depth], i * 4);
               const other = sign < 0 ? (rough === 3 ? 1 : 3) : -rough;
               surface.image.data.set([0, 1, match ? rough : other, !match && i === 4 ? 1 : finish], i * 4);
               motion.image.data.set([0, 0, !match && i === 2 ? -sign : sign, !match && i === 6 ? -4 : 0], i * 4);
@@ -592,9 +595,9 @@ async function checkSparseLighting(renderer) {
             }
           }
         }
-        log('Material masks matched the full 5×5 search on ground, rails and vehicle finishes');
+        log('Packed lighting and material masks matched the full 5×5 search on ground, rails and vehicle finishes');
       } finally {
-        for (const resource of [support, maskMaterial, fastMaterial]) resource.dispose();
+        for (const resource of [support, maskMaterial, fastMaterial, rayData, rayMaterial]) resource.dispose();
       }
     }
 
@@ -715,7 +718,7 @@ async function checkSparseLighting(renderer) {
     log('Vehicle gaps isolated from glass, metal, scenery and unrelated depth');
   } finally {
     renderer.setRenderTarget(null);
-    for (const resource of [light, surface, motion, target, material, rayMaterial, rayData]) resource.dispose();
+    for (const resource of [light, surface, motion, target, material]) resource.dispose();
   }
 }
 

@@ -23,8 +23,8 @@ import { smooth } from './route.js';
 import { daylight } from './climate.js';
 import { traceFunction } from './trace-function.js';
 import { fxaa } from 'three/addons/tsl/display/FXAANode.js';
-import { FloatType, AdditiveBlending, AgXToneMapping, Color, HalfFloatType, LinearMipmapLinearFilter, Matrix4, NearestFilter, NodeUpdateType, RenderPipeline, RenderTarget, Vector2, Vector3, Vector4 } from 'three/webgpu';
-import { Break, countTrailingZeros, floatBitsToUint, uintBitsToFloat, uint, uvec4, F_Schlick, Fn, If, Loop, attribute, bool, clearcoat, clearcoatNormalView, clearcoatRoughness, context, diffuseColor, float, getViewPosition, int, metalness, mix, mrt, normalGeometry, normalWorld, normalWorldGeometry, output, pass, positionGeometry, positionView, positionViewDirection, positionWorld,
+import { UnsignedIntType, RGBAIntegerFormat, FloatType, AdditiveBlending, AgXToneMapping, Color, HalfFloatType, LinearMipmapLinearFilter, Matrix4, NearestFilter, NodeUpdateType, RenderPipeline, RenderTarget, Vector2, Vector3, Vector4 } from 'three/webgpu';
+import { packHalf2x16, unpackHalf2x16, Break, countTrailingZeros, floatBitsToUint, uintBitsToFloat, uint, uvec4, F_Schlick, Fn, If, Loop, attribute, bool, clearcoat, clearcoatNormalView, clearcoatRoughness, context, diffuseColor, float, getViewPosition, int, metalness, mix, mrt, normalGeometry, normalWorld, normalWorldGeometry, output, pass, positionGeometry, positionView, positionViewDirection, positionWorld,
   reflect, roughness, rtt, screenSize, screenUV, smoothstep, texture, uniform, vec2, vec3, vec4, velocity } from 'three/tsl';
 import { bakeTraceScene } from './trace-radiance.js';
 import { makeSoftwareTrace } from './software-trace.js';
@@ -335,10 +335,8 @@ function validLightingTap(tap) {
     .and(tap.rgb.abs().lessThanEqual(vec3(65504)).all());
 }
 
-function readLightingTap(filtered, at) {
-  const tap = filtered.load(at.toIVec2()).toVar();
-  return vec4(tap.rgb, tap.w.abs().negate());
-}
+const unpackLight = record => vec4(unpackHalf2x16(record.x), unpackHalf2x16(record.y));
+const unpackGuide = record => vec4(unpackHalf2x16(record.z), unpackHalf2x16(record.w));
 
 // Store the two original normal components and signed transmission
 // verbatim. All seven layer tests fit exactly in the fourth half float.
@@ -355,10 +353,18 @@ function lightingGuide(surface, motion, uv) {
   return vec4(s.xy, m.z, float(resolveFlags(s, m)));
 }
 
-export function raySurfaceGuide(surface, motion, shift) {
+export function raySurfaceGuide(surface, motion, shift, filtered) {
   return Fn(() => {
     const uv = screenUV.mul(screenSize).floor().add(0.5, shift).div(screenSize);
-    return lightingGuide(surface, motion, uv);
+    // All eight components already fit in half floats. Pair the light
+    // with its own normal and material so each donor needs one load.
+    const guide = lightingGuide(surface, motion, uv).toVar();
+    const tap = filtered.load(screenUV.mul(screenSize).floor().toIVec2()).toVar();
+    // Keep the sign of grass history. Reserve zero depth and an empty
+    // material mask for invalid donors, including incomplete tiles.
+    const valid = validLightingTap(vec4(tap.rgb, tap.w.abs().negate()));
+    return valid.select(uvec4(packHalf2x16(tap.xy), packHalf2x16(tap.zw),
+      packHalf2x16(guide.xy), packHalf2x16(guide.zw)), uvec4(0));
   })();
 }
 
@@ -372,7 +378,7 @@ export function lightingSupport(guide, drivingCombined) {
       Loop(25, ({ i }) => {
         const offset = vec2(i.mod(5), i.div(int(5))).sub(2);
         const at = anchor.add(offset).clamp(0, screenSize.sub(1));
-        const data = guide.load(at.toIVec2()).toVar();
+        const data = unpackGuide(guide.load(at.toIVec2()).toVar()).toVar();
         const flags = int(data.w).toVar();
         const opaque = flags.bitAnd(OPAQUE | POSITIVE).equal(OPAQUE | POSITIVE);
         const panel = data.z.lessThan(0).and(flags.bitAnd(METAL).equal(0));
@@ -429,7 +435,9 @@ export function resolveLightingStops(filtered, surface, motion, shift, viewZ, dr
     If(soil.or(blades), () => { nearBody.assign(contact); });
     // Use the original ray centre including its jitter. Only the response
     // of the receiving pixel needs to be evaluated at full scene resolution.
-    const guideAt = at => guide ? guide.load(at.toIVec2())
+    const recordAt = at => guide && guide.load(at.toIVec2()).toVar();
+    const lightAt = (at, record) => record ? unpackLight(record) : filtered.load(at.toIVec2());
+    const guideAt = (at, record) => record ? unpackGuide(record)
       : lightingGuide(surface, motion, at.add(0.5, shift).div(size));
     const flags = resolveFlags(surface, motion).toVar();
     // Keep panes separate inside the vehicle and paint separate in rain.
@@ -444,10 +452,11 @@ export function resolveLightingStops(filtered, surface, motion, shift, viewZ, dr
       const f = p.fract();
       for (const [x,y] of [[0,0],[0,1],[1,0],[1,1]]) {
         const at = p.floor().add(vec2(x,y)).clamp(0, size.sub(1));
-        const raw = filtered.load(at.toIVec2()).toVar();
+        const record = recordAt(at);
+        const raw = lightAt(at, record).toVar();
         const tap = vec4(raw.rgb, raw.w.abs().negate());
-        const valid = validLightingTap(tap);
-        const data = guideAt(at).toVar();
+        const valid = guide ? tap.w.lessThan(0) : validLightingTap(tap);
+        const data = guideAt(at, record).toVar();
         const diff = int(data.w).bitXor(flags).toVar();
         const slope = tap.w.max(limit).sub(z).abs().div(localRange);
         const alignment = n.dot(decodeNormal(data.xy)).max(0).pow4().toVar();
@@ -508,10 +517,13 @@ export function resolveLightingStops(filtered, surface, motion, shift, viewZ, dr
         // Reject zero contributions before reading full-resolution
         // guides. Both bounds are the exact cutoffs of the weights.
         If(kernel.greaterThan(0), () => {
-          const tap = readLightingTap(filtered, at);
+          const record = recordAt(at);
+          const raw = lightAt(at, record).toVar();
+          const tap = vec4(raw.rgb, raw.w.abs().negate());
           const slope = tap.w.max(limit).sub(z).abs().div(range).toVar();
-          If(slope.lessThan(3).and(validLightingTap(tap)), () => {
-            const data = guideAt(at).toVar();
+          // Every enabled bit already has valid lighting.
+          If(guide && masks ? slope.lessThan(3) : slope.lessThan(3).and(validLightingTap(tap)), () => {
+            const data = guideAt(at, record).toVar();
             const other = int(data.w).toVar();
             const diff = other.bitXor(flags).toVar();
             const valid = masks ? bool(true) : panel.select(data.z.lessThan(0).and(diff.bitAnd(ROUGH).equal(0)), data.z.greaterThan(0))
@@ -1321,7 +1333,9 @@ export function makeTraceLighting(renderer, scene, camera, landscape, requestFra
     null, null, { depthBuffer: false });
   // A ray sample belongs to one surface. Resolve depth and normal edges
   // from the current camera before accumulating with motion vectors.
-  const guide = full && rtt(raySurfaceGuide(surface, motion, shift), null, null, { depthBuffer: false });
+  const guide = full && rtt(raySurfaceGuide(surface, motion, shift, filtered), null, null, {
+    depthBuffer: false, format: RGBAIntegerFormat, type: UnsignedIntType, minFilter: NearestFilter, magFilter: NearestFilter,
+  });
   const masks = full && rtt(lightingSupport(guide, drivingCombined), 1, 1, {
     depthBuffer: false, type: FloatType, minFilter: NearestFilter, magFilter: NearestFilter,
   });
