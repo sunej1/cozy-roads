@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { BoxGeometry, Color, DirectionalLight, Frustum, Group, InstancedMesh, Matrix4, PerspectiveCamera, PlaneGeometry, Vector3 } from 'three/webgpu';
+import { StaticDrawUsage, BoxGeometry, Color, DirectionalLight, Frustum, Group, InstancedMesh, Matrix4, PerspectiveCamera, PlaneGeometry, Vector3 } from 'three/webgpu';
 import { CASTER_LAYER, primeTreeShadow, shadowReceivers, updateTreeCasters, visibleCrowns } from '../src/tree-casters.js';
 
 const right = new Vector3(1, 0, 0), up = new Vector3(0, 1, 0);
@@ -87,6 +87,41 @@ test('trees outside the driver view can shade the road without submitting the en
   assert.equal(subset.visible, false);
   assert.equal(mesh.count, poses.length);
   assert.deepEqual(mesh.instanceMatrix.array, before);
+});
+
+test('shadow batches keep unchanged transforms and merge edits across skipped draws', () => {
+  const mesh = new InstancedMesh(new BoxGeometry(), undefined, 4);
+  mesh.castShadow = true;
+  new Group().add(mesh);
+  const move = (i, x) => mesh.setMatrixAt(i, new Matrix4().makeTranslation(x, 0, 0));
+  for (let i = 0; i < 4; i++) move(i, i + 1);
+  const cull = () => updateTreeCasters(mesh, new Vector3(), right, up, 56);
+  const batch = cull(), transforms = batch.instanceMatrix;
+  assert.equal(transforms.usage, StaticDrawUsage);
+  const initial = transforms.version;
+  transforms.clearUpdateRanges();
+  cull();
+  mesh.count = 2;
+  assert.equal(cull().count, 2);
+  mesh.count = 4;
+  assert.equal(cull().count, 4);
+  assert.equal(transforms.version, initial);
+  move(3, 9);
+  cull();
+  assert.deepEqual(transforms.updateRanges, [{ start: 48, count: 16 }]);
+  mesh.count = 2;
+  move(1, 5);
+  cull();
+  assert.deepEqual(transforms.updateRanges, [{ start: 16, count: 48 }]);
+  assert.equal(transforms.version, initial + 2);
+  mesh.count = 4;
+  cull();
+  assert.deepEqual(transforms.array, mesh.instanceMatrix.array);
+  transforms.clearUpdateRanges();
+  move(1, 80);
+  assert.equal(cull().count, 3);
+  assert.deepEqual(transforms.updateRanges, [{ start: 16, count: 32 }]);
+  assert.equal(transforms.array[44], 9);
 });
 
 test('wind and scaled crowns are retained at the sun camera boundary', () => {

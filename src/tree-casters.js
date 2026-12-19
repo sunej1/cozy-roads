@@ -1,4 +1,4 @@
-import { DynamicDrawUsage, InstancedMesh, Matrix4, Sphere, Vector3 } from 'three/webgpu';
+import { InstancedMesh, Matrix4, Sphere, Vector3 } from 'three/webgpu';
 
 // The visible forest extends hundreds of metres beyond the sun camera.
 // First cull in the sun's plane, then test where each shadow can land.
@@ -119,7 +119,6 @@ function treeShadowBatch(geometry, material, capacity) {
   batch.layers.set(CASTER_LAYER);
   batch.castShadow = true;
   batch.frustumCulled = false;
-  batch.instanceMatrix.setUsage(DynamicDrawUsage);
   return batch;
 }
 
@@ -133,6 +132,8 @@ export function primeTreeShadow(light, geometry, material) {
   batch.onAfterShadow = () => { batch.visible = false; };
   light.target.add(batch);
 }
+
+const previousCaster = new Matrix4();
 
 export function updateTreeCasters(source, target, right, up, radius, reachesView) {
   let batch = batches.get(source);
@@ -151,7 +152,8 @@ export function updateTreeCasters(source, target, right, up, radius, reachesView
   const geometry = source.geometry;
   if (!geometry.boundingSphere) geometry.computeBoundingSphere();
   const swaying = !!geometry.userData.crownCenters;
-  let count = 0;
+  const transforms = batch.instanceMatrix;
+  let count = 0, first = Infinity, end = 0;
   for (let i = 0; i < source.count; i++) {
     source.getMatrixAt(i, matrix);
     treeBounds(geometry, swaying);
@@ -160,14 +162,28 @@ export function updateTreeCasters(source, target, right, up, radius, reachesView
     const delta = sphere.center.sub(target);
     if (Math.abs(delta.dot(right)) > extent || Math.abs(delta.dot(up)) > extent) continue;
     if (reachesView && !reachesView(delta, bound)) continue;
-    batch.setMatrixAt(count++, matrix);
+    // Culling changes every frame, but the planted transforms often
+    // occupy the same slots. Wind still moves the crown in the shader.
+    batch.getMatrixAt(count, previousCaster);
+    if (!previousCaster.equals(matrix)) {
+      batch.setMatrixAt(count, matrix);
+      first = Math.min(first, count * 16);
+      end = (count + 1) * 16;
+    }
+    count++;
   }
   batch.count = count;
   batch.visible = count > 0;
-  if (count) {
-    batch.instanceMatrix.clearUpdateRanges();
-    batch.instanceMatrix.addUpdateRange(0, count * 16);
-    batch.instanceMatrix.needsUpdate = true;
+  if (end) {
+    // A shadow pass can be skipped. Preserve any slots still waiting
+    // for upload, even those outside this frame's shorter draw.
+    for (const range of transforms.updateRanges) {
+      first = Math.min(first, range.start);
+      end = Math.max(end, range.start + range.count);
+    }
+    transforms.clearUpdateRanges();
+    transforms.addUpdateRange(first, end - first);
+    transforms.needsUpdate = true;
   }
   return batch;
 }
