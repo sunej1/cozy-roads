@@ -1304,6 +1304,11 @@ async function checkHorizon(renderer) {
       throw new Error('Full reflection capture left terrain clipped');
     }
     const before = clips;
+    // A quick departure can finish the first local bake several metres
+    // from the start-screen capture. Reuse that complete cube on the move.
+    view.clouds.clock.value = 0.5;
+    for (let i = 1; i <= 6; i++) probe.update(renderer, new Vector3(0, 0, i), 'day', true);
+    if (clips !== before) throw new Error('Rebuilt the warm reflection cube on departure');
     // Move the ridge across the seam between +X and +Z. Both faces
     // must retain it even though its centre lies outside one of them.
     geometry.translate(0, 0, 118);

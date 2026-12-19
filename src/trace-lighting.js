@@ -1640,7 +1640,12 @@ export function makeTraceLighting(renderer, scene, camera, landscape, requestFra
     skyRGB.value.copy(landscape.skyLight.color).multiplyScalar(landscape.skyLight.intensity / Math.PI);
     groundRGB.value.copy(landscape.skyLight.groundColor).multiplyScalar(landscape.skyLight.intensity / Math.PI);
     sunRGB.value.copy(landscape.sun.color).multiplyScalar(power);
-    if (landscape.traceEnabled.value) distant.update(renderer, camera.position, climate, driving);
+    // The reflection cube only needs the terrain, sky and light uniforms.
+    // Capture it while the first local bake runs. Otherwise a quick start
+    // can compile both horizon shaders and draw six faces mid-drive.
+    if (landscape.traceEnabled.value || (temporal && !driving && !bakedClimate)) {
+      distant.update(renderer, camera.position, climate, driving);
+    }
     lensHeight.value = model.lensCenter.y;
     plate.value.copy(model.plate);
     rearMount.value.copy(model.rearMount);
