@@ -8,10 +8,11 @@ import { Fn, float, ivec2, mix, rtt, screenUV, smoothstep, uniformTexture, unifo
 // Use signed coordinates for the entire filter, including at the top edge.
 function fsrPixel(input) {
   const size = input.size().xy;
-  const last = ivec2(size).sub(ivec2(1));
   const position = screenUV.mul(size.toVec2()).sub(0.5).toVar();
-  const origin = ivec2(position.floor()).toVar();
-  const tap = (x, y) => input.load(origin.add(ivec2(x, y)).clamp(ivec2(0), last)).rgb.toVar();
+  // Keep the signed origin until the sampler applies each texel offset.
+  // The input targets clamp to the edge, including the outer half texel.
+  const uv = position.floor().add(0.5).div(size.toVec2()).toVar();
+  const tap = (x, y) => input.sample(uv).level(0).offset(ivec2(x, y)).rgb.toVar();
   return { tap, fraction: position.fract() };
 }
 

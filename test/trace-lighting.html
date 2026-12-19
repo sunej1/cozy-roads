@@ -193,12 +193,15 @@ async function checkSpatialHistory(renderer) {
 async function checkSpatialUpscaling(renderer) {
   // Odd input sizes and a noninteger scale exercise the negative taps at
   // the top left and the sample footprint beyond the last row and column.
-  const bytes = new Uint8Array(37 * 5 * 4);
-  const left = [13, 83, 197, 255], right = [240, 135, 26, 255];
-  for (let i = 0; i < 37 * 5; i++) bytes.set(i % 37 < 18 ? left : right, i * 4);
-  const source = new DataTexture(bytes, 37, 5);
+  const bytes = new Uint8Array(37 * 29 * 4);
+  const corners = [[13, 83, 197, 255], [240, 135, 26, 255], [31, 181, 92, 255], [137, 41, 193, 255]];
+  for (let y = 0; y < 29; y++) {
+    for (let x = 0; x < 37; x++) bytes.set(corners[(y < 14 ? 0 : 2) + (x < 18 ? 0 : 1)], (y * 37 + x) * 4);
+  }
+  const source = new DataTexture(bytes, 37, 29);
+  source.minFilter = source.magFilter = LinearFilter;
   source.needsUpdate = true;
-  const targets = [new RenderTarget(64, 9), new RenderTarget(64, 9)];
+  const targets = [new RenderTarget(64, 49), new RenderTarget(64, 49)];
   const stages = [fsrEasu(texture(source)), fsrRcas(texture(targets[0].texture))];
   const materials = stages.map(node => {
     const material = new NodeMaterial();
@@ -209,11 +212,12 @@ async function checkSpatialUpscaling(renderer) {
     for (let i = 0; i < stages.length; i++) {
       renderer.setRenderTarget(targets[i]);
       new QuadMesh(materials[i]).render(renderer);
-      const data = await renderer.readRenderTargetPixelsAsync(targets[i], 0, 0, 64, 9);
-      for (let y = 0; y < 9; y++) {
+      const data = await renderer.readRenderTargetPixelsAsync(targets[i], 0, 0, 64, 49);
+      for (let y = 0; y < 49; y++) {
+        if (y >= 19 && y < 28) continue;
         for (let x = 0; x < 64; x++) {
           if (x >= 27 && x < 35) continue;
-          const expected = x < 27 ? left : right;
+          const expected = corners[(y < 19 ? 0 : 2) + (x < 27 ? 0 : 1)];
           if (expected.some((v, c) => Math.abs(data[(y * 64 + x) * 4 + c] - v) > 1)) {
             throw new Error('FSR changed a flat region at stage ' + i + ' pixel ' + [x, y]);
           }
