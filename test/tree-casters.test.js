@@ -41,6 +41,65 @@ test('the driving view packs only visible crowns without changing the source for
   assert.equal(cull(0), undefined);
 });
 
+test('driving crowns upload the changed transform and tint slots across skipped draws', () => {
+  const mesh = new InstancedMesh(new BoxGeometry(), undefined, 6);
+  new Group().add(mesh);
+  for (let i = 0; i < mesh.count; i++) {
+    mesh.setMatrixAt(i, new Matrix4().makeTranslation(i, 0, 0));
+    mesh.setColorAt(i, new Color(i, 1, 1));
+  }
+  const show = (...indices) => visibleCrowns(mesh, {
+    intersectsObject: () => true,
+    intersectsSphere: sphere => indices.includes(sphere.center.x),
+  }, 5).copy;
+  const copy = show(0, 1, 2, 4);
+  const { instanceMatrix, instanceColor } = copy;
+  const ranges = (start, count) => {
+    assert.deepEqual(instanceMatrix.updateRanges, [{ start: start * 16, count: count * 16 }]);
+    assert.deepEqual(instanceColor.updateRanges, [{ start: start * 3, count: count * 3 }]);
+  };
+  ranges(0, 4);
+  instanceMatrix.clearUpdateRanges();
+  instanceColor.clearUpdateRanges();
+  show(0, 1, 2, 5);
+  ranges(3, 1);
+  // No upload yet. The last slot disappears and then comes back unchanged.
+  show(0, 2);
+  ranges(1, 3);
+  show(0, 2, 3, 5);
+  ranges(1, 3);
+  for (const [slot, id] of [0, 2, 3, 5].entries()) {
+    assert.equal(instanceMatrix.array[slot * 16 + 12], id);
+    assert.equal(instanceColor.getX(slot), id);
+  }
+});
+
+test('driving crowns refresh bounds on mesh and transform changes', () => {
+  const mesh = new InstancedMesh(new BoxGeometry(), undefined, 1);
+  new Group().add(mesh);
+  mesh.setMatrixAt(0, new Matrix4().makeTranslation(5, 0, 0));
+  mesh.setColorAt(0, new Color(1, 0, 0));
+  const view = { intersectsObject: () => true, intersectsSphere: s => s.center.x <= s.radius };
+  const { copy } = visibleCrowns(mesh, view, 5);
+  assert.equal(copy.count, 0);
+  mesh.geometry = new BoxGeometry(12, 1, 1);
+  visibleCrowns(mesh, view, 5);
+  assert.equal(copy.count, 1);
+  mesh.setMatrixAt(0, new Matrix4().makeTranslation(10, 0, 0));
+  mesh.instanceMatrix.needsUpdate = true;
+  visibleCrowns(mesh, view, 5);
+  assert.equal(copy.count, 0);
+  mesh.setMatrixAt(0, new Matrix4().makeTranslation(3, 0, 0));
+  mesh.instanceMatrix.needsUpdate = true;
+  visibleCrowns(mesh, view, 5);
+  assert.equal(copy.count, 1);
+  assert.equal(copy.instanceMatrix.array[12], 3);
+  mesh.setColorAt(0, new Color(0, 1, 0));
+  mesh.instanceColor.needsUpdate = true;
+  visibleCrowns(mesh, view, 5);
+  assert.equal(copy.instanceColor.getY(0), 1);
+});
+
 test('the first canopy pass primes a clipped shadow caster once and keeps its pipeline alive', () => {
   const light = new DirectionalLight();
   Object.assign(light.shadow.camera, { left: -56, right: 56, top: 56, bottom: -56, near: 10, far: 285 });

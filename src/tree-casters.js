@@ -17,6 +17,22 @@ function treeBounds(geometry, swaying) {
   if (swaying) sphere.radius += 0.6;
 }
 
+// One upload per attribute, including any edits still waiting from a
+// skipped draw. A shorter visible prefix can grow again without another
+// write to the hidden slots.
+function uploadInstances(attribute, first, end) {
+  const stride = attribute.itemSize;
+  first *= stride;
+  end *= stride;
+  for (const range of attribute.updateRanges) {
+    first = Math.min(first, range.start);
+    end = Math.max(end, range.start + range.count);
+  }
+  attribute.clearUpdateRanges();
+  attribute.addUpdateRange(first, end - first);
+  attribute.needsUpdate = true;
+}
+
 // Broadleaf transforms and tints are fixed at planting. Their material
 // reprojects the drawn position, so compacting the visible instances
 // cannot pair a tree with a different tree's previous transform.
@@ -32,29 +48,49 @@ export function visibleCrowns(batch, view, layer) {
     copy.layers.set(layer);
     copy.receiveShadow = batch.receiveShadow;
     batch.parent.add(copy);
-    record = { batch, copy, ids: new Int32Array(batch.instanceMatrix.count).fill(-1) };
+    record = { batch, copy, ids: new Int32Array(batch.instanceMatrix.count) };
     views.set(batch, record);
   }
   const { copy, ids } = record;
   copy.geometry = g;
   copy.material = batch.material;
   if (!g.boundingSphere) g.computeBoundingSphere();
-  let n = 0, dirty = false;
+  // Reuse wind-expanded bounds across camera turns until the mesh
+  // detail or planted transforms change.
+  const version = batch.instanceMatrix.version;
+  if (record.version !== version || record.colorVersion !== batch.instanceColor.version) {
+    ids.fill(-1);
+    record.colorVersion = batch.instanceColor.version;
+  }
+  if (record.geometry !== g || record.version !== version) {
+    record.geometry = g;
+    record.version = version;
+    record.bounds = [];
+  }
+  let n = 0, first = Infinity, end = 0;
   for (let i = 0; i < batch.count; i++) {
-    batch.getMatrixAt(i, matrix);
-    treeBounds(g, true);
-    if (!view.intersectsSphere(sphere)) continue;
+    let bound = record.bounds[i];
+    if (!bound) {
+      batch.getMatrixAt(i, matrix);
+      treeBounds(g, true);
+      bound = record.bounds[i] = sphere.clone();
+    }
+    if (!view.intersectsSphere(bound)) continue;
     if (ids[n] !== i) {
       ids[n] = i;
-      copy.setMatrixAt(n, matrix);
+      copy.instanceMatrix.copyAt(n, batch.instanceMatrix, i);
       copy.instanceColor.copyAt(n, batch.instanceColor, i);
-      dirty = true;
+      first = Math.min(first, n);
+      end = n + 1;
     }
     n++;
   }
   copy.count = n;
   copy.visible = n > 0;
-  if (dirty) copy.instanceMatrix.needsUpdate = copy.instanceColor.needsUpdate = true;
+  if (end) {
+    uploadInstances(copy.instanceMatrix, first, end);
+    uploadInstances(copy.instanceColor, first, end);
+  }
   return record;
 }
 
@@ -152,7 +188,6 @@ export function updateTreeCasters(source, target, right, up, radius, reachesView
   const geometry = source.geometry;
   if (!geometry.boundingSphere) geometry.computeBoundingSphere();
   const swaying = !!geometry.userData.crownCenters;
-  const transforms = batch.instanceMatrix;
   let count = 0, first = Infinity, end = 0;
   for (let i = 0; i < source.count; i++) {
     source.getMatrixAt(i, matrix);
@@ -167,23 +202,13 @@ export function updateTreeCasters(source, target, right, up, radius, reachesView
     batch.getMatrixAt(count, previousCaster);
     if (!previousCaster.equals(matrix)) {
       batch.setMatrixAt(count, matrix);
-      first = Math.min(first, count * 16);
-      end = (count + 1) * 16;
+      first = Math.min(first, count);
+      end = count + 1;
     }
     count++;
   }
   batch.count = count;
   batch.visible = count > 0;
-  if (end) {
-    // A shadow pass can be skipped. Preserve any slots still waiting
-    // for upload, even those outside this frame's shorter draw.
-    for (const range of transforms.updateRanges) {
-      first = Math.min(first, range.start);
-      end = Math.max(end, range.start + range.count);
-    }
-    transforms.clearUpdateRanges();
-    transforms.addUpdateRange(first, end - first);
-    transforms.needsUpdate = true;
-  }
+  if (end) uploadInstances(batch.instanceMatrix, first, end);
   return batch;
 }
