@@ -1397,11 +1397,11 @@ export function makeTraceLighting(renderer, scene, camera, landscape, requestFra
   const filmExposure = full ? makeExposure(renderer, mix(base.rgb, resolved.rgb, landscape.night.max(landscape.weather.fog)), landscape.night) : null;
   const finalColor = fxaa(vec4(cameraResponse(shaded, exposure.gain, landscape.night), 1));
   const main = new RenderPipeline(renderer, finalColor);
-  let powder, cinematic, generator, shrubReady = false, grassReady = false, lakeReady = false;
+  let powder, cinematic, generator, shrubReady = false, grassReady = false, lakeVehicle;
   let sampleIndex = 0;
   const background = temporal ? distantShading(renderer, scene, camera, landscape) : null;
   const horizonContext = temporal ? context({ ...beauty.contextNode.getFlowContextData(), distantTerrain: true }) : null;
-  const draw = async (useCinematic, reset, generate, upscaling) => {
+  const draw = async (useCinematic, reset, generate, upscaling, vehicle) => {
     if (reset) sampleIndex = 0;
     filmMist.value = Number(useCinematic && temporal && landscape.traceEnabled.value);
     rayCount.value = driving ? 2 : useCinematic ? 12 : 4;
@@ -1445,7 +1445,7 @@ export function makeTraceLighting(renderer, scene, camera, landscape, requestFra
     const culling = shrub?.frustumCulled;
     if (shrub) shrub.frustumCulled = false;
     try {
-      if (warm && !lakeReady) clearLake = warmLake(scene, camera, landscape);
+      if (warm && lakeVehicle !== vehicle.id) clearLake = warmLake(scene, camera, landscape, vehicle);
       // Use the exact view offset applied to this frame and its lake mirror.
       landscape.updateTreeShadows(camera);
       projection.value.copy(camera.projectionMatrixInverse);
@@ -1457,7 +1457,7 @@ export function makeTraceLighting(renderer, scene, camera, landscape, requestFra
       beauty.updateBefore({ renderer });
       if (shrub) shrubReady = true;
       if (clearGrass) grassReady = true;
-      if (clearLake) lakeReady = true;
+      if (clearLake) lakeVehicle = vehicle.id;
     } finally {
       clearLake?.();
       clearGrass?.();
@@ -1755,7 +1755,7 @@ export function makeTraceLighting(renderer, scene, camera, landscape, requestFra
         const cropLake = driving && mode === 'hybrid' && !landscape.puddles.material.visible;
         landscape.water.setMotion(driving ? next : null, cropLake ? landscape.waterStrips : null);
         landscape.puddles.setMotion(driving ? next : null);
-        if (!await draw(useCinematic, next !== previousMode, generate, upscaling)) {
+        if (!await draw(useCinematic, next !== previousMode, generate, upscaling, model.root)) {
           generator?.reset();
           previousMode = null;
           return false;

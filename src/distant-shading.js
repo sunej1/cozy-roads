@@ -14,7 +14,7 @@ const minDistance = 512, maxTravel = 5;
 // main view has already drawn those materials with motion and normals.
 // Submit one existing lake and rock batch of each kind during warmup.
 // The GPU still clips their geometry. The temporary fir is mirror-only.
-export function warmLake(scene, camera, landscape) {
+export function warmLake(scene, camera, landscape, vehicle) {
   const lake = [...landscape.waterStrips.values()].find(m => m?.visible && m.material === landscape.water.material);
   if (!lake) return;
   let outcrop, scan;
@@ -36,6 +36,12 @@ export function warmLake(scene, camera, landscape) {
   fir.frustumCulled = false;
   scene.add(fir);
   const changed = [lake, outcrop, scan].filter(mesh => mesh?.frustumCulled);
+  // On high ground the reflected frustum misses the entire vehicle.
+  // Submit its meshes once before the drive so the first approach to
+  // water doesn't build a new reflection pipeline for each material.
+  vehicle?.traverseVisible(mesh => {
+    if (mesh.isMesh && mesh.frustumCulled) changed.push(mesh);
+  });
   for (const mesh of changed) mesh.frustumCulled = false;
   return () => {
     for (const mesh of changed) mesh.frustumCulled = true;

@@ -14,11 +14,18 @@ test('only lakes warm reflection materials and culling is restored after the dra
     chunks: new Map([[1, { outcrops: new Map([[0, null], [1, { mesh: rock }]]), scanned: [scanned] }]]),
     treeImpostors: { fir: new Mesh() },
   };
-  assert.equal(warmLake(scene, camera, landscape), undefined);
+  const vehicle = new Scene(), body = new Mesh(), glass = new Mesh(), hidden = new Mesh();
+  vehicle.add(body);
+  body.add(glass, hidden);
+  glass.frustumCulled = false;
+  hidden.visible = false;
+  assert.equal(warmLake(scene, camera, landscape, vehicle), undefined);
+  assert.ok(body.frustumCulled);
   landscape.waterStrips.set(2, lake);
   camera.position.set(0, 50, 0);
   camera.lookAt(0, 0, -1);
-  const restore = warmLake(scene, camera, landscape);
+  const restore = warmLake(scene, camera, landscape, vehicle);
+  assert.ok(!body.frustumCulled && !glass.frustumCulled && hidden.frustumCulled);
   const [fir] = scene.children;
   assert.equal(fir.material, landscape.treeImpostors.fir.material);
   assert.ok(!camera.layers.test(fir.layers));
@@ -31,6 +38,7 @@ test('only lakes warm reflection materials and culling is restored after the dra
   assert.ok(stream.frustumCulled && !lake.frustumCulled && !rock.frustumCulled);
   restore();
   assert.equal(scene.children.length, 0);
+  assert.ok(body.frustumCulled && !glass.frustumCulled && hidden.frustumCulled);
   assert.ok(lake.frustumCulled && rock.frustumCulled && !scanned.frustumCulled);
 });
 
