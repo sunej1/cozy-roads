@@ -13,7 +13,7 @@ import { pressedBladeNormal, treeColor } from '../src/forest.js';
 import { accumulateSky } from '../src/sky-radiance.js';
 import { plateLight, addPlateLight } from '../src/plate-light.js';
 import { powderPipeline, clampFrameLoads, detailFade, groundDetail, limitDarkFlecks, restoreDetail } from '../src/cinematic.js';
-import { fsrEasu, fsrRcas, stabilizeInput } from '../src/fsr-spatial.js';
+import { fsrEasu, fsrRcas, stabilizeInput, spatialFinish } from '../src/fsr-spatial.js';
 import { apertureSpread, diffraction } from '../src/aperture.js';
 import { SOLAR_RADIUS, solarOffset, solarProfile } from '../src/solar-disc.js';
 import { starLight } from '../src/night-sky.js';
@@ -110,6 +110,46 @@ async function checkPowderBlend(renderer) {
   } finally {
     renderer.setRenderTarget(null);
     for (const resource of [pipeline, beauty, target, puffs, puffs.geometry, puffs.material]) resource.dispose();
+  }
+}
+
+async function checkSpatialSequence(renderer) {
+  const original = renderer.getSize(new Vector2());
+  const target = new RenderTarget(1, 1, { depthBuffer: false });
+  const vectors = new DataTexture(new Uint8Array(4), 1, 1);
+  vectors.needsUpdate = true;
+  const phase = uniform(0);
+  const stripe = screenUV.x.mul(103).add(phase).sin().mul(0.08).add(0.22);
+  const finish = spatialFinish(renderer, vec4(stripe, 0.2, 0.1, 1), texture(vectors));
+  const draw = async (offset, continuous, width = 83) => {
+    await new Promise(requestAnimationFrame);
+    renderer.setSize(width, 55, false);
+    target.setSize(renderer.domElement.width, renderer.domElement.height);
+    phase.value = offset;
+    renderer.setRenderTarget(target);
+    finish.render(0.66, continuous);
+    renderer.setRenderTarget(null);
+    return renderer.readRenderTargetPixelsAsync(target, 0, 0, target.width, target.height);
+  };
+  try {
+    // Replay the same two inputs on opposite buffer parities.
+    await draw(0, false);
+    const first = await draw(0.6, true);
+    const fresh = await draw(0.6, false);
+    await draw(0, false);
+    const repeated = await draw(0.6, true);
+    if (first.every((v, i) => v === fresh[i]) || first.some((v, i) => v !== repeated[i])) {
+      throw new Error('FSR did not reuse the immediately preceding input');
+    }
+    await draw(0, true, 107);
+    const resized = await draw(0.6, true);
+    if (resized.some((v, i) => v !== fresh[i])) throw new Error('FSR reused history across resize');
+    log('FSR input history followed consecutive frames, resets and resizes');
+  } finally {
+    renderer.setRenderTarget(null);
+    renderer.setSize(original.x, original.y, false);
+    target.dispose();
+    vectors.dispose();
   }
 }
 
@@ -3109,6 +3149,7 @@ try {
         await checkResolveHistory(renderer);
         await checkSpatialUpscaling(renderer);
         await checkSpatialHistory(renderer);
+        await checkSpatialSequence(renderer);
       }
       await checkSparseLighting(renderer);
       await checkBands(renderer);

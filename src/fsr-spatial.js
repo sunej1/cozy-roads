@@ -1,5 +1,5 @@
 import { HalfFloatType, RenderPipeline, RenderTarget } from 'three/webgpu';
-import { Fn, float, ivec2, mix, rtt, screenUV, smoothstep, texture, uniform, vec2, vec3, vec4 } from 'three/tsl';
+import { Fn, float, ivec2, mix, rtt, screenUV, smoothstep, uniformTexture, uniform, vec2, vec3, vec4 } from 'three/tsl';
 
 // AMD FidelityFX Super Resolution 1, adapted to Three.js TSL.
 // The original copyright and license are in public/fsr-license.txt.
@@ -119,11 +119,13 @@ export function spatialFinish(renderer, scene, motion = null) {
   // Both filters operate on display values, as does the frame interpolator.
   const display = rtt(scene.renderOutput(renderer.toneMapping, renderer.outputColorSpace).saturate(),
     null, null, { depthBuffer: false });
-  const history = motion && new RenderTarget(1, 1, { type: HalfFloatType, depthBuffer: false });
+  let history = motion && new RenderTarget(1, 1, { type: HalfFloatType, depthBuffer: false });
+  const previous = history && uniformTexture(history.texture);
   const ready = uniform(0);
   const input = history
-    ? rtt(stabilizeInput(display, motion, texture(history.texture), ready), null, null, { depthBuffer: false })
+    ? rtt(stabilizeInput(display, motion, previous, ready), null, null, { depthBuffer: false })
     : display;
+  if (history) input.mergeable = false;
   const enlarged = rtt(fsrEasu(input), null, null, { depthBuffer: false });
   const output = new RenderPipeline(renderer, fsrRcas(enlarged, history ? 0.05 : 0.5));
   output.outputColorTransform = false;
@@ -135,10 +137,13 @@ export function spatialFinish(renderer, scene, motion = null) {
         const h = Math.floor(renderer.domElement.height * scale);
         ready.value = Number(continuous && w === history.width && h === history.height);
         history.setSize(w, h);
+        previous.value = history.texture;
         input.setResolutionScale(scale);
       }
       output.render();
-      if (history) renderer.copyTextureToTexture(input.value, history.texture);
+      // Both inputs have the same half-float layout. Reuse the old target
+      // only after the upscaler has finished sampling this frame.
+      if (history) [history, input.renderTarget] = [input.renderTarget, history];
     },
   };
 }
