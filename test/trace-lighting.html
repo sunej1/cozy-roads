@@ -30,7 +30,7 @@ import { fogSunResponse, fogTransmission, reflectionAir, scatteredBeam, scattere
 import { makeSky, skyEnvironment } from '../src/landscape.js';
 import { terrainReflections } from '../src/trace-horizon.js';
 import { glossyLobe, paneOptics, vehicleReflection } from '../src/trace-gloss.js';
-import { PAVEMENT_LAYER, SNOW_LAYER, SMALL_PROP_LAYER, CONIFER_LAYER, TERRAIN_LAYER, BARK_LAYER, barkReceiver, barkLighting, terrainLayer, bladeHeightCode, bladeStops, pressedFlowerCorrection, coatCode, packDiffuse, unpackDiffuse, packResponse, unpackResponse, railFoldCode, railOcclusion, remainingSkyLoss } from '../src/trace-material.js';
+import { PAVEMENT_LAYER, SNOW_LAYER, SMALL_PROP_LAYER, CONIFER_LAYER, TERRAIN_LAYER, BARK_LAYER, barkReceiver, barkLighting, terrainLayer, bladeHeightCode, bladeStops, petalLighting, pressedFlowerCorrection, coatCode, packDiffuse, unpackDiffuse, packResponse, unpackResponse, railFoldCode, railOcclusion, remainingSkyLoss } from '../src/trace-material.js';
 import { makeTracePass } from '../src/trace-pass.js';
 import { connectSun, filteredWave, mirrorProjection, waterCoverage, waveNormal } from '../src/trace-water.js';
 import { cameraResponse, makeExposure } from '../src/exposure.js';
@@ -2620,6 +2620,23 @@ async function checkDiffuse(renderer) {
     const petalError = await renderer.readRenderTargetPixelsAsync(target, 0, 0, 128, 128);
     if (petalError.some(e => e > 1)) throw new Error('Petal correction changed pigment or contact');
     log('Pale petals shared attenuation without changing gold petals or positive lighting');
+    // Sky access should release grass occlusion on elevated petals,
+    // leaving stems, pressed flowers and tire contact unchanged.
+    unpack.fragmentNode = Fn(() => {
+      const light = vec3(-1, 0.25, -0.5), petal = vec3(0.4, 0.3, 0.7);
+      const stem = vec3(0.07, 0.2, 0.06);
+      const changed = petalLighting(light, petal, v.x, v.y, float(0));
+      const expected = light.add(vec3(1, 0, 0.5).mul(0.9, v.x, v.y.oneMinus()));
+      const fixed = (color, contact, pressure) =>
+        petalLighting(light, color, v.x, contact, pressure).sub(light).length();
+      return vec4(changed.sub(expected).length(), fixed(stem, v.y, float(0)),
+        fixed(petal, float(1), v.y), fixed(petal, v.y, float(1))).mul(100);
+    })();
+    unpack.needsUpdate = true;
+    new QuadMesh(unpack).render(renderer);
+    const openError = await renderer.readRenderTargetPixelsAsync(target, 0, 0, 128, 128);
+    if (openError.some(e => e > 1)) throw new Error('Open flower lighting lost stem shade, contact or bounce');
+    log('Open petals retained positive bounce, shade under trees and wheel contact');
     // Check a range of instance heights and track pressures. A side
     // normal stays perpendicular to both deformed surface tangents.
     unpack.fragmentNode = Fn(() => {

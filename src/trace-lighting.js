@@ -17,7 +17,7 @@ import { waterLighting } from './trace-water.js';
 import { makeRearLighting } from './trace-rear.js';
 import { frontEmission, headlightBounce } from './trace-lamps.js';
 import { SCATTER_RANGE, fogTransmission, reflectionAir, solarDepth, traceAir } from './trace-air.js';
-import { PAVEMENT_LAYER, SNOW_LAYER, SMALL_PROP_LAYER, BARK_LAYER, barkLighting, barkReceiver, CONIFER_LAYER, TERRAIN_LAYER, terrainLayer, bladeHeightCode, bladeLayer, bladeStops, pressedFlowerCorrection, coatCode, packDiffuse, unpackDiffuse, packResponse, unpackResponse, railFoldCode, railOcclusion, remainingSkyLoss } from './trace-material.js';
+import { PAVEMENT_LAYER, SNOW_LAYER, SMALL_PROP_LAYER, BARK_LAYER, barkLighting, barkReceiver, CONIFER_LAYER, TERRAIN_LAYER, terrainLayer, bladeHeightCode, bladeLayer, bladeStops, petalLighting, pressedFlowerCorrection, coatCode, packDiffuse, unpackDiffuse, packResponse, unpackResponse, railFoldCode, railOcclusion, remainingSkyLoss } from './trace-material.js';
 import { cameraResponse, makeExposure } from './exposure.js';
 import { smooth } from './route.js';
 import { daylight } from './climate.js';
@@ -1353,11 +1353,13 @@ export function makeTraceLighting(renderer, scene, camera, landscape, requestFra
       ground.assign(drivingCombined.and(turf.or(soil)).and(motion.z.greaterThan(0)).and(motion.w.equal(0))
         .and(surface.w.greaterThan(0)).and(surface.w.lessThan(1)).select(1, 0));
       const estimate = stops.add(bladeDetail(surface, pigment.a, motion, view.z, view)).toVar();
+      const daylightPetals = smoothstep(0.23, 0.39, sun.y)
+        .mul(landscape.night.oneMinus(), landscape.weather.rain.oneMinus(), landscape.weather.fog.oneMinus());
       // Flattened blades darken in the material already. A sparse
       // occluder can darken the whole tuft again. Only relax negative
       // exposure on the actual track, preserving contact at the tires.
       If(turf.and(drivingCombined).and(motion.w.equal(0)).and(motion.z.greaterThan(0))
-        .and(landscape.tracks.active.greaterThan(0)).and(view.z.greaterThan(-14)), () => {
+        .and(landscape.tracks.active.greaterThan(0).or(daylightPetals.greaterThan(0))).and(view.z.greaterThan(-14)), () => {
         const position = viewToWorld.mul(vec4(view, 1));
         const pressure = landscape.tracks.plantPressure(position.xz);
         const blade = bladeLayer(unpackResponse(vec3(surface.zw, pigment.a.abs())).layer);
@@ -1369,6 +1371,11 @@ export function makeTraceLighting(renderer, scene, camera, landscape, requestFra
         estimate.addAssign(gain.mul(weight, blade.select(1, 1.4), contact.oneMinus()));
         If(blade.not().and(weight.greaterThan(0)), () => {
           estimate.addAssign(pressedFlowerCorrection(stops, mean, pigment.rgb, contact).mul(weight));
+        });
+        If(blade.not().and(daylightPetals.greaterThan(0)), () => {
+          const sky = landscape.canopy.ambientAt(position.xz).mul(motion.z, daylightPetals, fade);
+          const { paint } = unpackDiffuse(pigment.rgb, base.rgb, bool(false));
+          estimate.assign(petalLighting(estimate, paint, sky, contact, pressure));
         });
       });
       result.assign(applyLightingStops(base.rgb, estimate, landscape.traceMotion));

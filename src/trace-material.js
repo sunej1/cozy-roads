@@ -133,6 +133,15 @@ export function bladeStops(alpha, normal, incident, near = null) {
   return bladeLayer(code).select(stops, 0);
 }
 
+// Petals project above the grass. A low blade's sky occlusion is less
+// representative there than it is on the green stem. Keep the direct
+// shadow in the base colour and every positive channel of the bounce.
+export function petalLighting(stops, paint, sky, contact, pressure) {
+  const petal = smoothstep(-0.01, 0.05, paint.r.max(paint.b).sub(paint.g));
+  const amount = petal.mul(0.9, sky, contact.oneMinus(), pressure.oneMinus());
+  return mix(stops, stops.max(0), amount);
+}
+
 // A grass ray often supplies all three exposure channels for a tiny
 // petal. Its dark blue pigment makes that channel unreliable on white
 // petals. Use a shared attenuation there, keeping the receiver's colour.
