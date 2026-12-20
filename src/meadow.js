@@ -29,8 +29,8 @@ function writeTuft(mesh, index, pose, dx, ds, color) {
 // Wind and plant size both fade to zero at the outer radius. Beyond
 // it every vertex lands on its root. Skip only a trailing run so the
 // remaining instances keep their order, colors and motion history.
-function trimCollapsed(group, radius) {
-  const { array, count } = group.instanceMatrix;
+function trimCollapsed(group, radius, count = group.instanceMatrix.count) {
+  const { array } = group.instanceMatrix;
   const x = Math.fround(meadowCenter.value.x), z = Math.fround(meadowCenter.value.y);
   const limit = (radius + 0.01) ** 2;
   let n = count;
@@ -242,7 +242,9 @@ export class Meadow {
       this.scene.add(group);
       flowers.push(group);
     }
-    return { mesh, flowers, cx, cs, low, hasWoods };
+    // Grass buffers reserve a whole grid. Keep the actual planting count
+    // independent of the current draw so a return trip restores every root.
+    return { mesh, planted: count, flowers, cx, cs, low, hasWoods };
   }
 
   // Forest starts can be hundreds of metres from the first visible
@@ -340,11 +342,12 @@ export class Meadow {
     }
     if (this.impostor) {
       this.impostor.flowering.value = Number(this.showFlowers);
-      for (const { mesh, cx: x, cs: s } of this.farCells.values()) {
+      for (const { mesh, planted, cx: x, cs: s } of this.farCells.values()) {
         const dx = Math.abs((x + 0.5) * FAR_CELL - car.x), ds = Math.abs((s + 0.5) * FAR_CELL - car.s);
         const half = FAR_CELL / 2;
-        mesh.visible = mesh.count > 0 && Math.hypot(Math.max(0, dx-half), Math.max(0, ds-half)) < this.impostor.range.value.y
+        mesh.visible = planted > 0 && Math.hypot(Math.max(0, dx-half), Math.max(0, ds-half)) < this.impostor.range.value.y
           && Math.hypot(dx+half, ds+half) > meadowRange.value.x;
+        if (mesh.visible) trimCollapsed(mesh, this.impostor.range.value.y, planted);
       }
     }
     const reach = meadowRange.value.y;
@@ -365,6 +368,7 @@ export class Meadow {
         const range = (low ? 3 : 6) + (group.geometry === flower.near ? 1 : 0);
         group.geometry = distance < range ? flower.near : flower.far;
       }
+      if (mesh.visible) trimCollapsed(mesh, reach, cell.planted);
       if (!cell.blades && this.leafLevels.length && d2 < (bladeRange.value.y + 8) ** 2) {
         cell.blades = this.leafGroups(cell);
       }
@@ -394,10 +398,10 @@ export class Meadow {
     }
   }
 
-  leafGroups({ mesh, cx, cs }) {
+  leafGroups({ mesh, planted, cx, cs }) {
     // Cull the detailed leaves in four-metre blocks along the view frustum.
     const buckets = Array.from({ length: 16 }, () => []);
-    for (let i = 0; i < mesh.count; i++) {
+    for (let i = 0; i < planted; i++) {
       mesh.getMatrixAt(i, tuft.matrix);
       const x = Math.min(3, Math.max(0, Math.floor((tuft.matrix.elements[12] - cx * CELL) / 4)));
       const s = Math.min(3, Math.max(0, Math.floor((-tuft.matrix.elements[14] - cs * CELL) / 4)));

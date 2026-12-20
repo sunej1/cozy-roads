@@ -88,32 +88,36 @@ test('collapsed grass and flower instances reappear without rewriting the batche
   const world = { seed: 17, centerX: () => -1000, turnoutWidth: () => 0, section: () => ({ x: -1000 }) };
   const patch = new PlaneGeometry();
   const eye = new Vector3(0, 42, 0);
-  const meadow = new Meadow(new Scene(), world, () => 40, [patch, patch, patch], eye);
+  const proxy = meadowImpostor(new Texture(), { plantPressure: () => float(0) }, { coverAt: () => float(0) });
+  const meadow = new Meadow(new Scene(), world, () => 40, [patch, patch, patch], eye, undefined, proxy);
   for (const low of [false, true]) {
-    const start = { x: 1.25, s: 2.75 };
+    const start = { x: 15, s: 15 };
     meadow.update(start, low, true);
     const saved = new Map();
-    for (const cell of meadow.cells.values()) {
-      for (const group of [...cell.flowers, ...(cell.blades ?? [])]) {
-        if (group.visible) saved.set(group, [group.count, group.instanceMatrix.version]);
-      }
+    function save(group, kind, range, planted = group.instanceMatrix.count) {
+      if (group.visible) saved.set(group, { kind, range, planted, count: group.count, version: group.instanceMatrix.version });
     }
-    const away = { x: 14, s: 15 };
+    for (const { mesh, planted, flowers, blades } of meadow.cells.values()) {
+      save(mesh, 'cards', low ? 35 : 55, planted);
+      for (const group of flowers) save(group, 'flowers', low ? 35 : 55);
+      for (const group of blades ?? []) save(group, 'blades', low ? 16 : 29);
+    }
+    for (const { mesh, planted } of meadow.farCells.values()) save(mesh, 'far', proxy.range.value.y, planted);
+    const away = { x: 0.25, s: 0.25 };
     meadow.update(away, low, true);
     const trimmed = new Set();
-    for (const [group, [before]] of saved) {
-      if (group.count >= before) continue;
-      const flower = !!group.userData.flower;
-      const range = flower ? (low ? 35 : 55) : (low ? 16 : 29);
-      const { array, count } = group.instanceMatrix;
-      for (let i = group.count; i < count; i++) {
+    for (const [group, { kind, range, planted, count }] of saved) {
+      assert.ok(group.count <= planted);
+      if (group.count >= count) continue;
+      const { array } = group.instanceMatrix;
+      for (let i = group.count; i < planted; i++) {
         assert.ok(Math.hypot(array[i*16+12] - away.x, array[i*16+14] + away.s) > range);
       }
-      trimmed.add(flower ? 'flowers' : 'blades');
+      trimmed.add(kind);
     }
-    assert.deepEqual(trimmed, new Set(['flowers', 'blades']));
+    assert.deepEqual(trimmed, new Set(['flowers', 'blades', 'cards', 'far']));
     meadow.update(start, low, true);
-    for (const [group, [count, version]] of saved) {
+    for (const [group, { count, version }] of saved) {
       assert.ok(group.visible);
       assert.equal(group.count, count);
       assert.equal(group.instanceMatrix.version, version);
