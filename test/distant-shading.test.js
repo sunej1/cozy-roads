@@ -1,6 +1,8 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import { BoxGeometry, Frustum, InstancedMesh, Matrix4, Mesh, PerspectiveCamera, Scene, Sphere, Vector3 } from 'three/webgpu';
+import { Meadow } from '../src/meadow.js';
+import { grassMaterial, flowerMaterial } from '../src/forest.js';
 import { makeHiddenFirTest, leadBackdrop, makeBackdropTest, warmLake } from '../src/distant-shading.js';
 
 test('only lakes warm reflection materials and culling is restored after the draw', () => {
@@ -40,6 +42,45 @@ test('only lakes warm reflection materials and culling is restored after the dra
   assert.equal(scene.children.length, 0);
   assert.ok(body.frustumCulled && !glass.frustumCulled && hidden.frustumCulled);
   assert.ok(lake.frustumCulled && rock.frustumCulled && !scanned.frustumCulled);
+});
+
+test('the lake prepares grass and seasonal flowers only behind the reflected eye', () => {
+  const scene = new Scene(), camera = new PerspectiveCamera(), lake = new Mesh();
+  const meadow = new Meadow(scene, { seed: 42 }, () => 0);
+  const landscape = {
+    waterStrips: new Map([[0, lake]]),
+    water: { material: lake.material, anchor: { position: new Vector3(0, 5, 0) } },
+    chunks: new Map(), treeImpostors: { fir: new Mesh() }, meadow, winter: { value: 0 },
+  };
+  camera.position.set(20, 80, 6);
+  camera.lookAt(20, 10, -4);
+  const clear = warmLake(scene, camera, landscape);
+  const [fir, grass, flowers] = scene.children;
+  assert.equal(scene.children.length, 3);
+  assert.equal(grass.material, grassMaterial);
+  assert.equal(flowers.material, flowerMaterial);
+  assert.ok(grass.instanceColor && !flowers.instanceColor);
+  const virtualEye = new Vector3(20, -70, 6);
+  const forward = camera.getWorldDirection(new Vector3());
+  forward.y *= -1;
+  for (const mesh of [grass, flowers]) {
+    assert.ok(!camera.layers.test(mesh.layers) && mesh.layers.test(fir.layers));
+    assert.ok(!mesh.frustumCulled && mesh.receiveShadow && !mesh.castShadow);
+    const matrix = new Matrix4();
+    mesh.getMatrixAt(0, matrix);
+    assert.ok(new Vector3().setFromMatrixPosition(matrix).sub(virtualEye).dot(forward) < -190);
+  }
+  clear();
+  assert.equal(scene.children.length, 0);
+  meadow.showFlowers = false;
+  const autumn = warmLake(scene, camera, landscape);
+  assert.deepEqual(scene.children, [fir, grass]);
+  autumn();
+  landscape.winter.value = 1;
+  const winter = warmLake(scene, camera, landscape);
+  assert.deepEqual(scene.children, [fir]);
+  winter();
+  assert.equal(scene.children.length, 0);
 });
 
 test('lake warmup keeps one detached fir pipeline user and moves it behind the next camera', () => {

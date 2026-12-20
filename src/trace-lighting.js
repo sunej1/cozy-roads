@@ -1418,7 +1418,7 @@ export function makeTraceLighting(renderer, scene, camera, landscape, requestFra
   const filmExposure = full ? makeExposure(renderer, mix(base.rgb, resolved.rgb, landscape.night.max(landscape.weather.fog)), landscape.night) : null;
   const finalColor = fxaa(vec4(cameraResponse(shaded, exposure.gain, landscape.night), 1));
   const main = new RenderPipeline(renderer, finalColor);
-  let powder, cinematic, generator, shrubReady = false, grassReady = false, lakeVehicle;
+  let powder, cinematic, generator, shrubReady = false, grassReady = false, lakeVehicle, lakeSeason;
   let sampleIndex = 0;
   const background = temporal ? distantShading(renderer, scene, camera, landscape) : null;
   const horizonContext = temporal ? context({ ...beauty.contextNode.getFlowContextData(), distantTerrain: true }) : null;
@@ -1470,7 +1470,9 @@ export function makeTraceLighting(renderer, scene, camera, landscape, requestFra
     const culling = shrub?.frustumCulled;
     if (shrub) shrub.frustumCulled = false;
     try {
-      if (warm && lakeVehicle !== vehicle.id) clearLake = warmLake(scene, camera, landscape, vehicle);
+      if (warm && (lakeVehicle !== vehicle.id || lakeSeason !== landscape.season)) {
+        clearLake = warmLake(scene, camera, landscape, vehicle);
+      }
       // Use the exact view offset applied to this frame and its lake mirror.
       landscape.updateTreeShadows(camera);
       projection.value.copy(camera.projectionMatrixInverse);
@@ -1490,7 +1492,10 @@ export function makeTraceLighting(renderer, scene, camera, landscape, requestFra
       beauty.updateBefore({ renderer });
       if (shrub) shrubReady = true;
       if (clearGrass) grassReady = true;
-      if (clearLake) lakeVehicle = vehicle.id;
+      if (clearLake) {
+        lakeVehicle = vehicle.id;
+        lakeSeason = landscape.season;
+      }
     } finally {
       clearLake?.();
       clearGrass?.();

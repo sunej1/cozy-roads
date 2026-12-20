@@ -38,6 +38,7 @@ export function warmLake(scene, camera, landscape, vehicle) {
   fir.layers.set(reflected);
   fir.frustumCulled = false;
   scene.add(fir);
+  const clearMeadow = !landscape.winter?.value && landscape.meadow?.warmReflection(behind, reflected);
   const changed = [lake, outcrop, scan].filter(mesh => mesh?.frustumCulled);
   // On high ground the reflected frustum misses the entire vehicle.
   // Submit its meshes once before the drive so the first approach to
@@ -49,6 +50,7 @@ export function warmLake(scene, camera, landscape, vehicle) {
   return () => {
     for (const mesh of changed) mesh.frustumCulled = true;
     scene.remove(fir);
+    if (clearMeadow) clearMeadow();
   };
 }
 

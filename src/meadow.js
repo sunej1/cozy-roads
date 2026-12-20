@@ -16,6 +16,15 @@ const tuft = new THREE.Object3D();
 const tint = new THREE.Color();
 const plant = new THREE.Object3D();
 
+function meadowPrimer(geometry, material, layer) {
+  const mesh = new THREE.InstancedMesh(geometry, material, 1);
+  if (material !== flowerMaterial) mesh.setColorAt(0, new THREE.Color());
+  mesh.frustumCulled = false;
+  mesh.receiveShadow = true;
+  mesh.layers.set(layer);
+  return mesh;
+}
+
 function writeTuft(mesh, index, pose, dx, ds, color) {
   pose.updateMatrix();
   // Fit the root plane to the hillside while stems grow vertically.
@@ -256,29 +265,38 @@ export class Meadow {
   // warms up, behind the camera and outside the entire growth radius.
   warmGrass(camera) {
     const behind = camera.getWorldDirection(new THREE.Vector3()).multiplyScalar(-200).add(camera.position);
-    const transform = new THREE.Matrix4().makeTranslation(behind.x, behind.y, behind.z);
     // Keep a detached instance of each material. Even the near blades
     // can lose their last pipeline user in dense woods or over water.
     if (!this.grassPrimers) {
       const layers = [[patch, grassMaterial], [this.leafLevels[0], bladeMaterial]];
       if (this.impostor) layers.push([this.impostor.geometry, this.impostor.material]);
-      this.grassPrimers = [];
-      for (const [geometry, material] of layers) {
-        if (!geometry) continue;
-        const mesh = new THREE.InstancedMesh(geometry, material, 1);
-        mesh.setColorAt(0, new THREE.Color());
-        mesh.frustumCulled = false;
-        mesh.receiveShadow = true;
-        mesh.layers.set(MEADOW_DETAIL_LAYER);
-        this.grassPrimers.push(mesh);
-      }
+      this.grassPrimers = layers.filter(([geometry]) => geometry)
+        .map(([geometry, material]) => meadowPrimer(geometry, material, MEADOW_DETAIL_LAYER));
     }
-    for (const mesh of this.grassPrimers) {
+    return this.submitPrimers(this.grassPrimers, behind);
+  }
+
+  // The mirror has one colour attachment and excludes individual blades.
+  // Its grass and flower pipelines differ from the main view's, even
+  // when both cameras draw the same patch.
+  warmReflection(behind, layer) {
+    this.reflectedGrass ??= meadowPrimer(patch, grassMaterial, layer);
+    const batches = [this.reflectedGrass];
+    if (this.showFlowers) {
+      this.reflectedFlowers ??= meadowPrimer(species[0].near, flowerMaterial, layer);
+      batches.push(this.reflectedFlowers);
+    }
+    return this.submitPrimers(batches, behind);
+  }
+
+  submitPrimers(batches, behind) {
+    const transform = new THREE.Matrix4().makeTranslation(behind.x, behind.y, behind.z);
+    for (const mesh of batches) {
       mesh.setMatrixAt(0, transform);
       mesh.instanceMatrix.needsUpdate = true;
       this.scene.add(mesh);
     }
-    return () => this.scene.remove(...this.grassPrimers);
+    return () => this.scene.remove(...batches);
   }
 
   setAutumn(autumn) {
