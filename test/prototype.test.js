@@ -618,6 +618,14 @@ test('meadow grass varies from two to four feet and clears sloping pavement and 
   const { Meadow } = await import('../src/meadow.js');
   const bytes = readFileSync(new URL('../assets/meadow-leaves.glb', import.meta.url));
   const { scene } = await new GLTFLoader().parseAsync(Uint8Array.from(bytes).buffer, '');
+  // visibleMeadow uses these local extents for the full range of blade detail.
+  for (const name of ['Meadow', 'MeadowMid', 'MeadowFar']) {
+    const p = scene.getObjectByName(name).geometry.attributes.position;
+    for (let i = 0; i < p.count; i++) {
+      assert.ok(Math.hypot(p.getX(i), p.getZ(i)) <= 0.82);
+      assert.ok(p.getY(i) >= -0.05 && p.getY(i) <= 0.65);
+    }
+  }
   const blades = scene.getObjectByName('Meadow').geometry;
   const centerX = s => 0.52 * s;
   const turnoutWidth = s => 3 + 2 * Math.sin(s / 7);

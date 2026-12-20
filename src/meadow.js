@@ -54,42 +54,66 @@ function trimCollapsed(group, radius, count = group.instanceMatrix.count) {
 
 // Planting transforms never change. The main camera can draw a compact
 // copy while the lake retains the whole patch and its original IDs.
-const flowerViews = new WeakMap();
-// At either detail level the plant fits within 0.84 m of its root. The
+const plantViews = new WeakMap();
+// At either detail level a flower fits within 0.84 m of its root. The
 // largest neighbouring stem scales by 1.20 × 1.12. Track pressure only
 // shortens the growth axis and adds up to 0.28 m sideways. Wind adds
 // at most 0.36 m, leaving over 0.2 m of clearance.
 const flowerBound = new THREE.Sphere(new THREE.Vector3(), 2);
-export function visibleFlowers(batch, view, layer) {
+const bladeBound = new THREE.Sphere();
+export function visibleMeadow(batch, view, layer) {
   if (!batch.visible || !batch.count || !view.intersectsObject(batch)) return;
-  let record = flowerViews.get(batch);
+  const blade = batch.material === bladeMaterial;
+  let record = plantViews.get(batch);
   if (!record) {
     const copy = new THREE.InstancedMesh(batch.geometry, batch.material, batch.instanceMatrix.count);
     copy.boundingSphere = batch.boundingSphere;
+    if (blade) copy.instanceColor = batch.instanceColor.clone();
     copy.layers.set(layer);
     copy.receiveShadow = batch.receiveShadow;
     copy.matrixAutoUpdate = false;
     batch.parent.add(copy);
     record = { batch, copy, ids: new Int32Array(batch.instanceMatrix.count).fill(-1) };
-    flowerViews.set(batch, record);
+    plantViews.set(batch, record);
   }
   const { copy, ids } = record;
   copy.geometry = batch.geometry;
   const src = batch.instanceMatrix.array;
   const cx = Math.fround(meadowCenter.value.x), cz = Math.fround(meadowCenter.value.y);
-  const reach2 = (meadowRange.value.y + 0.01) ** 2;
+  const range = blade ? bladeRange.value : meadowRange.value;
+  const reach2 = (range.y + 0.01) ** 2;
+  const bound = blade ? bladeBound : flowerBound;
   let n = 0, dirty = false;
   for (let i = 0; i < batch.count; i++) {
-    const root = flowerBound.center.fromArray(src, i * 16 + 12);
-    if ((root.x - cx) ** 2 + (root.z - cz) ** 2 > reach2 || !view.intersectsSphere(flowerBound)) continue;
+    const m = i * 16;
+    const root = bound.center.fromArray(src, m + 12);
+    const d2 = (root.x - cx) ** 2 + (root.z - cz) ** 2;
+    if (d2 > reach2) continue;
+    if (blade) {
+      // Local XZ radius < 0.82 m, Y in [-0.05, 0.65]. The first
+      // and third matrix columns include the slope of the root plane.
+      // Allow 0.22 m of sideways flattening plus a full gust. All
+      // displacements fade together, including wind and track bend.
+      const fade = 1 - smooth(range.x, range.y, Math.sqrt(d2));
+      const height = src[m + 5];
+      const side = 0.82 * Math.sqrt(src[m] ** 2 + src[m + 2] ** 2) + 0.22 + 0.27 * height;
+      const up = 0.82 * Math.sqrt(src[m + 1] ** 2 + src[m + 9] ** 2) + 0.39 * height;
+      root.y += 0.3 * height * fade;
+      bound.radius = Math.sqrt(side * side + up * up) * fade + 0.03;
+    }
+    if (!view.intersectsSphere(bound)) continue;
     if (ids[n] !== i) {
       ids[n] = i;
       copy.instanceMatrix.copyAt(n, batch.instanceMatrix, i);
+      if (blade) copy.instanceColor.copyAt(n, batch.instanceColor, i);
       dirty = true;
     }
     n++;
   }
-  if (dirty) copy.instanceMatrix.needsUpdate = true;
+  if (dirty) {
+    copy.instanceMatrix.needsUpdate = true;
+    if (blade) copy.instanceColor.needsUpdate = true;
+  }
   copy.count = n;
   copy.visible = n > 0 && n < batch.count;
   if (n < batch.count) return record;
@@ -519,17 +543,13 @@ export class Meadow {
   remove(cell) {
     this.scene.remove(cell.mesh);
     cell.mesh.dispose();
-    for (const group of cell.flowers) {
-      const record = flowerViews.get(group);
+    for (const group of [...cell.flowers, ...(cell.blades ?? [])]) {
+      const record = plantViews.get(group);
       if (record) {
         this.scene.remove(record.copy);
         record.copy.dispose();
-        flowerViews.delete(group);
+        plantViews.delete(group);
       }
-      this.scene.remove(group);
-      group.dispose();
-    }
-    for (const group of cell.blades ?? []) {
       this.scene.remove(group);
       group.dispose();
     }

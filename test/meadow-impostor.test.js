@@ -1,9 +1,9 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { InstancedMesh, Matrix4, PerspectiveCamera, PlaneGeometry, Scene, Texture, Vector2, Vector3 } from 'three/webgpu';
+import { Color, InstancedMesh, Matrix4, PerspectiveCamera, PlaneGeometry, Scene, Texture, Vector2, Vector3 } from 'three/webgpu';
 import { float } from 'three/tsl';
-import { Meadow, MEADOW_DETAIL_LAYER, visibleFlowers } from '../src/meadow.js';
-import { grassMaterial, bladeMaterial, flowerMaterial, meadowCenter, meadowRange } from '../src/forest.js';
+import { Meadow, MEADOW_DETAIL_LAYER, visibleMeadow } from '../src/meadow.js';
+import { grassMaterial, bladeMaterial, bladeRange, flowerMaterial, meadowCenter, meadowRange } from '../src/forest.js';
 import { wildflower } from '../src/wildflowers.js';
 import { meadowImpostor } from '../src/meadow-impostor.js';
 import { ROAD_EDGE } from '../src/route.js';
@@ -142,6 +142,50 @@ test('near and distant flower shapes fit the root bound with wind and tire press
   }
 });
 
+test('blade batches follow the screen edge with stable tints and an untouched source', () => {
+  const scene = new Scene(), meadow = new Meadow(scene, { seed: 42 }, () => 0);
+  const geometry = new PlaneGeometry();
+  const batch = new InstancedMesh(geometry, bladeMaterial, 5);
+  const roots = [-10, -1.6, 30, 6, 28.9];
+  roots.forEach((x, i) => {
+    const matrix = new Matrix4().makeTranslation(x, 0, 0);
+    matrix.elements[1] = 1.5;
+    batch.setMatrixAt(i, matrix);
+    batch.setColorAt(i, new Color(i, 0, 0));
+  });
+  batch.computeBoundingSphere();
+  scene.add(batch);
+  const center = meadowCenter.value.clone(), range = bladeRange.value.clone();
+  try {
+    meadowCenter.value.set(0, 0);
+    bladeRange.value.set(14, 29);
+    const draw = edge => visibleMeadow(batch, {
+      intersectsObject: () => true,
+      intersectsSphere: sphere => sphere.center.x + sphere.radius >= edge,
+    }, 5);
+    const { copy } = draw(0);
+    const colors = mesh => Array.from({ length: mesh.count }, (_, i) => mesh.instanceColor.getX(i));
+    assert.deepEqual(colors(copy), [1, 3, 4]);
+    const version = copy.instanceColor.version;
+    draw(0);
+    assert.equal(copy.instanceColor.version, version);
+    draw(5);
+    assert.deepEqual(colors(copy), [3, 4]);
+    assert.equal(copy.instanceMatrix.array[12], 6);
+    draw(29.1);
+    assert.equal(copy.visible, false);
+    draw(-20);
+    assert.deepEqual(colors(copy), [0, 1, 3, 4]);
+    assert.deepEqual(colors(batch), [0, 1, 2, 3, 4]);
+    meadow.remove({ mesh: new InstancedMesh(geometry, grassMaterial, 1), flowers: [], blades: [batch] });
+    assert.equal(scene.children.length, 0);
+  } finally {
+    meadowCenter.value.copy(center);
+    bladeRange.value.copy(range);
+    geometry.dispose();
+  }
+});
+
 test('flower culling keeps bent edge stems and leaves the full patch available for mirrors', () => {
   const scene = new Scene(), meadow = new Meadow(scene, { seed: 42 }, () => 0);
   const geometry = new PlaneGeometry();
@@ -156,7 +200,7 @@ test('flower culling keeps bent edge stems and leaves the full patch available f
   try {
     meadowCenter.value.set(0, 0);
     meadowRange.value.set(8, 15);
-    const show = edge => visibleFlowers(batch, {
+    const show = edge => visibleMeadow(batch, {
       intersectsObject: () => true,
       intersectsSphere: sphere => sphere.center.x + sphere.radius >= edge,
     }, 5);

@@ -1,4 +1,4 @@
-import { visibleFlowers } from './meadow.js';
+import { visibleMeadow } from './meadow.js';
 import { visibleCrowns } from './tree-casters.js';
 import { Box3, BufferAttribute, BufferGeometry, Color, Sphere, Frustum, InstancedMesh, BackSide, DepthTexture, HalfFloatType, Matrix4, Mesh, MeshBasicNodeMaterial, Quaternion, RenderTarget,
   RendererUtils, Vector3, Vector4 } from 'three/webgpu';
@@ -210,11 +210,12 @@ export function distantShading(renderer, scene, camera, landscape) {
   let previous, lastTime, count = 0;
   const plants = [], view = new Frustum(), matrix = new Matrix4();
   const hiddenFir = makeHiddenFirTest(view, screen, landscape.treeImpostors.fir);
-  function drawVisible(record) {
+  function drawVisible(record, reflect = true) {
     if (!record) return;
     record.mask = record.batch.layers.mask;
     plants.push(record);
-    record.batch.layers.set(reflected);
+    if (reflect) record.batch.layers.set(reflected);
+    else record.batch.layers.mask = 0;
   }
   function move(mesh, layer) {
     changed.push(mesh, mesh.layers.mask);
@@ -303,9 +304,14 @@ export function distantShading(renderer, scene, camera, landscape) {
         // Reflections need the original batches, including off-camera plants.
         for (const batch of broadleaves) drawVisible(visibleCrowns(batch, view, replay));
       }
-      if (landscape.meadow.showFlowers) {
-        for (const { flowers } of landscape.meadow.cells.values()) {
-          for (const batch of flowers) drawVisible(visibleFlowers(batch, view, replay));
+      const meadow = landscape.meadow;
+      for (const { flowers, blades } of meadow.cells.values()) {
+        if (meadow.showFlowers) {
+          for (const batch of flowers) drawVisible(visibleMeadow(batch, view, replay));
+        }
+        if (blades) {
+          // The mirror uses cards and never draws individual blades.
+          for (const batch of blades) drawVisible(visibleMeadow(batch, view, replay), false);
         }
       }
       camera.layers.enable(replay);
