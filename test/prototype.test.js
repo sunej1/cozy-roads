@@ -1329,6 +1329,30 @@ test('the route climbs sustained mountain passes, crests between peaks and desce
   }
 });
 
+test('each nearby boulder has independent view and shadow bounds without duplicating its proxy', async () => {
+  const { BoxGeometry, MeshBasicMaterial, Matrix4, Vector3 } = await import('three/webgpu');
+  const world = createWorld(DEFAULT_SEED), material = new MeshBasicMaterial();
+  const rockModels = [1, 2, 3].map(size => ({ geometry: new BoxGeometry(size, size, size), material }));
+  const view = {
+    world, rockModels, scene: new Scene(), chunks: new Map(), terrainRevision: 0,
+    puddles: { material }, rockMaterial: material, conifer: new BoxGeometry(),
+  };
+  WorldView.prototype.build.call(view, 0, 0, buildTerrain(world, 0));
+  const { rocks, nearStones, scanned } = view.chunks.get('0:0');
+  const matrix = new Matrix4();
+  const roots = mesh => Array.from({ length: mesh.count }, (_, i) => {
+    mesh.getMatrixAt(i, matrix);
+    return new Vector3().setFromMatrixPosition(matrix).toArray().join(',');
+  });
+  assert.deepEqual([...roots(nearStones), ...scanned.flatMap(roots)].sort(), roots(rocks).sort());
+  assert.equal(scanned.length, 6);
+  for (const [i, mesh] of scanned.entries()) {
+    assert.equal(mesh.count, 1);
+    assert.equal(mesh.geometry, rockModels[Math.floor(i / 2)].geometry);
+    assert.ok(mesh.frustumCulled && mesh.castShadow && mesh.receiveShadow);
+  }
+});
+
 test('river boulders intersect the bed and share the wake coordinates sampled on both sides of a tile seam', () => {
   const world = createWorld(), directions = new Set();
   let rocks = 0, curved = 0;

@@ -244,12 +244,6 @@ function scatter(world, tile, chunkId, band, start, scans, conifer, rockMaterial
   const treeTint = new THREE.Color();
   let planted = 0;
   let stones = 0;
-  const scanned = scans.map(({ geometry, material }) => {
-    const batch = new THREE.InstancedMesh(geometry, material, 4);
-    batch.count = 0;
-    batch.castShadow = batch.receiveShadow = true;
-    return batch;
-  });
 
   for (let i = 0; i < trees.count; i++) {
     const s = start + random() * CHUNK_LENGTH;
@@ -326,24 +320,33 @@ function scatter(world, tile, chunkId, band, start, scans, conifer, rockMaterial
   }
   largest.sort((a, b) => b[1] - a[1]);
   const nearStones = new THREE.InstancedMesh(rock, rockMaterial, 25);
-  const replaced = new Set(largest.slice(0, scanned.length * 2).map(([i]) => i));
+  // Two uses of the same scan can be a whole tile apart. Give each
+  // its own bounds for the eye, mirrors and sun, keeping the scan order
+  // used by the stationary ray scene and sharing geometry and materials.
+  const byScan = scans.map(() => []);
+  const replaced = new Set(largest.slice(0, scans.length * 2).map(([i]) => i));
   let row = 0;
   let fitted = 0;
   for (let i = 0; i < stones; i++) {
     rocks.getMatrixAt(i, dummy.matrix);
     if (replaced.has(i)) {
-      const batch = scanned[fitted++ % scanned.length];
+      const index = fitted++ % scans.length;
+      const { geometry, material } = scans[index];
+      const batch = new THREE.InstancedMesh(geometry, material, 1);
+      batch.castShadow = batch.receiveShadow = true;
       dummy.matrix.decompose(dummy.position, dummy.quaternion, dummy.scale);
       dummy.rotation.set(0, dummy.rotation.y, 0);
       dummy.scale.y = dummy.scale.x;
       dummy.updateMatrix();
-      batch.setMatrixAt(batch.count++, dummy.matrix);
+      batch.setMatrixAt(0, dummy.matrix);
+      byScan[index].push(batch);
     } else {
       rocks.getColorAt(i, mineral);
       nearStones.setMatrixAt(row, dummy.matrix);
       nearStones.setColorAt(row++, mineral);
     }
   }
+  const scanned = byScan.flat();
   nearStones.count = row;
   nearStones.castShadow = nearStones.receiveShadow = true;
 
