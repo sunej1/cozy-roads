@@ -22,7 +22,7 @@ function treeBounds(geometry, swaying) {
 // One upload per attribute, including any edits still waiting from a
 // skipped draw. A shorter visible prefix can grow again without another
 // write to the hidden slots.
-function uploadInstances(attribute, first, end) {
+export function uploadInstances(attribute, first, end) {
   const stride = attribute.itemSize;
   first *= stride;
   end *= stride;

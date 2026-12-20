@@ -207,7 +207,20 @@ test('blade batches follow the screen edge with stable tints and an untouched so
     const version = copy.instanceColor.version;
     draw(0);
     assert.equal(copy.instanceColor.version, version);
+    copy.instanceMatrix.clearUpdateRanges();
+    copy.instanceColor.clearUpdateRanges();
+    // Hide only the middle tuft, then change the first slot before a
+    // draw consumes the edits. The GPU needs both changes in one span.
+    visibleMeadow(batch, {
+      intersectsObject: () => true,
+      intersectsSphere: sphere => sphere.center.x > -2 && sphere.center.x !== 6,
+    }, 5);
+    assert.deepEqual(colors(copy), [1, 4]);
+    assert.deepEqual(copy.instanceMatrix.updateRanges, [{ start: 16, count: 16 }]);
+    assert.deepEqual(copy.instanceColor.updateRanges, [{ start: 3, count: 3 }]);
     draw(5);
+    assert.deepEqual(copy.instanceMatrix.updateRanges, [{ start: 0, count: 32 }]);
+    assert.deepEqual(copy.instanceColor.updateRanges, [{ start: 0, count: 6 }]);
     assert.deepEqual(colors(copy), [3, 4]);
     assert.equal(copy.instanceMatrix.array[12], 6);
     draw(29.1);
@@ -250,7 +263,9 @@ test('flower culling keeps bent edge stems and leaves the full patch available f
     const version = copy.instanceMatrix.version;
     show(0);
     assert.equal(copy.instanceMatrix.version, version);
+    copy.instanceMatrix.clearUpdateRanges();
     show(6.5);
+    assert.deepEqual(copy.instanceMatrix.updateRanges, [{ start: 0, count: 16 }]);
     assert.deepEqual(drawn(), [5]);
     show(9);
     assert.ok(!copy.visible);

@@ -1,4 +1,5 @@
 import * as THREE from 'three/webgpu';
+import { uploadInstances } from './tree-casters.js';
 import { grassMaterial, grassTuft, flowerMaterial, bladeMaterial, bladeRange, meadowCenter, meadowRange } from './forest.js';
 import { LANE_CENTER, noise, randomFor, ROAD_EDGE, smooth } from './route.js';
 import { wildflower } from './wildflowers.js';
@@ -83,7 +84,7 @@ export function visibleMeadow(batch, view, layer) {
   const range = blade ? bladeRange.value : meadowRange.value;
   const reach2 = (range.y + 0.01) ** 2;
   const bound = blade ? bladeBound : flowerBound;
-  let n = 0, dirty = false;
+  let n = 0, first = Infinity, end = 0;
   for (let i = 0; i < batch.count; i++) {
     const m = i * 16;
     const root = bound.center.fromArray(src, m + 12);
@@ -106,13 +107,14 @@ export function visibleMeadow(batch, view, layer) {
       ids[n] = i;
       copy.instanceMatrix.copyAt(n, batch.instanceMatrix, i);
       if (blade) copy.instanceColor.copyAt(n, batch.instanceColor, i);
-      dirty = true;
+      first = Math.min(first, n);
+      end = n + 1;
     }
     n++;
   }
-  if (dirty) {
-    copy.instanceMatrix.needsUpdate = true;
-    if (blade) copy.instanceColor.needsUpdate = true;
+  if (end) {
+    uploadInstances(copy.instanceMatrix, first, end);
+    if (blade) uploadInstances(copy.instanceColor, first, end);
   }
   copy.count = n;
   copy.visible = n > 0 && n < batch.count;
