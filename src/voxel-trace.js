@@ -1,6 +1,6 @@
 import { traceFunction } from './trace-function.js';
 import { Box3, Data3DTexture, LinearFilter, RedFormat, Triangle, Vector3 } from 'three/webgpu';
-import { uniform, Break, float, If, Loop, mix, step, texture3D, vec3, vec4 } from 'three/tsl';
+import { uniform, Break, ivec3, texture3DLoad, float, If, Loop, mix, step, texture3D, vec3, vec4 } from 'three/tsl';
 
 const SIZE = 64, EXTENT = 64, CELL = EXTENT * 2 / SIZE;
 const LEVELS = Math.log2(SIZE) + 1;
@@ -185,6 +185,44 @@ export function sunCeiling(packed, solids) {
   return -EXTENT;
 }
 
+// Project the base level along the sun onto the plane through the
+// volume centre. Use the dominant horizontal axis so the shear is
+// bounded by one. Vertical lights keep the ordinary ceiling test.
+export function bakeSunBounds(packed, solids, direction) {
+  const sun = Array.from(direction, Math.fround);
+  const alongX = Math.abs(sun[0]) >= Math.abs(sun[2]);
+  const major = alongX ? sun[0] : sun[2];
+  if (Math.abs(major) < 0.5 || Math.abs(sun[1]) > Math.abs(major)) return null;
+  const du = (alongX ? sun[2] : sun[0]) / major, dv = sun[1] / major;
+  // A trilinear sample reaches one cell either side of its centre.
+  // Include that support on both axes and 2 cm for rounding.
+  const ru = CELL * (1 + Math.abs(du)) + 0.02, rv = CELL * (1 + Math.abs(dv)) + 0.02;
+  for (let z = 0; z < SIZE; z++) {
+    for (let y = 0; y < SIZE; y++) {
+      let i = index(0, y, z) / 4;
+      for (let x = 0; x < SIZE; x++, i++) {
+        if (!packed[4*i+3] && !solids[i]) continue;
+        const axis = alongX ? x : z;
+        const w = (axis + 0.5) * CELL - EXTENT;
+        const u = ((alongX ? z : x) + 0.5) * CELL + EXTENT - w * du;
+        const v = (y + 0.5) * CELL + EXTENT - w * dv;
+        const far = major > 0 ? axis + 1 : SIZE - axis;
+        // The mip atlas leaves x=65..96, y=32..63 unused in every
+        // slice. Tile the projection there, reserving zero for empty.
+        const left = Math.max(0, Math.floor(u - ru)), right = Math.min(255, u + ru);
+        for (let b = Math.max(0, Math.floor(v - rv)); b <= Math.min(255, v + rv); b++) {
+          for (let a = left; a <= right; a++) {
+            const p = index(65 + (a & 31), 32 + (b & 31), 8 * (b >> 5) + (a >> 5));
+            packed[p] = Math.max(packed[p], far);
+            packed[p+1] = Math.max(packed[p+1], SIZE + 1 - far);
+          }
+        }
+      }
+    }
+  }
+  return sun;
+}
+
 // The packed volume is contiguous, including the coarser levels. Write
 // all depth slices together when the worker supplies a new lighting bake.
 function uploadVolume(texture, backend) {
@@ -227,7 +265,7 @@ export function makeVoxelTrace(splitTreeShadows = false, drivingCombined = null,
     });
     return value;
   };
-  const ceiling = uniform(EXTENT);
+  const ceiling = uniform(EXTENT), boundSun = uniform(new Vector3());
   const layout = { origin: 'vec3', direction: 'vec3', aperture: 'float', maxDistance: 'float', skipTrees: 'bool', return: 'vec4' };
   const makeQuery = (forSun, air, narrow = false) => traceFunction(([origin, direction, aperture, maxDistance, skipTrees]) => {
     const inv = step(0, direction).mul(2).sub(1).div(direction.abs().max(1e-7));
@@ -242,6 +280,32 @@ export function makeVoxelTrace(splitTreeShadows = false, drivingCombined = null,
     // for the final stride so its opacity stays identical.
     const stop = narrow ? direction.y.greaterThan(1e-6).select(
       ceiling.sub(origin.y).mul(inv.y).min(end), end).toVar() : end;
+    if (narrow) {
+      // A jittered disk sample or a different light must use the full
+      // interval. The projection only bounds rays parallel to this bake.
+      If(direction.equal(boundSun).all().and(boundSun.y.greaterThan(0)), () => {
+        const alongX = boundSun.x.abs().greaterThanEqual(boundSun.z.abs());
+        const major = alongX.select(boundSun.x, boundSun.z).toVar();
+        const w = alongX.select(origin.x, origin.z).toVar();
+        const minor = alongX.select(origin.z, origin.x);
+        const shear = alongX.select(boundSun.z, boundSun.x).div(major);
+        const u = minor.sub(w.mul(shear)).add(128).floor().clamp(0, 255).toInt().toVar();
+        const v = origin.y.sub(w.mul(boundSun.y.div(major))).add(128).floor().clamp(0, 255).toInt().toVar();
+        const address = ivec3(u.bitAnd(31).add(65), v.bitAnd(31).add(32), v.shiftRight(5).mul(8).add(u.shiftRight(5)));
+        const limits = texture3DLoad(volume, address).level(0).rg.mul(255).round().toVar();
+        const start = major.greaterThan(0).select(w, w.negate()).toVar();
+        const margin = EXTENT - CELL * 0.5 - 0.02;
+        const far = limits.x.mul(CELL).sub(margin).sub(start).div(major.abs());
+        stop.assign(limits.x.equal(0).select(0, stop.min(far)));
+        // Only skip whole strides from the standard start. Leave rays
+        // entering from outside the volume on their original sample grid.
+        If(t.equal(CELL * 1.25), () => {
+          const near = float(margin).sub(limits.y.mul(CELL)).sub(start).div(major.abs());
+          const step = CELL * 0.75;
+          t.addAssign(near.sub(t).div(step).floor().max(0).mul(step));
+        });
+      });
+    }
     Loop(150, () => {
       If(t.greaterThanEqual(stop).or(result.a.greaterThan(0.985)), () => { Break(); });
       // A wider mip would regroup the ground on a half-cell shift.
@@ -287,8 +351,10 @@ export function makeVoxelTrace(splitTreeShadows = false, drivingCombined = null,
       return result;
     }, layout);
   }
-  function upload(packed, solidData, top) {
+  function upload(packed, solidData, top, projection) {
     if (solids) {
+      if (projection) boundSun.value.fromArray(projection);
+      else boundSun.value.set(0, 0, 0);
       ceiling.value = top ?? sunCeiling(packed, solidData);
       solids.image.data = solidData;
       solids.needsUpdate = true;

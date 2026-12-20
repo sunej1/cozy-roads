@@ -1,6 +1,48 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { bakeVoxels, solidOpacityBytes, sunCeiling } from '../src/voxel-trace.js';
+import { daylight } from '../src/climate.js';
+import { bakeSunBounds, bakeVoxels, solidOpacityBytes, sunCeiling } from '../src/voxel-trace.js';
+
+test('sun bounds include filtered edge texels in all four directions without touching radiance mips', () => {
+  const offset = (x, y, z) => x + 127 * (y + 64 * z);
+  const cells = [[0, 0, 0], [63, 63, 63], [0, 63, 7], [40, 12, 38], [63, 4, 1], [31, 32, 34]];
+  const solids = solidOpacityBytes();
+  const base = bakeVoxels(new Float32Array());
+  for (const [i, cell] of cells.entries()) {
+    const p = offset(...cell);
+    if (i % 2) solids[p] = 1;
+    else base[4*p+3] = 1;
+  }
+  assert.equal(bakeSunBounds(base, solids, [0,1,0]), null);
+  for (const { direction } of Object.values(daylight)) {
+    const packed = base.slice();
+    const sun = bakeSunBounds(packed, solids, direction.map(x => x / Math.hypot(...direction)));
+    const axis = Math.abs(sun[0]) > Math.abs(sun[2]) ? 0 : 2;
+    const sign = Math.sign(sun[axis]);
+    // Sample all eight corners just inside the trilinear support,
+    // projecting from a point 12 metres back along the same ray.
+    for (const cell of cells) {
+      for (let corner = 0; corner < 8; corner++) {
+        const p = cell.map((n,i) => 2*n - 63 + ((corner >> i) & 1 ? 1.999 : -1.999));
+        if (p.some(x => Math.abs(x) > 64)) continue;
+        const origin = p.map((x,i) => x - 12*sun[i]);
+        const atPlane = i => Math.floor(origin[i] - origin[axis] * sun[i] / sun[axis] + 128);
+        const u = atPlane(2-axis), v = atPlane(1);
+        const k = 4 * offset(65 + u%32, 32 + v%32, 8*Math.floor(v/32) + Math.floor(u/32));
+        assert.ok(sign*p[axis] <= packed[k]*2 - 63);
+        assert.ok(sign*p[axis] >= 63 - packed[k+1]*2);
+      }
+    }
+    for (let size = 64; size; size >>= 1) {
+      for (let z = 0; z < size; z++) {
+        for (let y = 0; y < size; y++) {
+          const i = 4 * offset(128 - size*2, y, z);
+          assert.deepEqual(packed.subarray(i, i+size*4), base.subarray(i, i+size*4));
+        }
+      }
+    }
+  }
+});
 
 test('sun ceiling covers both opacity fields and the filter footprint across fresh bakes', () => {
   const packed = bakeVoxels(new Float32Array()), solids = solidOpacityBytes();

@@ -42,7 +42,8 @@ import { mistColumns, Weather } from '../src/weather.js';
 import { frontEmission, headlightBounce } from '../src/trace-lamps.js';
 import { bankDensity, bankSun } from '../src/trace-mist.js';
 import { bakeTraceScene } from '../src/trace-radiance.js';
-import { makeVoxelTrace } from '../src/voxel-trace.js';
+import { daylight } from '../src/climate.js';
+import { bakeSunBounds, bakeVoxels, makeVoxelTrace, solidOpacityBytes } from '../src/voxel-trace.js';
 
 // Run with the Vite dev server. Testing the compiled fragment shader catches
 // unexpected returns inside a march that a CPU-only volume test cannot see.
@@ -1321,6 +1322,42 @@ async function checkSun(renderer) {
       }
     }
     log('Narrow and wide sun filters match the general cone');
+    // Compare the moving bake against the original narrow query over
+    // the same terrain, including a partial canopy and finite end strides.
+    const light = uniform(new Vector3());
+    const limit = uniform(84);
+    const eye = vec3(screenUV.x.sub(0.5).mul(60), -1, screenUV.y.sub(0.5).mul(60));
+    const sunAt = skip => volume.sunTrace(eye, light, 0.0093, limit, skip).a;
+    material.fragmentNode = vec4(sunAt(false), sunAt(true), 0, 1);
+    material.needsUpdate = true;
+    const mask = solidOpacityBytes();
+    const faces = new Float32Array([...slab(4), ...slab(9), ...slab(17)]);
+    const base = bakeVoxels(faces, undefined, { solids: mask, treeStart: 1, porousStart: 1 });
+    const draw = async (bytes, projection) => {
+      volume.upload(bytes, mask, undefined, projection);
+      quad.render(renderer);
+      return renderer.readRenderTargetPixelsAsync(target, 0, 0, 4, 4);
+    };
+    let hitCount = 0;
+    for (const preset of Object.values(daylight)) {
+      light.value.fromArray(preset.direction).normalize();
+      const packed = base.slice();
+      const projection = bakeSunBounds(packed, mask, light.value.toArray());
+      for (const reach of [16.75, 84]) {
+        limit.value = reach;
+        const full = await draw(base);
+        const bounded = await draw(packed, projection);
+        hitCount += full.filter((x, i) => i % 4 === 0 && x > 0).length;
+        if (bounded.some((x, i) => x !== full[i])) throw Error('Projected shadow mismatch ' + [preset.sun, reach]);
+      }
+      // A different ray direction cannot use the baked bounds.
+      light.value.set(0,1,0);
+      const other = await draw(packed, projection);
+      const full = await draw(base);
+      if (other.some((x, i) => x !== full[i])) throw Error('Stale sunlight bounds');
+    }
+    if (!hitCount) throw Error('Sunlight test missed all blockers');
+    log('Projected sunlight matches the full interval at dawn, day, dusk and night');
     const reflect = volume.reflection((p,d,t,rgb,share) => vec3(t.mul(share).div(48),share,0));
     material.fragmentNode = reflect(vec3(0), vec3(0,1,0), 0.0093, 48, false);
     material.needsUpdate = true;

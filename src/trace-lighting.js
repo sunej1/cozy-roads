@@ -1597,7 +1597,7 @@ export function makeTraceLighting(renderer, scene, camera, landscape, requestFra
       if (pending.climate === climate && usable) {
         const data = completed;
         mesh.upload(data.mesh, data.materials, data.rangeOffset);
-        voxels.upload(data.voxels, data.solids, data.ceiling);
+        voxels.upload(data.voxels, data.solids, data.ceiling, data.projection);
         center.value.copy(pending.origin);
         bakedClimate = pending.climate;
       } else if (!hold) {
@@ -1665,7 +1665,7 @@ export function makeTraceLighting(renderer, scene, camera, landscape, requestFra
           const data = buildTraceScene(landscape, snapped, nearby, driving);
           data.light.probe = await probe;
           const result = bakeTraceScene(data);
-          mesh.upload(result.mesh, result.materials, result.rangeOffset); voxels.upload(result.voxels, result.solids, result.ceiling);
+          mesh.upload(result.mesh, result.materials, result.rangeOffset); voxels.upload(result.voxels, result.solids, result.ceiling, result.projection);
           center.value.copy(snapped); bakedClimate = climate;
         }
       }
