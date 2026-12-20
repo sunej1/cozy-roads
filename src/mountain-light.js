@@ -22,7 +22,7 @@ export function mountainLight(world, sun) {
   }
   let activeX, activeS, pending;
   const back = new Uint16Array(SIZE * SIZE);
-  function update(car, eager = false) {
+  function sweep(car, eager) {
     const x = Math.round(car.x / 1536) * 1536 - (SIZE * STEP) / 2;
     const s = Math.round(car.s / 1536) * 1536 - (SIZE * STEP) / 2;
     if (x === activeX && s === activeS) {
@@ -73,6 +73,32 @@ export function mountainLight(world, sun) {
     pending = null;
     map.needsUpdate = true;
   }
+  // The 5 × 5 texel centres around the car span four complete bilinear
+  // cells on each axis. Their minimum bounds every interpolated height
+  // in that square, provided we stay inside the map's edge fade.
+  const shade = uniform(new THREE.Vector3(0, -65504, 0));
+  function update(car, eager = false) {
+    sweep(car, eager);
+    const x = Math.floor((car.x - origin.value.x) / STEP);
+    const s = Math.floor((car.s - origin.value.y) / STEP);
+    const inset = Math.ceil(0.09 * SIZE) + 2;
+    let lowest = -65504;
+    if (Math.min(x, s, SIZE - 1 - x, SIZE - 1 - s) >= inset) {
+      lowest = Infinity;
+      for (let j = s - 2; j <= s + 2; j++) {
+        for (let i = x - 2; i <= x + 2; i++) {
+          lowest = Math.min(lowest, THREE.DataUtils.fromHalfFloat(data[j * SIZE + i]));
+        }
+      }
+    }
+    shade.value.set(origin.value.x + (x + 0.5) * STEP, lowest, -origin.value.y - (s + 0.5) * STEP);
+  }
+  function inShadow(xz, height, radius) {
+    const delta = xz.sub(shade.xz).abs();
+    // Visibility reaches zero 8 m below the blocker. Leave an extra
+    // metre at the threshold for filtered half-float rounding.
+    return delta.x.max(delta.y).lessThan(2 * STEP - radius).and(height.add(9).lessThan(shade.y));
+  }
   const snapshot = () => ({ heights: data, x: origin.value.x, s: origin.value.y, size: SIZE, step: STEP });
-  return { visibility: visibilityAt(positionWorld), visibilityAt, snapshot, update, invalidate() { activeX = undefined; pending = null; } };
+  return { visibility: visibilityAt(positionWorld), visibilityAt, inShadow, snapshot, update, invalidate() { activeX = undefined; pending = null; } };
 }

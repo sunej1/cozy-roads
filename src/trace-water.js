@@ -150,7 +150,11 @@ export function waterLighting(landscape, mesh, sunRGB, skyRGB, shadow, drivingCo
         bed.assign(mix(bed, rockAt(floor, surface, footprint).mul(tint), geometry));
       });
       const direct = vec3(0).toVar();
-      If(drop.lessThan(10).and(sunRGB.r.greaterThan(0.001)), () => {
+      // At depths below 10 m the flat-interface entry is within
+      // 10 * eta / sqrt(1 - eta²) of the floor. Three 1/6 m updates
+      // keep the final entry within 12 m. Allow another 4 m for rounding.
+      const dark = mountainLight.inShadow(floor.xz, position.y, 16);
+      If(drop.lessThan(10).and(sunRGB.r.greaterThan(0.001)).and(dark.not()), () => {
         const link = connectSun(floor.xz.sub(drift), drop, sun, clock, strength).toVar();
         const entry = vec3(floor.x.add(link.x), position.y, floor.z.add(link.y)).toVar();
         const incident = waveNormal(entry.xz.sub(drift), clock, strength);
@@ -160,21 +164,23 @@ export function waterLighting(landscape, mesh, sunRGB, skyRGB, shadow, drivingCo
         const toward = entry.sub(floor).div(link.w.max(0.0001)).toVar();
         const slope = toward.dot(surface).max(0).div(toward.y.max(0.25));
         const obstruction = float(0).toVar(), shade = float(0).toVar();
-        If(geometry.greaterThan(0), () => {
+        const entryLight = mountainLight.visibilityAt(entry).toVar();
+        If(geometry.greaterThan(0).and(entryLight.greaterThan(0)), () => {
           obstruction.assign(mesh.blocked(floor.sub(traceCenter).add(surface.mul(0.006)),
             toward, link.w.sub(0.01).max(0)).mul(geometry));
           shade.assign(shadow(entry.sub(traceCenter), up, sun, false).mul(geometry));
         });
-        const visible = mountainLight.visibilityAt(entry).mul(clouds.shadowAt(entry), shade.oneMinus());
+        const visible = entryLight.mul(clouds.shadowAt(entry), shade.oneMinus());
         direct.assign(sunRGB.mul(visible, obstruction.oneMinus(), slope, sun.y.max(0), fresnel(sun.dot(incident)).oneMinus(), focus,
           extinction.mul(link.w).exp(), smoothstep(8, 10, drop).oneMinus()));
       });
       const ambient = skyRGB.mul(surface.y.mul(0.5).add(0.5), extinction.mul(drop, 1.32).exp());
       const shade = float(0).toVar();
-      If(geometry.greaterThan(0), () => {
+      const daylight = mountainLight.visibilityAt(position).toVar();
+      If(geometry.greaterThan(0).and(daylight.greaterThan(0)), () => {
         shade.assign(shadow(local, up, sun, false).mul(geometry));
       });
-      const visible = mountainLight.visibilityAt(position).mul(clouds.shadowAt(position), shade.oneMinus()).toVar();
+      const visible = daylight.mul(clouds.shadowAt(position), shade.oneMinus()).toVar();
       const light = skyRGB.add(sunRGB.mul(visible, sun.y.max(0))).toVar();
       const haze = mix(vec3(0.035, 0.19, 0.21), vec3(0.12, 0.20, 0.14), current).mul(light);
       const diffuse = mix(haze, bed.mul(ambient.add(direct)), extinction.mul(path).exp());

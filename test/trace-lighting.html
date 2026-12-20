@@ -43,6 +43,7 @@ import { frontEmission, headlightBounce } from '../src/trace-lamps.js';
 import { bankDensity, bankSun } from '../src/trace-mist.js';
 import { bakeTraceScene } from '../src/trace-radiance.js';
 import { daylight } from '../src/climate.js';
+import { mountainLight } from '../src/mountain-light.js';
 import { bakeSunBounds, bakeVoxels, makeVoxelTrace, solidOpacityBytes } from '../src/voxel-trace.js';
 
 // Run with the Vite dev server. Testing the compiled fragment shader catches
@@ -1271,6 +1272,37 @@ async function checkWater(renderer) {
       }
     }
     log('Moving water retained its surface reflection across cache changes');
+
+    // A single low row at the edge of the five-by-five filter support
+    // must keep the whole solve active, even when the car is in shade.
+    const ridge = mountainLight({
+      section: s => ({ x: 0, s }),
+      sampleTerrain: row => row.s === 216 ? 0 : 100,
+    }, new Vector3(-1, 0.25, 0));
+    const waterY = uniform(0), centre = uniform(new Vector2());
+    material.fragmentNode = Fn(() => {
+      const bed = screenUV.sub(0.5).mul(192).add(centre).toVar();
+      const skip = ridge.inShadow(bed, waterY, 16);
+      const link = connectSun(bed, 9.99, vec3(-1, 0.25, 0).normalize(), 4, strength).toVar();
+      const entry = bed.add(link.xy).toVar();
+      const light = ridge.visibilityAt(vec3(entry.x, waterY, entry.y));
+      return vec4(skip.select(1,0), skip.select(light,0), link.xy.length().greaterThan(12).select(1,0), 1);
+    })();
+    material.needsUpdate = true;
+    for (const [s, height, expected] of [[48,0,676], [96,0,0], [48,81,0], [48,0,676]]) {
+      ridge.update({ x: 0, s }, true);
+      centre.value.set(24, -s-24);
+      waterY.value = height;
+      quad.render(renderer);
+      const pixels = await renderer.readRenderTargetPixelsAsync(target, 0, 0, 32, 32);
+      let skipped = 0;
+      for (let i = 0; i < pixels.length; i += 4) {
+        if (pixels[i]) skipped++;
+        if (pixels[i+1] || pixels[i+2]) throw Error('Removed a lit water path or exceeded the entry radius');
+      }
+      if (skipped !== expected) throw Error('Water shadow bound ' + [s, height, skipped, expected]);
+    }
+    log('Mountain shadows retain water rays at the height and coverage boundaries');
   } finally {
     renderer.setRenderTarget(null);
     material.dispose();
