@@ -4,7 +4,7 @@ import { CLOUD_BOTTOM, CLOUD_TOP, CLOUD_LAYERS, CLOUD_SCALE_X, CLOUD_SCALE_Z, WI
 import { bankDensity, bankSun } from './trace-mist.js';
 import { mix, smooth } from './route.js';
 import { packTraceBVH, shortRayRanges, SHORT_RAY_FLOATS } from './software-trace.js';
-import { bakeVoxels, solidOpacityBytes } from './voxel-trace.js';
+import { bakeVoxels, solidOpacityBytes, sunCeiling } from './voxel-trace.js';
 
 // Sample the same texel-centered, linearly filtered visibility fields as the primary pass.
 function bilinear(map, u, v, width, repeat, layer = -1) {
@@ -286,5 +286,5 @@ export function bakeTraceScene({ triangles, treeStart = triangles.length / 12, l
   for (let i = treeStart; i < count; i++) mesh[addresses[i]+3] = -1 - mesh[addresses[i]+3];
   const solids = solidOpacityBytes();
   const voxels = bakeVoxels(triangles, undefined, { solids, treeStart, porousStart });
-  return { mesh, materials, voxels, solids, rangeOffset };
+  return { mesh, materials, voxels, solids, rangeOffset, ceiling: sunCeiling(voxels, solids) };
 }

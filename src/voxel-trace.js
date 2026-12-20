@@ -1,6 +1,6 @@
 import { traceFunction } from './trace-function.js';
 import { Box3, Data3DTexture, LinearFilter, RedFormat, Triangle, Vector3 } from 'three/webgpu';
-import { Break, float, If, Loop, mix, step, texture3D, vec3, vec4 } from 'three/tsl';
+import { uniform, Break, float, If, Loop, mix, step, texture3D, vec3, vec4 } from 'three/tsl';
 
 const SIZE = 64, EXTENT = 64, CELL = EXTENT * 2 / SIZE;
 const LEVELS = Math.log2(SIZE) + 1;
@@ -170,6 +170,21 @@ export function bakeVoxels(triangles, data = volumeBytes(), { solids, treeStart 
 
 export const solidOpacityBytes = () => new Uint8Array(WIDTH * SIZE * SIZE);
 
+// Check both opacity fields, ignoring packed mip levels to the right.
+// Linear filtering can still read the highest occupied row until the
+// centre of the next row. Leave 2 cm for rounding at that boundary.
+export function sunCeiling(packed, solids) {
+  for (let y = SIZE - 1; y >= 0; y--) {
+    for (let z = 0; z < SIZE; z++) {
+      const start = index(0, y, z) / 4;
+      for (let i = start; i < start + SIZE; i++) {
+        if (packed[i * 4 + 3] || solids[i]) return (y + 1.5) * CELL - EXTENT + 0.02;
+      }
+    }
+  }
+  return -EXTENT;
+}
+
 // The packed volume is contiguous, including the coarser levels. Write
 // all depth slices together when the worker supplies a new lighting bake.
 function uploadVolume(texture, backend) {
@@ -212,6 +227,7 @@ export function makeVoxelTrace(splitTreeShadows = false, drivingCombined = null,
     });
     return value;
   };
+  const ceiling = uniform(EXTENT);
   const layout = { origin: 'vec3', direction: 'vec3', aperture: 'float', maxDistance: 'float', skipTrees: 'bool', return: 'vec4' };
   const makeQuery = (forSun, air, narrow = false) => traceFunction(([origin, direction, aperture, maxDistance, skipTrees]) => {
     const inv = step(0, direction).mul(2).sub(1).div(direction.abs().max(1e-7));
@@ -222,8 +238,12 @@ export function makeVoxelTrace(splitTreeShadows = false, drivingCombined = null,
     const t = entry.x.max(entry.y).max(entry.z).max(CELL * 1.25).toVar();
     const result = vec4(0).toVar();
     const moment = air ? float(0).toVar() : null;
+    // End only the empty tail of upward, base-level rays. Keep 'end'
+    // for the final stride so its opacity stays identical.
+    const stop = narrow ? direction.y.greaterThan(1e-6).select(
+      ceiling.sub(origin.y).mul(inv.y).min(end), end).toVar() : end;
     Loop(150, () => {
-      If(t.greaterThanEqual(end).or(result.a.greaterThan(0.985)), () => { Break(); });
+      If(t.greaterThanEqual(stop).or(result.a.greaterThan(0.985)), () => { Break(); });
       // A wider mip would regroup the ground on a half-cell shift.
       // Limit the march stride with the footprint to avoid skipping cells.
       const footprint = aperture.mul(t).max(CELL);
@@ -267,8 +287,9 @@ export function makeVoxelTrace(splitTreeShadows = false, drivingCombined = null,
       return result;
     }, layout);
   }
-  function upload(packed, solidData) {
+  function upload(packed, solidData, top) {
     if (solids) {
+      ceiling.value = top ?? sunCeiling(packed, solidData);
       solids.image.data = solidData;
       solids.needsUpdate = true;
     }

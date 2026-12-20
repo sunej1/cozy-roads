@@ -1,6 +1,19 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { bakeVoxels, solidOpacityBytes } from '../src/voxel-trace.js';
+import { bakeVoxels, solidOpacityBytes, sunCeiling } from '../src/voxel-trace.js';
+
+test('sun ceiling covers both opacity fields and the filter footprint across fresh bakes', () => {
+  const packed = bakeVoxels(new Float32Array()), solids = solidOpacityBytes();
+  const offset = (x, y, z) => x + 127 * (y + 64 * z);
+  packed[offset(65, 31, 17) * 4 + 3] = 255; // Coarser mip, outside the base cube.
+  assert.equal(sunCeiling(packed, solids), -64);
+  packed[offset(63, 30, 63) * 4 + 3] = 1;
+  assert.equal(sunCeiling(packed, solids), -0.98);
+  solids[offset(0, 63, 0)] = 1;
+  assert.ok(sunCeiling(packed, solids) > 64);
+  bakeVoxels(new Float32Array(), packed, { solids });
+  assert.equal(sunCeiling(packed, solids), -64);
+});
 
 test('voxel tracing clips crossing triangles, filters premultiplied radiance and clears streamed geometry', () => {
   const triangles = new Float32Array([
