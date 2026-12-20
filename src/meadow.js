@@ -218,6 +218,10 @@ export class Meadow {
           tint.setRGB(bin.flowers >= n * 0.5 ? 2 : 1, 1, 1));
       });
     } else {
+      // Draw solid blades and ground before the overlapping grass cards.
+      // Their depth can reject hidden cutouts before the texture and shadow
+      // reads. Keep the cards opaque so they still write depth for the sky.
+      mesh.renderOrder = 1;
       hasWoods = this.sampleCell(cx, cs, low, blooms, (pose, dx, ds, shade) => {
         writeTuft(mesh, count++, pose, dx, ds, tint.setScalar(shade));
       });

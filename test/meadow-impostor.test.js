@@ -110,6 +110,10 @@ test('collapsed grass and flower instances reappear without rewriting the batche
       if (group.visible) saved.set(group, { kind, range, planted, count: group.count, version: group.instanceMatrix.version });
     }
     for (const { mesh, planted, flowers, blades } of meadow.cells.values()) {
+      // Cutouts should see the depth of solid blades and flowers, but
+      // still supply their own depth to later passes and reflections.
+      assert.ok(mesh.material.alphaTest > 0 && mesh.material.depthWrite && !mesh.material.transparent);
+      for (const solid of [...flowers, ...(blades ?? [])]) assert.ok(solid.renderOrder < mesh.renderOrder);
       save(mesh, 'cards', low ? 35 : 55, planted);
       for (const group of flowers) save(group, 'flowers', low ? 35 : 55);
       for (const group of blades ?? []) save(group, 'blades', low ? 16 : 29);
