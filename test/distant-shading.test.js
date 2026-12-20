@@ -91,6 +91,43 @@ test('outcrop shader remains available when its original hillside is unloaded', 
   assert.equal(scene.children.length, 0);
 });
 
+test('the last shrub and rock can unload without evicting their mirror draws', () => {
+  const scene = new Scene(), camera = new PerspectiveCamera(), lake = new Mesh();
+  const shrubs = new InstancedMesh(new BoxGeometry(), undefined, 12);
+  shrubs.setColorAt(0, new Color());
+  const scan = new Mesh(new BoxGeometry());
+  const landscape = {
+    waterStrips: new Map([[0, lake]]), rockModels: [scan],
+    water: { material: lake.material, anchor: { position: new Vector3() } },
+    chunks: new Map([[0, { outcrops: new Map(), shrubs }]]),
+    treeImpostors: { fir: new Mesh() },
+  };
+  const clear = warmLake(scene, camera, landscape);
+  const [, brush, stone] = scene.children;
+  assert.ok(brush.instanceColor && !stone.instanceColor);
+  for (const [primer, source] of [[brush, shrubs], [stone, scan]]) {
+    assert.notEqual(primer, source);
+    assert.equal(primer.material, source.material);
+    assert.equal(primer.geometry, source.geometry);
+    assert.equal(primer.count, 1);
+    assert.ok(!camera.layers.test(primer.layers) && !primer.frustumCulled && primer.receiveShadow);
+  }
+  clear();
+  landscape.chunks.clear();
+  shrubs.dispose();
+  camera.position.set(25, 10, 12);
+  const again = warmLake(scene, camera, landscape);
+  assert.equal(scene.children[1], brush);
+  assert.equal(scene.children[2], stone);
+  for (const mesh of [brush, stone]) {
+    const matrix = new Matrix4();
+    mesh.getMatrixAt(0, matrix);
+    assert.deepEqual(new Vector3().setFromMatrixPosition(matrix), new Vector3(25, -10, 212));
+  }
+  again();
+  assert.equal(scene.children.length, 0);
+});
+
 test('the lake prepares grass and seasonal flowers only behind the reflected eye', () => {
   const scene = new Scene(), camera = new PerspectiveCamera(), lake = new Mesh();
   const meadow = new Meadow(scene, { seed: 42 }, () => 0);

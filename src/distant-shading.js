@@ -24,33 +24,42 @@ function primerGeometry(surface) {
 // A lake can enter the view minutes after launch. Its first reflection
 // needs single-target versions of the rock and fir shaders, even if the
 // main view has already drawn those materials with motion and normals.
-// Submit one existing lake and rock batch of each kind during warmup.
-// The GPU still clips their geometry. The fir is mirror-only.
+// Keep a mirror-only instance for each shared layout. Otherwise unloading
+// the last visible chunk can evict the pipeline before reaching the lake.
 export function warmLake(scene, camera, landscape, vehicle) {
   const lake = [...landscape.waterStrips.values()].find(m => m?.visible && m.material === landscape.water.material);
   if (!lake) return;
-  let outcrop, scan;
-  for (const { outcrops, scanned } of landscape.chunks.values()) {
+  const water = landscape.water;
+  let outcrop;
+  for (const { outcrops, shrubs } of landscape.chunks.values()) {
     outcrop ??= [...outcrops.values()].find(p => p?.mesh.visible)?.mesh;
-    scan ??= scanned.find(m => m.visible && m.count);
-    if (outcrop && scan) break;
+    if (!water.shrubPrimer && shrubs?.instanceColor) {
+      water.shrubPrimer = new InstancedMesh(shrubs.geometry, shrubs.material, 1);
+      water.shrubPrimer.setColorAt(0, new Color());
+    }
+    if (outcrop && water.shrubPrimer) break;
   }
-  // Disposing the last instance evicts the reflection pipeline before
-  // the first real fir reaches the lake. Keep one per fir atlas.
   const atlas = landscape.treeImpostors.fir;
   const fir = atlas.reflectionPrimer ??= new InstancedMesh(atlas.geometry, atlas.material, 1);
+  if (!fir.instanceColor) fir.setColorAt(0, new Color());
+  // The scanned rocks share one material and vertex layout, without
+  // the per-instance colours used by the procedural outcrops.
+  const scan = landscape.rockModels?.[0];
+  if (scan) water.scanPrimer ??= new InstancedMesh(scan.geometry, scan.material, 1);
   const behind = camera.getWorldDirection(new Vector3()).multiplyScalar(-200).add(camera.position);
   // Reflect the point too, so it stays behind the virtual camera even
   // if the real camera is looking straight down into the lake.
-  behind.y = 2 * landscape.water.anchor.position.y - behind.y;
-  fir.setMatrixAt(0, new Matrix4().makeTranslation(behind.x, behind.y, behind.z));
-  fir.instanceMatrix.needsUpdate = true;
-  if (!fir.instanceColor) fir.setColorAt(0, new Color());
-  fir.receiveShadow = true;
-  fir.layers.set(reflected);
-  fir.frustumCulled = false;
-  scene.add(fir);
-  const water = landscape.water;
+  behind.y = 2 * water.anchor.position.y - behind.y;
+  const transform = new Matrix4().makeTranslation(behind.x, behind.y, behind.z);
+  const primers = [fir, water.shrubPrimer, water.scanPrimer].filter(Boolean);
+  for (const mesh of primers) {
+    mesh.setMatrixAt(0, transform);
+    mesh.instanceMatrix.needsUpdate = true;
+    mesh.receiveShadow = true;
+    mesh.layers.set(reflected);
+    mesh.frustumCulled = false;
+    scene.add(mesh);
+  }
   if (water.lowMaterial) {
     water.streamPrimer ??= new Mesh(primerGeometry(lake.geometry), water.lowMaterial);
     water.streamPrimer.frustumCulled = false;
@@ -65,7 +74,7 @@ export function warmLake(scene, camera, landscape, vehicle) {
   }
   if (water.outcropPrimer) scene.add(water.outcropPrimer);
   const clearMeadow = !landscape.winter?.value && landscape.meadow?.warmReflection(behind, reflected);
-  const changed = [lake, outcrop, scan].filter(mesh => mesh?.frustumCulled);
+  const changed = [lake, outcrop].filter(mesh => mesh?.frustumCulled);
   // On high ground the reflected frustum misses the entire vehicle.
   // Submit its meshes once before the drive so the first approach to
   // water doesn't build a new reflection pipeline for each material.
@@ -75,7 +84,7 @@ export function warmLake(scene, camera, landscape, vehicle) {
   for (const mesh of changed) mesh.frustumCulled = false;
   return () => {
     for (const mesh of changed) mesh.frustumCulled = true;
-    scene.remove(fir);
+    scene.remove(...primers);
     if (water.streamPrimer) scene.remove(water.streamPrimer);
     if (water.outcropPrimer) scene.remove(water.outcropPrimer);
     if (clearMeadow) clearMeadow();

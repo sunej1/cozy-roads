@@ -406,11 +406,15 @@ export class Meadow {
   }
 
   // The mirror has one colour attachment and excludes individual blades.
-  // Its grass and flower pipelines differ from the main view's, even
-  // when both cameras draw the same patch.
+  // The near cards, distant atlas and flowers each need a separate
+  // pipeline, even when the main camera draws the same patch.
   warmReflection(behind, layer) {
     this.reflectedGrass ??= meadowPrimer(patch, grassMaterial, layer);
     const batches = [this.reflectedGrass];
+    if (this.impostor) {
+      this.reflectedImpostor ??= meadowPrimer(this.impostor.geometry, this.impostor.material, layer);
+      batches.push(this.reflectedImpostor);
+    }
     if (this.showFlowers) {
       this.reflectedFlowers ??= meadowPrimer(species[0].near, flowerMaterial, layer);
       batches.push(this.reflectedFlowers);

@@ -9,6 +9,32 @@ import { meadowImpostor } from '../src/meadow-impostor.js';
 import { ROAD_EDGE } from '../src/route.js';
 import { gravelWidth } from '../src/terrain.js';
 
+test('lake warmup retains a separate distant grass batch for the mirror', () => {
+  const scene = new Scene();
+  const proxy = meadowImpostor(new Texture(), { plantPressure: () => float(0) }, { coverAt: () => float(0) });
+  const meadow = new Meadow(scene, { seed: 42 }, () => 0, [], undefined, undefined, proxy);
+  meadow.showFlowers = false;
+  const behind = new Vector3(0, -12, 200);
+  const clear = meadow.warmReflection(behind, 3);
+  const [near, far] = scene.children;
+  assert.deepEqual(scene.children.map(m => m.material), [grassMaterial, proxy.material]);
+  assert.equal(far.geometry, proxy.geometry);
+  assert.equal(far.layers.mask, 1 << 3);
+  assert.ok(far.instanceColor && far.receiveShadow && !far.frustumCulled);
+  clear();
+  assert.equal(scene.children.length, 0);
+  const again = meadow.warmReflection(behind.set(20, -10, 210), 3);
+  assert.equal(scene.children[0], near);
+  assert.equal(scene.children[1], far);
+  const matrix = new Matrix4();
+  far.getMatrixAt(0, matrix);
+  assert.deepEqual(new Vector3().setFromMatrixPosition(matrix), behind);
+  again();
+  assert.equal(scene.children.length, 0);
+  proxy.geometry.dispose();
+  proxy.material.dispose();
+});
+
 test('grass warmup stays behind a turned camera and reuses all three detached batches', () => {
   const scene = new Scene(), camera = new PerspectiveCamera();
   camera.position.set(20, 10, -697);
