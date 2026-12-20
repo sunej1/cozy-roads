@@ -6,7 +6,8 @@
 <script type="module">
 import { taau } from 'three/addons/tsl/display/TAAUNode.js';
 import { temporalResolve } from '../src/temporal-resolve.js';
-import { Float32BufferAttribute, CanvasTexture, UnsignedIntType, RGBAIntegerFormat, DirectionalLight, DoubleSide, OrthographicCamera, PMREMGenerator, REVISION, DepthTexture, RenderPipeline, Mesh, InstancedMesh, MeshStandardNodeMaterial, Color, Vector4, Data3DTexture, RGFormat, RepeatWrapping, PlaneGeometry, DataUtils, LinearFilter, DataTexture, RedFormat, FloatType, Vector2, PerspectiveCamera, Vector3, WebGLCoordinateSystem, Matrix4, Scene, HalfFloatType, NearestFilter, NodeMaterial, QuadMesh, RenderTarget, WebGPURenderer } from 'three/webgpu';
+import { GrassTracks } from '../src/grass-tracks.js';
+import { Object3D, Float32BufferAttribute, CanvasTexture, UnsignedIntType, RGBAIntegerFormat, DirectionalLight, DoubleSide, OrthographicCamera, PMREMGenerator, REVISION, DepthTexture, RenderPipeline, Mesh, InstancedMesh, MeshStandardNodeMaterial, Color, Vector4, Data3DTexture, RGFormat, RepeatWrapping, PlaneGeometry, DataUtils, LinearFilter, DataTexture, RedFormat, FloatType, Vector2, PerspectiveCamera, Vector3, WebGLCoordinateSystem, Matrix4, Scene, HalfFloatType, NearestFilter, NodeMaterial, QuadMesh, RenderTarget, WebGPURenderer } from 'three/webgpu';
 import { SeasonalGround, powderGradients, powderNoise } from '../src/seasonal-ground.js';
 import { velocity, rtt, context, pass, mx_noise_float, getViewPosition, cameraPosition, positionWorld, bool, float, Fn, int, ivec2, Loop, screenUV, texture, uniform, vec2, vec3, vec4 } from 'three/tsl';
 import { makeTreeImpostor } from '../src/tree-impostor.js';
@@ -3348,6 +3349,53 @@ async function readProbe(renderer, texture) {
   return pixels;
 }
 
+async function checkGrassUploads(renderer) {
+  const { backend } = renderer, { device } = backend;
+  const tracks = new GrassTracks({ centerX: () => -100, turnoutWidth: () => 0 }, backend);
+  const root = new Object3D(), tires = [{ pivot: new Object3D(), halfWidth: 0.12 }];
+  const footprint = { halfWidth: 0.8, halfLength: 2, centerZ: 0 };
+  const { width, height } = tracks.map.image;
+  const buffer = device.createBuffer({ size: tracks.data.length, usage: GPUBufferUsage.COPY_DST | GPUBufferUsage.MAP_READ });
+  async function compare() {
+    renderer.initTexture(tracks.map);
+    const encoder = device.createCommandEncoder();
+    encoder.copyTextureToBuffer({ texture: backend.get(tracks.map).texture },
+      { buffer, bytesPerRow: width * 2 }, [width, height, 1]);
+    device.queue.submit([encoder.finish()]);
+    await buffer.mapAsync(GPUMapMode.READ);
+    const pixels = new Uint8Array(buffer.getMappedRange());
+    const mismatch = pixels.findIndex((v, i) => v !== tracks.data[i]);
+    buffer.unmap();
+    if (mismatch >= 0) throw new Error('Stale grass pressure at byte ' + mismatch);
+  }
+  function move(z) {
+    root.position.z = z;
+    tracks.update(root, tires, true, { x: 0, s: 0 });
+    tracks.pressBody(root, footprint, true, 0.1);
+  }
+  try {
+    move(0);
+    await compare();
+    move(-4);
+    move(5);
+    await compare();
+    tracks.pressBody(root, footprint, false, 1);
+    await compare();
+    tracks.center(400, 400);
+    root.position.set(400, 0, 400);
+    tracks.update(root, tires, true, { x: 400, s: -400 });
+    await compare();
+    tracks.center(0, 0);
+    await compare();
+    tracks.reset();
+    await compare();
+    log('Grass pressure matched both channels after skipped draws, release, streaming and reset');
+  } finally {
+    buffer.destroy();
+    tracks.map.dispose();
+  }
+}
+
 async function checkStagedSky(renderer) {
   const sky = makeSky();
   // Keep a moving procedural sky out of this comparison. Change both
@@ -3653,6 +3701,7 @@ try {
         if (REVISION === '187') await checkStagedSky(renderer);
         await checkResolveHistory(renderer);
         await checkSceneVelocity(renderer);
+        await checkGrassUploads(renderer);
         await checkSpatialUpscaling(renderer);
         await checkSpatialHistory(renderer);
         await checkSpatialSequence(renderer);

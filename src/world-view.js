@@ -498,7 +498,7 @@ export class WorldView {
     this.distantConifer = assets.distantConifer;
     grassMaterial.map = assets.clumps;
     aspenMaterial.map = assets.spray;
-    this.tracks = new GrassTracks(world);
+    this.tracks = new GrassTracks(world, renderer?.backend);
     this.canopy = canopyShade();
     applyMeadowWind(this.tracks, this.canopy);
     const grassImpostor = meadowImpostor(assets.meadowAtlasMap, this.tracks, this.canopy);

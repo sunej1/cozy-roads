@@ -8,7 +8,7 @@ const RECOVERY = 0.65;
 
 // CPU tiles belong to the drive. The shader only needs the window around the viewer.
 export class GrassTracks {
-  constructor(world) {
+  constructor(world, backend) {
     this.world = world;
     this.bodyPixels = new Map();
     this.clock = 0;
@@ -16,7 +16,28 @@ export class GrassTracks {
     this.tiles = new Map();
     this.data = new Uint8Array(SIZE * SIZE * 2);
     this.map = new THREE.DataTexture(this.data, SIZE, SIZE, THREE.RGFormat);
+    this.firstRow = 0;
+    this.lastRow = SIZE - 1;
     this.map.minFilter = this.map.magFilter = THREE.LinearFilter;
+    if (backend?.isWebGPUBackend) {
+      // Keep the two pressure channels together. A tire or recovering
+      // footprint usually changes only a few rows of the 96 m window.
+      const bytesPerRow = SIZE * 2;
+      let uploaded;
+      this.map.source.dataReady = false;
+      this.map.onUpdate = () => {
+        const texture = backend.get(this.map).texture;
+        const partial = texture === uploaded && this.firstRow <= this.lastRow;
+        const y = partial ? this.firstRow : 0;
+        const rows = partial ? this.lastRow - y + 1 : SIZE;
+        backend.device.queue.writeTexture({ texture, origin: [0, y, 0] },
+          this.data.subarray(y * bytesPerRow, (y + rows) * bytesPerRow),
+          { bytesPerRow }, [SIZE, rows, 1]);
+        uploaded = texture;
+        this.firstRow = SIZE;
+        this.lastRow = -1;
+      };
+    }
     this.map.needsUpdate = true;
     this.origin = uniform(new THREE.Vector2());
     this.active = uniform(0);
@@ -35,13 +56,29 @@ export class GrassTracks {
     this.plantPressure = sample(true);
   }
 
+  // A new window must overwrite all old GPU rows, even if it stays
+  // empty until another tire or the chassis touches grass.
+  clearWindow() {
+    this.data.fill(0);
+    this.firstRow = 0;
+    this.lastRow = SIZE - 1;
+  }
+
+  // Accumulate edits until the renderer actually samples the map.
+  markRow(index) {
+    if (this.firstRow === 0 && this.lastRow === SIZE - 1) return;
+    const row = Math.floor(index / (SIZE * 2));
+    this.firstRow = Math.min(this.firstRow, row);
+    this.lastRow = Math.max(this.lastRow, row);
+  }
+
   reset(tiles = new Map()) {
     this.previousBody = null;
     this.bodyPixels.clear();
     this.visibleTreads = false;
     this.tiles = tiles;
     this.left = undefined;
-    this.data.fill(0);
+    this.clearWindow();
     this.wheels.length = 0;
     this.active.value = 0;
     this.map.needsUpdate = true;
@@ -55,7 +92,7 @@ export class GrassTracks {
     this.top = top;
     this.origin.value.set(left * TILE_SPAN, top * TILE_SPAN);
     if (!this.tiles.size && !this.bodyPixels.size) return;
-    this.data.fill(0);
+    this.clearWindow();
     let visible = false;
     for (let j = 0; j < TILES; j++) {
       for (let i = 0; i < TILES; i++) {
@@ -139,6 +176,7 @@ export class GrassTracks {
         const visible = this.windowIndex(i, j);
         if (visible >= 0) {
           this.data[visible] = pressure;
+          this.markRow(visible);
           changed = true;
         }
       }
@@ -180,6 +218,7 @@ export class GrassTracks {
         visible ||= pixel.value > 0;
         if (this.data[index + 1] !== pixel.value) {
           this.data[index + 1] = pixel.value;
+          this.markRow(index);
           changed = true;
         }
       }
