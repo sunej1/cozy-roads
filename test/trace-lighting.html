@@ -1284,7 +1284,22 @@ async function checkWater(renderer) {
     const incident = waveNormal(bed.add(link.xy), 4, strength);
     const ray = sun.negate().refract(incident, 1/1.333);
     const miss = vec3(link.x, 0.65, link.y).add(ray.mul(link.w)).length();
-    return vec4(link.x, link.z.mul(0.25), miss.mul(100), 1);
+    // Check the analytical derivative independently. Perturb the entry
+    // by half a millimetre each way and measure the footprint on the bed.
+    const project = delta => {
+      const n = waveNormal(bed.add(link.xy).add(delta), 4, strength);
+      const r = sun.negate().refract(n, 1/1.333).toVar();
+      return delta.add(r.xz.mul(0.65).div(r.y.negate()));
+    };
+    const column = axis => {
+      const step = axis.mul(0.0005);
+      return project(step).sub(project(step.negate())).mul(1000).toVar();
+    };
+    const dx = column(vec2(1, 0)), dz = column(vec2(0, 1));
+    const determinant = dx.x.mul(dz.y).sub(dx.y.mul(dz.x));
+    const expected = determinant.pow2().add(0.026).sqrt().reciprocal();
+    const error = link.z.sub(expected).abs().mul(10);
+    return vec4(link.x, link.z.mul(0.25), miss.mul(100), error);
   })();
   const quad = new QuadMesh(material);
   const target = new RenderTarget(32, 32, { depthBuffer: false });
@@ -1301,6 +1316,7 @@ async function checkWater(renderer) {
         }
         gain.push(pixels[i+1]);
         if (pixels[i+2] > 25) misses.push(i/4);
+        else if (pixels[i+3] > 25) throw new Error('Water focus differs by over 0.01 at ' + i/4);
       }
       const min = Math.min(...gain), max = Math.max(...gain);
       if ((!height && (min < 62 || max > 65 || misses.length)) ||

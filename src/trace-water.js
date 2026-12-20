@@ -27,19 +27,28 @@ export const waterWaves = [
   [-28.3, -16.1, 0.012], [37.4, -11.4, 0.008],
   [1.8, -18.6, 0.016], [8.9, 19.5, 0.014], [-13.2, -24.5, 0.012],
 ];
-function waveField(point, time, strength, dx, dy) {
+function waveField(point, time, strength, { dx, dy, slopes } = {}) {
   const slope = vec2(0).toVar(), variance = float(0).toVar();
   for (const [x, z, amplitude] of waterWaves) {
     const k = Math.hypot(x, z);
     // Slowly varying phase across the wave front breaks up long parallel
     // caustic lines without introducing discontinuities in the derivative.
-    const phase = point.dot(vec2(-z, x)).mul(0.17).add(time.mul(0.63));
-    const angle = point.dot(vec2(x, z)).sub(time.mul(Math.sqrt(9.81*k))).add(phase.sin().mul(1.2));
-    const wave = vec2(x, z).mul(amplitude/k, angle.sin());
-    if (dx) {
-      // Gaussian approximation to the projected pixel box. Include the
-      // derivative of the phase modulation, especially along a crest.
-      const gradient = vec2(x, z).add(vec2(-z, x).mul(phase.cos(), 0.17*1.2));
+    const phase = point.dot(vec2(-z, x)).mul(0.17).add(time.mul(0.63)).toVar();
+    const angle = point.dot(vec2(x, z)).sub(time.mul(Math.sqrt(9.81*k))).add(phase.sin().mul(1.2)).toVar();
+    const scale = vec2(x, z).mul(amplitude/k);
+    const wave = scale.mul(angle.sin());
+    if (dx || slopes) {
+      // Both the projected footprint and the refraction solver need
+      // the derivative of the phase modulation along the crest.
+      const gradient = vec2(x, z).add(vec2(-z, x).mul(phase.cos(), 0.17*1.2)).toVar();
+      if (slopes) {
+        const derivative = scale.mul(angle.cos()).toVar();
+        slopes.x.addAssign(derivative.mul(gradient.x));
+        slopes.z.addAssign(derivative.mul(gradient.y));
+        slope.addAssign(wave);
+        continue;
+      }
+      // Approximate the projected pixel box with a Gaussian.
       const weight = gradient.dot(dx).pow2().add(gradient.dot(dy).pow2()).mul(-1/24).exp().toVar();
       slope.addAssign(wave.mul(weight));
       variance.addAssign(weight.pow2().oneMinus().mul(amplitude*amplitude*0.5));
@@ -52,7 +61,7 @@ function waveField(point, time, strength, dx, dy) {
 export const waveNormal = traceFunction(([point, time, strength]) => waveField(point, time, strength).xyz,
   { point: 'vec2', time: 'float', strength: 'float', return: 'vec3' });
 
-export const filteredWave = traceFunction(([point, time, strength, dx, dy]) => waveField(point, time, strength, dx, dy),
+export const filteredWave = traceFunction(([point, time, strength, dx, dy]) => waveField(point, time, strength, { dx, dy }),
   { point: 'vec2', time: 'float', strength: 'float', dx: 'vec2', dy: 'vec2', return: 'vec4' });
 
 const bend = (source, n) => source.negate().refract(n, eta);
@@ -60,18 +69,33 @@ const offset = ray => ray.xz.div(ray.y.negate().max(0.25));
 
 // Solve for the entry point connecting a bed sample to the sun. Work in
 // offsets from the bed so the Jacobian stays accurate far along the route.
-// The 8 mm difference also smooths folds narrower than the solar footprint.
 export const connectSun = traceFunction(([bed, depth, sun, time, strength]) => {
   const entry = offset(bend(sun, up)).mul(depth).negate().toVar();
   const gain = float(1).toVar(), length = float(0).toVar();
   Loop(4, ({ i }) => {
     const q = bed.add(entry).toVar();
-    const through = point => bend(sun, waveNormal(point, time, strength));
-    const ray = through(q).toVar();
+    // Differentiate the waves at the current point in the same pass as
+    // the normal, avoiding two more evaluations per Newton step.
+    const slopes = { x: vec2(0).toVar(), z: vec2(0).toVar() };
+    const n = waveField(q, time, strength, { slopes }).xyz.toVar();
+    const ray = bend(sun, n).toVar();
     const slope = offset(ray).toVar();
+    const c = sun.dot(n).mul(eta).toVar();
+    const root = c.pow2().add(1 - eta*eta).sqrt().toVar();
+    const beta = c.sub(root).toVar();
+    const column = (axis, change) => {
+      // Differentiate normalize(), Snell refraction (-eta*sun + beta*n),
+      // then the horizontal displacement per metre of depth.
+      const v = vec3(change.x, 0, change.y);
+      const dn = v.sub(n.mul(n.dot(v))).mul(strength, n.y).toVar();
+      const dr = dn.sub(n.mul(sun.dot(dn), eta).div(root)).mul(beta).toVar();
+      const vertical = ray.y.lessThan(-0.25).select(dr.y, 0);
+      const ds = dr.xz.add(slope.mul(vertical)).div(ray.y.negate().max(0.25));
+      return axis.add(ds.mul(depth));
+    };
+    const dx = column(vec2(1, 0), slopes.x).toVar();
+    const dz = column(vec2(0, 1), slopes.z).toVar();
     const error = entry.add(slope.mul(depth)).toVar();
-    const column = axis => axis.add(offset(through(q.add(axis.mul(0.008)))).sub(slope).mul(depth, 125));
-    const dx = column(vec2(1, 0)).toVar(), dz = column(vec2(0, 1)).toVar();
     const det = dx.x.mul(dz.y).sub(dx.y.mul(dz.x)).toVar();
     If(i.lessThan(3), () => {
       // Damped inverse near a fold. Prevent a singular step from jumping to
