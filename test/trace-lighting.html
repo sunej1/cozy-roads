@@ -44,7 +44,8 @@ import { bankDensity, bankSun } from '../src/trace-mist.js';
 import { bakeTraceScene } from '../src/trace-radiance.js';
 import { daylight } from '../src/climate.js';
 import { mountainLight } from '../src/mountain-light.js';
-import { bakeSunBounds, bakeVoxels, makeVoxelTrace, solidOpacityBytes } from '../src/voxel-trace.js';
+import { reflectionCoverage } from '../src/trace-range.js';
+import { MOVING_TRACE_STEP, bakeSunBounds, bakeVoxels, makeVoxelTrace, solidOpacityBytes } from '../src/voxel-trace.js';
 
 // Run with the Vite dev server. Testing the compiled fragment shader catches
 // unexpected returns inside a march that a CPU-only volume test cannot see.
@@ -1708,6 +1709,35 @@ async function checkClosest(renderer, buffer = false) {
       if (r !== red || g !== green) throw new Error('Wrong nearest surface at ' + [height, limit, r, g]);
     }
     log('Overlapping vehicle bounds and scenery passed');
+    // The ray starts well inside the volume. Its hit enters through
+    // the upper face, then stays in both grids on a reverse shift.
+    const bounds = {
+      traceCenter: uniform(new Vector3()), traceMin: uniform(new Vector3(-62,-62,-62)),
+      traceMax: uniform(new Vector3(62,62,62)), traceMotion: uniform(1),
+    };
+    const mirror = sceneQuery(scenery.closestHit, vehicle, uniform(new Matrix4()),
+      vec3(-1,1,-1), vec3(1,3,1), 0, 0, null, p => reflectionCoverage(p, bounds, MOVING_TRACE_STEP));
+    const original = material.fragmentNode;
+    material.fragmentNode = mirror(vec3(0,4,0), vec3(0), vec3(0,1,0), 0, 60, false);
+    material.needsUpdate = true;
+    for (const [center, top, height, moving, expected] of [
+      [0,46,56,1,0], [0,54,56,1,0.5], [0,62,56,1,1], [0,46,56,0,1],
+      [0,46,40,1,1], [-16,46,40,1,1], [0,46,47,1,0.5], [-16,46,47,1,0.5],
+      [0,30,56,1,0], [0,30,24,1,1],
+    ]) {
+      bounds.traceCenter.value.y = center;
+      bounds.traceMax.value.y = top;
+      bounds.traceMotion.value = moving;
+      scenery.update(panel(height - center, 0, 1));
+      quad.render(renderer);
+      const [,green,,alpha] = await renderer.readRenderTargetPixelsAsync(target,0,0,4,4);
+      if (Math.abs(green-255*expected)>1 || green!==alpha) {
+        throw Error('Mirror coverage mismatch ' + [center,top,height,moving,expected,green,alpha]);
+      }
+    }
+    material.fragmentNode = original;
+    material.needsUpdate = true;
+    log('Mirror coverage follows reflected hits through grid swaps and reversals');
     // The ray lies in the first triangle's plane. The tiny second triangle
     // crosses the ray but falls below the determinant threshold. Neither
     // should obscure a valid panel, regardless of traversal order.

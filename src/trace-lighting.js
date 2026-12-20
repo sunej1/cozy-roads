@@ -1,7 +1,7 @@
 import { mistColumns } from './weather.js';
 import { pressedBladeNormal } from './forest.js';
 import { captureVehicle } from './trace-vehicle.js';
-import { followTraceBounds, traceCoverage, viewCoverage } from './trace-range.js';
+import { followTraceBounds, reflectionCoverage, traceCoverage, viewCoverage } from './trace-range.js';
 import { beamDepths } from './beam-depth.js';
 import { distantShading, warmLake } from './distant-shading.js';
 import { plateLight } from './plate-light.js';
@@ -47,7 +47,7 @@ function decodeNormal(v) {
 }
 
 // Secondary rays use local coordinates in both the static scenery and the moving car's frame.
-export function sceneQuery(worldTrace, vehicle, toCar, boundsMin, boundsMax, worldBias, carBias, air) {
+export function sceneQuery(worldTrace, vehicle, toCar, boundsMin, boundsMax, worldBias, carBias, air, hitCoverage) {
   const trace = traceFunction(([surface, normal, dir, spread, reach, skipTrees, stratum]) => {
     const origin = surface.add(normal.mul(worldBias)).toVar();
     const inv = dir.lessThan(0).select(vec3(-1), vec3(1)).div(dir.abs().max(1e-7));
@@ -83,7 +83,11 @@ export function sceneQuery(worldTrace, vehicle, toCar, boundsMin, boundsMax, wor
           world.rgb.assign(air(origin, dir, world.a, world.rgb, 1));
         });
       }
-      return body.add(vec4(world.rgb, found.select(1,0)).mul(body.a.oneMinus()));
+      // The cabin remains live. Fade only the premultiplied scenery
+      // behind it, leaving the remaining share for the planar mirror.
+      const scenery = vec4(world.rgb, found.select(1, 0));
+      const covered = hitCoverage ? scenery.mul(hitCoverage(origin.add(dir.mul(world.a)))) : scenery;
+      return body.add(covered.mul(body.a.oneMinus()));
     }
     const body = vec4(0).toVar();
     const limit = end.toVar();
@@ -925,12 +929,13 @@ export function makeTraceLighting(renderer, scene, camera, landscape, requestFra
   const localAir = (p, d, t, rgb, share) => transfer(p.add(center), d, t, rgb, share);
   const cabinAir = (p, d, t, rgb, share) => localAir(
     fromCar.mul(vec4(p.div(CAR_TRACE_SCALE), 1)).xyz, fromCar.mul(vec4(d, 0)).xyz, t.div(CAR_TRACE_SCALE), rgb, share);
-  const reflectionQuery = finish => sceneQuery(illuminated, { cabin: carMesh.relitCabin(shadowLoss, finish, cabinAir) },
-    toCar, min, max, 0.025, 0.025, localAir);
+  const reflectionQuery = (finish, hitCoverage) => sceneQuery(illuminated, { cabin: carMesh.relitCabin(shadowLoss, finish, cabinAir) },
+    toCar, min, max, 0.025, 0.025, localAir, hitCoverage);
   const terminal = reflectionQuery();
   const glossyCones = sceneQuery(voxels.reflection(localAir), { trace: carVoxels.reflection(cabinAir) },
     toCar, min, max, 1.25, 0.07);
-  const waterQuery = chooseQuery(terminal, glossyCones);
+  const waterTerminal = reflectionQuery(undefined, p => reflectionCoverage(p, landscape, MOVING_TRACE_STEP));
+  const waterQuery = chooseQuery(waterTerminal, glossyCones);
   const columns = temporal ? mistColumns(landscape.weather, landscape.clouds.volume, viewToWorld, projection, clip) : null;
   const filmMist = uniform(0);
   beauty.contextNode = context({

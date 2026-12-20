@@ -1,4 +1,4 @@
-import { smoothstep } from 'three/tsl';
+import { mix, smoothstep, vec3 } from 'three/tsl';
 
 const axes = ['x', 'y', 'z'];
 export const TRACE_RADIUS = 62;
@@ -34,6 +34,25 @@ export function followTraceBounds(lo, hi, center, forecast, eye, dt, moving) {
 // them the same transition width, measured along the viewing direction.
 export function viewCoverage(depth, lead) {
   return smoothstep(TRACE_RADIUS + lead - fadeWidth, TRACE_RADIUS + lead, depth).oneMinus();
+}
+
+// A mirror ray can reach a new tree while its origin stays in the middle
+// of the volume. Blend the two neighbouring grid positions at the hit.
+// Moving the centre by one cell changes the hit coordinate and the inset
+// by opposite amounts, so overlapping scenery keeps the same weight.
+export function reflectionCoverage(local, landscape, spacing) {
+  const { traceCenter, traceMin, traceMax, traceMotion } = landscape;
+  const face = (position, extent) => {
+    const cells = vec3(TRACE_RADIUS).sub(extent).max(0).div(spacing).toVar();
+    const coordinate = position.add(cells.floor().mul(spacing)).toVar();
+    // Keep the last two metres soft at the physical 64 m clip plane.
+    const clipped = p => smoothstep(TRACE_RADIUS, 64, p);
+    return mix(clipped(coordinate), clipped(coordinate.add(spacing)), smoothstep(0, 1, cells.fract()));
+  };
+  const low = face(local.negate(), traceCenter.sub(traceMin));
+  const high = face(local, traceMax.sub(traceCenter));
+  const fade = low.max(high).toVar();
+  return fade.x.max(fade.y, fade.z).mul(traceMotion).oneMinus();
 }
 
 // Use the same factor when removing the probe and adding its replacement.
