@@ -519,7 +519,7 @@ export class WorldView {
     this.airTint = uniform(new THREE.Color(0xffffff));
     this.night = uniform(0);
     this.seasonalGround = new SeasonalGround(scene, world, (s, x, lateral) => this.surfaceHeight(s, x, lateral), assets.leaf);
-    this.snow = new SnowSurface(scene, world, (s,x) => this.surfaceHeight(s,x));
+    this.snow = new SnowSurface(scene, world, (s, x, lateral) => this.surfaceHeight(s, x, lateral));
     // The snow skirt and the terrain meet at the same height. Match their
     // sky occlusion there, then transition to the raised surface's lighting.
     const snowCoverage = this.snow.material.opacityNode;

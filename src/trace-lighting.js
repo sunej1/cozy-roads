@@ -974,7 +974,13 @@ export function makeTraceLighting(renderer, scene, camera, landscape, requestFra
           const eye = viewToWorld.mul(vec4(positionViewDirection, 0)).xyz;
           const loose = attribute('snowCover', 'vec3').z.max(0).oneMinus();
           const glints = iceGlints(positionWorld.xz, normalWorld, sun, eye);
-          incident = incident.mul(snowVisibility(landscape.snow, positionWorld, sun));
+          // No amount of local snow occlusion can change a fully shaded pixel.
+          // Keep the glint derivatives outside the divergent branch.
+          const visibility = float(1).toVar();
+          If(incident.rgb.greaterThan(vec3(0)).any(), () => {
+            visibility.assign(snowVisibility(landscape.snow, positionWorld, sun, builder.renderer.backend.isWebGPUBackend));
+          });
+          incident = incident.mul(visibility);
           sunSpecular.addAssign(incident.mul(glints, loose));
         }
         const leaf = builder.material.leafCoverage;

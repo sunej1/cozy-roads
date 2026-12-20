@@ -390,6 +390,27 @@ test('the body wake lifts centerline leaves behind the bumper in either directio
   }
 });
 
+test('snow tiles read displaced vertices on both edges and the shared corner at negative coordinates', () => {
+  const slope = { ...world, centerX: s => s * 0.125, section: s => ({ x: s * 0.125 }) };
+  const snow = new SnowSurface(new THREE.Scene(), slope, (s, x, lateral) => {
+    assert.equal(lateral, x - slope.centerX(s));
+    return 1;
+  });
+  const tile = snow.tile(-2, -1);
+  // Last two vertices of each axis straddle four different snowpack tiles.
+  for (const [x, z, delta] of [[-41,-1,-40], [-40,-1,-80], [-41,0,-120], [-40,0,-160]]) {
+    snow.pack.change(x, z, delta);
+  }
+  snow.refresh(tile);
+  const { position } = tile.mesh.geometry.attributes;
+  for (let i = 0; i < position.count; i++) {
+    const x = Math.round(position.getX(i) / snow.shadowStep);
+    const z = Math.round(position.getZ(i) / snow.shadowStep);
+    assert.equal(position.getY(i), Math.fround(tile.base[i] + (tile.depth[i] + snow.pack.at(x, z) * 0.001)));
+  }
+  snow.release(tile.mesh);
+});
+
 test('sun occlusion follows pressed snow across tile seams and a moving height field', () => {
   const snow = new SnowSurface(new THREE.Scene(), world, () => 1);
   const sample = (x, z) => {

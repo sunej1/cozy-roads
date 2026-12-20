@@ -63,7 +63,7 @@ export const iceGlints = Fn(([point, normal, sun, eye]) => {
 
 // Trace the displaced surface through the same two triangles used in
 // SnowSurface.tile. Bilinear filtering would fill in the narrowest ruts.
-export function snowVisibility(snow, point, sun) {
+export function snowVisibility(snow, point, sun, gather = false) {
   const map = texture(snow.shadowHeights);
   const grid = point.xz.sub(snow.shadowOrigin).div(snow.shadowStep).toVar();
   const visibility = float(1).toVar();
@@ -72,12 +72,23 @@ export function snowVisibility(snow, point, sun) {
     const distance = float(i).add(1).mul(0.05);
     const q = grid.add(sun.xz.mul(distance.div(snow.shadowStep))).toVar();
     If(q.x.min(q.y).lessThan(0).or(q.x.max(q.y).greaterThanEqual(limit)), () => { Break(); });
-    const cell = q.floor().toIVec2();
     const t = q.fract();
-    const right = map.load(cell.add(vec2(1,0).toIVec2())).r;
-    const top = map.load(cell.add(vec2(0,1).toIVec2())).r;
     const upper = t.x.add(t.y).greaterThan(1);
-    const corner = map.load(cell.add(upper.select(1,0).toInt())).r;
+    let right, top, corner;
+    if (gather) {
+      // Aim between the four texel centers. WGSL returns (01, 11, 10, 00).
+      // Only the diagonal corner changes across the triangle boundary.
+      const h = map.gather().sample(q.floor().add(1).div(limit + 1)).toVar();
+      right = h.z;
+      top = h.x;
+      corner = upper.select(h.y, h.w);
+    } else {
+      // WebGL would emulate gather with four separate reads.
+      const cell = q.floor().toIVec2();
+      right = map.load(cell.add(vec2(1,0).toIVec2())).r;
+      top = map.load(cell.add(vec2(0,1).toIVec2())).r;
+      corner = map.load(cell.add(upper.select(1,0).toInt())).r;
+    }
     const weight = upper.select(t.yx.oneMinus(), t);
     const height = corner.add(right.sub(corner).mul(weight.x), top.sub(corner).mul(weight.y));
     const clearance = point.y.add(distance.mul(sun.y), 0.003).sub(height);

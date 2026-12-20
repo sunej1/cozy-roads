@@ -156,14 +156,15 @@ export class SnowSurface {
     this.material.colorNode = blend(fresh, color('#5b7286'), cover.z.max(0).mul(0.94)).mul(smoothstep(0.04, 0.28, cover.x).mul(0.16).add(0.84), materialColor.r);
   }
 
-  depth(x, z, base, row) {
+  depth(x, z, base, row, nextCenter = this.world.centerX(-z + 0.5)) {
     const lateral = x - row.x;
     const verge = Math.abs(lateral) - ROAD_EDGE;
     if (verge <= 0) return 0;
     const bank = row.water?.level ?? 0;
     if (base < bank + 0.04 && this.world.shoreDistance(row, lateral) > -1) return 0;
     const field = noise(x / 6.7, z / 8.2);
-    const slope = Math.hypot(this.height(-z, x + 0.5) - base, this.height(-z + 0.5, x) - base) * 2;
+    const slope = Math.hypot(this.height(-z, x + 0.5, x + 0.5 - row.x) - base,
+      this.height(-z + 0.5, x, x - nextCenter) - base) * 2;
     const berm = (1 - smooth(0.8, 2.8, verge)) * (0.08 + 0.10 * field);
     return smooth(0, 1.25, verge - 0.3 * noise(x, z / 1.4)) * (0.34 + 0.22 * field + berm) * (1 - smooth(0.56, 1.35, slope));
   }
@@ -184,7 +185,8 @@ export class SnowSurface {
       indices = [];
     for (let j = 0; j <= CELLS; j++) {
       const z = (cz * CELLS + j) * STEP,
-        row = this.world.section(-z);
+        row = this.world.section(-z),
+        nextCenter = this.world.centerX(-z + 0.5);
       for (let i = 0; i <= CELLS; i++) {
         const n = j * (CELLS + 1) + i,
           x = (cx * CELLS + i) * STEP;
@@ -192,8 +194,8 @@ export class SnowSurface {
         uv[n * 2 + 1] = j / CELLS;
         pos[3 * n] = x;
         pos[3 * n + 2] = z;
-        base[n] = this.height(-z, x);
-        depth[n] = this.depth(x, z, base[n], row);
+        base[n] = this.height(-z, x, x - row.x);
+        depth[n] = this.depth(x, z, base[n], row, nextCenter);
         shades[3 * n] = depth[n];
         shades[3 * n + 1] = noise(x / 3, z / 4);
         if (i < CELLS && j < CELLS) {
@@ -218,13 +220,22 @@ export class SnowSurface {
       g = mesh.geometry;
     const pos = g.attributes.position,
       shade = g.attributes.snowCover;
-    for (let j = 0; j <= CELLS; j++)
+    // Shared border vertices belong to the neighboring displacement tiles.
+    const here = this.pack.tiles.get(key(cx, cz));
+    const right = this.pack.tiles.get(key(cx+1, cz));
+    const below = this.pack.tiles.get(key(cx, cz+1));
+    const diagonal = this.pack.tiles.get(key(cx+1, cz+1));
+    for (let j = 0; j <= CELLS; j++) {
+      const body = j === CELLS ? below : here;
+      const border = j === CELLS ? diagonal : right;
+      const row = j === CELLS ? 0 : j * CELLS;
       for (let i = 0; i <= CELLS; i++) {
         const n = j * (CELLS + 1) + i,
-          delta = this.pack.at(cx * CELLS + i, cz * CELLS + j) * 0.001;
+          delta = ((i === CELLS ? border?.[row] : body?.[row+i]) ?? 0) * 0.001;
         pos.setY(n, base[n] + (depth[n] > 0.015 ? Math.max(0, depth[n] + delta) : -0.07));
         shade.setZ(n, clamp(-delta / Math.max(0.05, depth[n]), -1, 1));
       }
+    }
     const pixels = this.pack.treads.get(key(cx, cz));
     if (pixels && mesh.material.map.image.data !== pixels) {
       if (mesh.material !== this.material) mesh.material.map.dispose();
@@ -325,12 +336,20 @@ export class SnowSurface {
     for (let j = 0; j < SPAN; j++) for (let i = 0; i < SPAN; i++) {
       const tile = this.meshes.get(key(x0+i, z0+j));
       const { position, snowCover } = tile.mesh.geometry.attributes;
-      for (let v = 0; v <= CELLS; v++) for (let u = 0; u <= CELLS; u++) {
-        const k = v*(CELLS+1)+u;
-        const distance = Math.hypot(position.getX(k)-x, position.getZ(k)-z);
-        const thickness = snowCover.getX(k) * (1 - snowCover.getZ(k));
-        const skirt = smooth(8, 15.6, distance) * Math.max(0, thickness - 0.012);
-        data[(j*CELLS+v)*width + i*CELLS+u] = position.getY(k) - skirt;
+      for (let v = 0; v <= CELLS; v++) {
+        const row = v*(CELLS+1);
+        const dz = position.getZ(row) - z;
+        const offset = (j*CELLS+v)*width + i*CELLS;
+        for (let u = 0; u <= CELLS; u++) {
+          const k = row + u;
+          const dx = position.getX(k) - x;
+          const distance2 = dx*dx + dz*dz;
+          // Only the transition band needs a distance. Match the vertex
+          // shader's constant skirt factors on either side.
+          const edge = distance2 <= 8*8 ? 0 : distance2 >= 15.6*15.6 ? 1 : smooth(8, 15.6, Math.sqrt(distance2));
+          const thickness = snowCover.getX(k) * (1 - snowCover.getZ(k));
+          data[offset+u] = position.getY(k) - edge * Math.max(0, thickness - 0.012);
+        }
       }
     }
     this.shadowHeights.needsUpdate = true;

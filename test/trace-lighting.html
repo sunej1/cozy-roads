@@ -1003,7 +1003,13 @@ async function checkSnowShadow(renderer) {
   const snow = { shadowHeights, shadowOrigin: uniform(new Vector2(-3.2,-3.2)), shadowStep: 0.2 };
   const sun = uniform(new Vector3());
   const material = new NodeMaterial();
-  material.fragmentNode = Fn(() => vec4(vec3(snowVisibility(snow, vec3(0), sun)), 1))();
+  material.fragmentNode = Fn(() => {
+    const point = vec3(screenUV.x.mul(0.36), 0, screenUV.y.mul(0.33));
+    // Bind the sampler first. Three omits it for a load-only texture.
+    const actual = snowVisibility(snow, point, sun, renderer.backend.isWebGPUBackend);
+    const reference = snowVisibility(snow, point, sun);
+    return vec4(snowVisibility(snow, vec3(0), sun), reference, actual, 1);
+  })();
   const quad = new QuadMesh(material);
   const target = new RenderTarget(4, 4, { depthBuffer: false });
   renderer.setRenderTarget(target);
@@ -1014,6 +1020,24 @@ async function checkSnowShadow(renderer) {
       const [value] = await renderer.readRenderTargetPixelsAsync(target, 0, 0, 4, 4);
       if (value !== expected) throw new Error('Snow rim visibility ' + [x,y,value]);
     }
+    // Offset ridges in both axes exercise all four corners and both triangles.
+    heights.fill(0);
+    for (let j = 0; j < width; j++) {
+      heights[j*width + 20] = 0.06 * (j % 5);
+      heights[19*width + j] = 0.05 * (j % 6);
+    }
+    shadowHeights.needsUpdate = true;
+    const seen = new Set();
+    for (const [x, z] of [[1,0.4], [0.65,1], [-0.7,1], [1,-0.9]]) {
+      sun.value.set(x,0.24,z).normalize();
+      quad.render(renderer);
+      const samples = await renderer.readRenderTargetPixelsAsync(target, 0, 0, 4, 4);
+      for (let i = 0; i < samples.length; i += 4) {
+        seen.add(samples[i+1]);
+        if (samples[i+1] !== samples[i+2]) throw new Error('Snow shadow lookup mismatch at ' + [x,z,i]);
+      }
+    }
+    if (!seen.has(0) || !seen.has(255)) throw new Error('Missing snow shadow contrast');
     log('Snow rim occlusion at low and high sun passed');
   } finally {
     renderer.setRenderTarget(null);
