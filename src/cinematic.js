@@ -15,12 +15,17 @@ import { taau } from 'three/addons/tsl/display/TAAUNode.js';
 // Accumulate optical depth in a separate color target. Overlapping billows add in any order,
 // and the opaque scene supplies all depth, normals and motion used for temporal reconstruction.
 export function powderPipeline(renderer, camera, beauty, sceneColor, landscape, exposure = 1) {
-  return new RenderPipeline(renderer, powderComposite(camera, beauty, sceneColor, landscape, exposure));
+  const density = powderDensity(camera, beauty, landscape);
+  return new RenderPipeline(renderer, powderComposite(density, sceneColor, landscape, exposure));
 }
 
-function powderComposite(camera, beauty, sceneColor, landscape, exposure) {
+function powderDensity(camera, beauty, landscape) {
   const density = pass(landscape.seasonalGround.puffs, camera, { samples: 0, depthBuffer: false });
   density.contextNode = context({ powderDepth: () => texture(beauty.getTexture('depth'), screenUV).r });
+  return density;
+}
+
+function powderComposite(density, sceneColor, landscape, exposure) {
   const transmission = density.getTextureNode().r.negate().exp();
   const snowLight = color('#dceafa').mul(landscape.airTint, exposure);
   return vec4(mix(sceneColor.rgb, snowLight, transmission.oneMinus()), sceneColor.a);
@@ -235,7 +240,7 @@ export function cinematicFinish(renderer, camera, landscape, beauty, fogged, mot
   const spatial = new Map();
   const projection = new Matrix4();
   const pattern = [[0.125, -0.375], [0.375, 0.125], [-0.125, 0.375], [-0.375, -0.125]];
-  let powder, lastFinish, phase = 0, useSpatial = false, stabilize = false;
+  let powder, spatialDensity, lastFinish, phase = 0, useSpatial = false, stabilize = false;
   return {
     render() {
       if (useSpatial) {
@@ -243,9 +248,16 @@ export function cinematicFinish(renderer, camera, landscape, beauty, fogged, mot
         const powderKey = plain + '-powder';
         const snow = landscape.seasonalGround.puffs.count > 0 || (landscape.winter.value && !spatial.has(powderKey));
         const key = snow ? powderKey : plain;
+        // FSR blends the plume before upscaling. Match each density ray
+        // to the scene pixel and depth sample that consume it. Keep full-size
+        // density for the passes that blend at output resolution.
+        if (snow) {
+          spatialDensity ??= powderDensity(camera, beauty, landscape);
+          spatialDensity.setResolutionScale(sceneScale);
+        }
         if (!spatial.has(key)) {
           const current = vec4(cameraResponse(composite.rgb, exposure, landscape.night), 1);
-          const colour = snow ? powderComposite(camera, beauty, current, landscape, exposure) : current;
+          const colour = snow ? powderComposite(spatialDensity, current, landscape, exposure) : current;
           spatial.set(key, spatialFinish(renderer, colour, stabilize ? motion : null));
         }
         const finish = spatial.get(key);
