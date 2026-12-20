@@ -363,8 +363,19 @@ export function makeSoftwareTrace(useBuffer = false, shortRays = false) {
   }
   // Refraction needs the bed orientation and distance instead of its dry
   // cached radiance. Orient double-sided triangles towards the incoming ray.
-  function surfaceHit(origin, direction, reach) {
-    const result = intersect(origin, direction, 0, reach, true).toVar();
+  function surfaceHit(origin, direction, reach, estimate) {
+    // The interpolated depth predicts which search to try first. A hit
+    // inside the short segment is already the nearest on the full ray.
+    // Sloping beds can be deeper than predicted, so retry every miss.
+    const near = useBuffer && shortRays && estimate
+      ? ranges.greaterThan(0).and(estimate.lessThan(5)).and(float(reach).greaterThan(5)).toVar()
+      : null;
+    const result = intersect(origin, direction, 0, near ? near.select(5, reach) : reach, true).toVar();
+    if (near) {
+      If(near.and(result.x.lessThan(0)), () => {
+        result.assign(intersect(origin, direction, 0, reach, true));
+      });
+    }
     const normal = vec3(0, 1, 0).toVar(), material = vec4(0).toVar();
     If(result.x.greaterThanEqual(0), () => {
       const p = int(result.x).toVar();

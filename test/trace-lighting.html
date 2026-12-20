@@ -1807,6 +1807,30 @@ async function checkClosest(renderer, buffer = false) {
       }
     }
     log('Refracted stone material and path passed');
+    // A mesh hit at exactly five metres is outside the open short
+    // segment. Retry it just like a deeply submerged rock.
+    const estimate = uniform(1);
+    material.fragmentNode = Fn(() => {
+      const hit = scenery.surfaceHit(vec3(0), vec3(0, 1, 0), reach, estimate);
+      return vec4(hit.material.r, hit.material.a.negate(), hit.distance.div(20), hit.normal.y.negate());
+    })();
+    material.needsUpdate = true;
+    for (const [height, predicted, limit] of [[2,1,17], [5,1,17], [8,1,17], [8,8,17], [2,1,1], [18,1,17]]) {
+      const bed = bakeTraceScene({
+        triangles: new Float32Array([...panel(19,0,1), ...panel(height,0.4,0)]),
+        riverStart: 1, porousStart: 2, treeStart: 2, light: { ...light, moving: true },
+      });
+      scenery.upload(bed.mesh, bed.materials, bed.rangeOffset);
+      reach.value = limit;
+      estimate.value = predicted;
+      quad.render(renderer);
+      const pixel = await renderer.readRenderTargetPixelsAsync(target, 0, 0, 4, 4);
+      const expected = height < limit ? [102,255,255*height/20,255] : [0,0,0,0];
+      if (expected.some((value, i) => Math.abs(pixel[i]-value) > 1)) {
+        throw new Error('River depth search ' + [height, predicted, limit, ...pixel.slice(0,4)]);
+      }
+    }
+    log('Shallow river hits and deep fallback passed');
     const leaf = bakeTraceScene({ triangles: panel(1, 1, 0), treeStart: 0, leafStart: 0,
       light: { ...light, sun: [1,1,1] } });
     scenery.upload(leaf.mesh, leaf.materials);

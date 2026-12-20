@@ -135,7 +135,7 @@ export function waterLighting(landscape, mesh, sunRGB, skyRGB, shadow, drivingCo
       const path = depth.div(ray.y.negate().max(0.25)).toVar();
       const surface = vec3(0, 1, 0).toVar(), material = vec4(0).toVar();
       If(geometry.greaterThan(0), () => {
-        const hit = mesh.surfaceHit(local, ray, 17);
+        const hit = mesh.surfaceHit(local, ray, 17, path);
         If(hit.distance.greaterThan(0), () => {
           path.assign(mix(path, hit.distance, geometry));
           surface.assign(mix(up, hit.normal, geometry).normalize());
