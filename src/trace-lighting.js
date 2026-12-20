@@ -1460,7 +1460,8 @@ export function makeTraceLighting(renderer, scene, camera, landscape, requestFra
   const filmExposure = full ? makeExposure(renderer, mix(base.rgb, resolved.rgb, landscape.night.max(landscape.weather.fog)), landscape.night) : null;
   const finalColor = fxaa(vec4(cameraResponse(shaded, exposure.gain, landscape.night), 1));
   const main = new RenderPipeline(renderer, finalColor);
-  let powder, cinematic, generator, shrubReady = false, grassReady = false, lakeVehicle, lakeSeason;
+  let powder, cinematic, generator, lakeVehicle, lakeSeason;
+  let shrubReady = false, grassReady = false, flowersReady = false;
   let sampleIndex = 0;
   const background = temporal ? distantShading(renderer, scene, camera, landscape) : null;
   const horizonContext = temporal ? context({ ...beauty.contextNode.getFlowContextData(), distantTerrain: true }) : null;
@@ -1506,7 +1507,8 @@ export function makeTraceLighting(renderer, scene, camera, landscape, requestFra
       ? [...landscape.chunks.values()].find(({ shrubs: s }) => s?.visible && s.count && s.instanceColor)?.shrubs
       : null;
     // Starting immediately can supersede the preview before its first draw.
-    const clearGrass = !grassReady && temporal && useCinematic && !landscape.winter.value
+    const needGrass = !grassReady || (!flowersReady && landscape.meadow.showFlowers);
+    const clearGrass = needGrass && temporal && useCinematic && !landscape.winter.value
       ? landscape.meadow.warmGrass(camera) : null;
     let clearLake, clearReturn;
     const culling = shrub?.frustumCulled;
@@ -1534,7 +1536,10 @@ export function makeTraceLighting(renderer, scene, camera, landscape, requestFra
       if (driving && !landscape.winter.value) clearReturn = landscape.meadow.warmReturn();
       beauty.updateBefore({ renderer });
       if (shrub) shrubReady = true;
-      if (clearGrass) grassReady = true;
+      if (clearGrass) {
+        grassReady = true;
+        flowersReady ||= landscape.meadow.showFlowers;
+      }
       if (clearLake) {
         lakeVehicle = vehicle.id;
         lakeSeason = landscape.season;

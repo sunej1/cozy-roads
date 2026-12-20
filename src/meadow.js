@@ -340,7 +340,11 @@ export class Meadow {
       this.grassPrimers = layers.filter(([geometry]) => geometry)
         .map(([geometry, material]) => meadowPrimer(geometry, material, MEADOW_DETAIL_LAYER));
     }
-    return this.submitPrimers(this.grassPrimers, behind);
+    if (!this.showFlowers) return this.submitPrimers(this.grassPrimers, behind);
+    // Crossing open water can unload every flowering cell. Retain one
+    // main-view draw so the first roadside patch reuses the pipeline.
+    this.flowerPrimer ??= meadowPrimer(species[0].near, flowerMaterial, MEADOW_DETAIL_LAYER);
+    return this.submitPrimers([...this.grassPrimers, this.flowerPrimer], behind);
   }
 
   // A deep-water recovery can expose dozens of roadside batches at once.

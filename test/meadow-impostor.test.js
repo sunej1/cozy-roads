@@ -35,7 +35,7 @@ test('lake warmup retains a separate distant grass batch for the mirror', () => 
   proxy.material.dispose();
 });
 
-test('grass warmup stays behind a turned camera and reuses all three detached batches', () => {
+test('meadow warmup reuses grass behind the camera and adds flowers when the season changes', () => {
   const scene = new Scene(), camera = new PerspectiveCamera();
   camera.position.set(20, 10, -697);
   camera.lookAt(44, 9, -682);
@@ -43,6 +43,7 @@ test('grass warmup stays behind a turned camera and reuses all three detached ba
   const blades = new PlaneGeometry();
   const proxy = meadowImpostor(new Texture(), { plantPressure: () => float(0) }, { coverAt: () => float(0) });
   const meadow = new Meadow(scene, { seed: 42 }, () => 0, [blades], camera.position, undefined, proxy);
+  meadow.showFlowers = false;
   const clear = meadow.warmGrass(camera);
   const batches = scene.children.filter(m => m.isInstancedMesh);
   assert.deepEqual(batches.map(m => m.material), [grassMaterial, bladeMaterial, proxy.material]);
@@ -63,7 +64,14 @@ test('grass warmup stays behind a turned camera and reuses all three detached ba
   assert.deepEqual(scene.children, [camera]);
   const versions = batches.map(batch => batch.instanceMatrix.version);
   camera.position.x += 30;
+  meadow.showFlowers = true;
   const again = meadow.warmGrass(camera);
+  const flowers = scene.children.find(o => o.material === flowerMaterial);
+  assert.ok(flowers && !flowers.instanceColor && !flowers.frustumCulled);
+  assert.equal(flowers.layers.mask, 1 << MEADOW_DETAIL_LAYER);
+  const flowerMatrix = new Matrix4();
+  flowers.getMatrixAt(0, flowerMatrix);
+  assert.ok(new Vector3().setFromMatrixPosition(flowerMatrix).sub(camera.position).dot(forward) < -60);
   for (const [i, batch] of batches.entries()) {
     assert.equal(batch.parent, scene);
     assert.ok(batch.instanceMatrix.version > versions[i]);
@@ -71,6 +79,10 @@ test('grass warmup stays behind a turned camera and reuses all three detached ba
   again();
   assert.equal(disposed, 0);
   assert.deepEqual(scene.children, [camera]);
+  const repeat = meadow.warmGrass(camera);
+  assert.equal(flowers.parent, scene);
+  repeat();
+  assert.equal(flowers.parent, null);
   blades.dispose();
 });
 
