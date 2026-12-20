@@ -1,9 +1,45 @@
 import assert from 'node:assert/strict';
+import { readFileSync } from 'node:fs';
 import test from 'node:test';
-import { InstancedMesh, Matrix4, MeshBasicMaterial, PerspectiveCamera, Texture } from 'three/webgpu';
+import { ConeGeometry, Scene, InstancedMesh, Matrix4, MeshBasicMaterial, PerspectiveCamera, Texture } from 'three/webgpu';
 import { uniform } from 'three/tsl';
 import { makeTreeImpostor, selectTreeLOD } from '../src/tree-impostor.js';
 import { deciduousTree } from '../src/forest.js';
+import { Treeline } from '../src/treeline.js';
+import { createWorld } from '../src/world.js';
+
+test('treeline detail changes match fresh planting and keep the same GPU buffers', () => {
+  const raster = readFileSync(new URL('../assets/shuksan.u16', import.meta.url));
+  const world = createWorld(275, new Uint16Array(raster.buffer, raster.byteOffset, raster.byteLength / 2));
+  const camera = new PerspectiveCamera();
+  const canopy = new ConeGeometry(3, 12), silhouette = new ConeGeometry(2, 10);
+  const proxy = makeTreeImpostor('fir', canopy, { color: new Texture(), surface: new Texture() },
+    new MeshBasicMaterial(), uniform(0), uniform(0));
+  let lift = 0;
+  const surface = (s, x) => lift + 80 + Math.sin(s + x);
+  const trees = new Treeline(new Scene(), world, surface, silhouette, canopy, proxy);
+  const car = { x: -500, s: 6638 };
+  camera.position.set(car.x, 85, -car.s);
+  trees.update(car, true, false, camera, 900);
+  const { mesh } = trees.cells.get('-2:17');
+  assert.ok(mesh.count > 0);
+  const buffer = mesh.instanceMatrix;
+  for (const close of [true, false, true]) {
+    lift += 5;
+    const version = buffer.version;
+    trees.update(car, !close, false, camera, 900);
+    const fresh = new Treeline(new Scene(), world, surface, silhouette, canopy, proxy);
+    fresh.update(car, !close, false, camera, 900);
+    const reference = fresh.cells.get('-2:17').mesh;
+    assert.equal(trees.cells.get('-2:17').mesh.instanceMatrix, buffer);
+    assert.ok(buffer.version > version);
+    assert.deepEqual(buffer.array, reference.instanceMatrix.array);
+    assert.deepEqual(mesh.instanceColor.array, reference.instanceColor.array);
+    assert.deepEqual(mesh.boundingSphere, reference.boundingSphere);
+    assert.deepEqual(mesh.boundingBox, reference.boundingBox);
+    assert.equal(mesh.geometry, reference.geometry);
+  }
+});
 
 test('tree impostors preserve emitters and bounds and use screen size with hysteresis', () => {
   const source = deciduousTree('aspen'), camera = new PerspectiveCamera();
