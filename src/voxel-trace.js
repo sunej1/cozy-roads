@@ -16,9 +16,11 @@ const index = (x, y, z) => (x + WIDTH * (y + SIZE * z)) * 4;
 function clippedArea() {
   const first = Array.from({ length: 10 }, () => new Vector3());
   const second = first.map(() => new Vector3());
-  let input, count;
-  function clip(axis, plane, side) {
-    const output = input === first ? second : first;
+  // Two parallel cuts leave at most five vertices. Keep this polygon
+  // separate from the scratch buffers used by the Y and Z cuts.
+  const column = Array.from({ length: 5 }, () => new Vector3());
+  let input, count, slab, slabCount;
+  function clip(axis, plane, side, output = input === first ? second : first) {
     let n = 0, a = input[count - 1], d = side * (a.getComponent(axis) - plane);
     for (let j = 0; j < count; j++) {
       const b = input[j], e = side * (b.getComponent(axis) - plane);
@@ -31,13 +33,22 @@ function clippedArea() {
     count = n;
     return n >= 3;
   }
-  return (vertices, bounds, x, y, z, dominant) => {
+  function beginColumn(vertices, bounds, x) {
     // Start from the triangle itself. Clip only against planes it crosses,
     // in the original order so the area calculation rounds the same way.
     input = vertices;
     count = 3;
-    if (bounds.min.x < x && !clip(0, x, 1)) return 0;
-    if (bounds.max.x > x + 1 && !clip(0, x + 1, -1)) return 0;
+    const upper = bounds.max.x > x + 1;
+    if (bounds.min.x < x && !clip(0, x, 1, upper ? first : column)) return false;
+    if (upper && !clip(0, x + 1, -1, column)) return false;
+    slab = input;
+    slabCount = count;
+    return true;
+  }
+
+  function cellArea(bounds, y, z, dominant) {
+    input = slab;
+    count = slabCount;
     if (bounds.min.y < y && !clip(1, y, 1)) return 0;
     if (bounds.max.y > y + 1 && !clip(1, y + 1, -1)) return 0;
     if (bounds.min.z < z && !clip(2, z, 1)) return 0;
@@ -50,14 +61,15 @@ function clippedArea() {
       twice += (b.x - a.x) * (c.z - a.z) - (b.z - a.z) * (c.x - a.x);
     }
     return 0.5 * Math.abs(twice) / dominant;
-  };
+  }
+  return { beginColumn, cellArea };
 }
 
 // Pack the 3D mip chain side by side: both Three backends upload level zero of Data3DTexture.
 export function bakeVoxels(triangles, data = volumeBytes(), { solids, treeStart = Infinity, porousStart = Infinity, panes } = {}) {
   if (triangles.length % 12) throw new RangeError('Expected 12 floats per tracing triangle');
   data.fill(0);
-  const areaOf = clippedArea();
+  const { beginColumn, cellArea } = clippedArea();
   const sums = new Float32Array(4 * SIZE ** 3);
   // A post and a crown can share a cell. Accumulate non-tree coverage
   // independently so dropping the crown cannot turn the post into a wall.
@@ -103,13 +115,17 @@ export function bakeVoxels(triangles, data = volumeBytes(), { solids, treeStart 
     const x0 = Math.max(0, Math.floor(bounds.min.x)), x1 = Math.min(SIZE - 1, Math.floor(bounds.max.x));
     const z0 = Math.max(0, Math.floor(bounds.min.z)), z1 = Math.min(SIZE - 1, Math.floor(bounds.max.z));
     const y0 = Math.max(0, Math.floor(bounds.min.y)), y1 = Math.min(SIZE - 1, Math.floor(bounds.max.y));
-    for (let z = z0; z <= z1; z++) {
-      for (let x = x0; x <= x1; x++) {
+    if (y0 > y1 || z0 > z1) continue;
+    // Reuse the two X cuts across the column. Each triangle still
+    // contributes once per cell, in the same order as before.
+    for (let x = x0; x <= x1; x++) {
+      if (!beginColumn(vertices, bounds, x)) continue;
+      for (let z = z0; z <= z1; z++) {
         const h = triangle.a.y + slopeX * (x + 0.5 - triangle.a.x) + slopeZ * (z + 0.5 - triangle.a.z);
         const lo = Math.max(y0, Math.floor(h - halfSpan));
         const hi = Math.min(y1, Math.floor(h + halfSpan));
         for (let y = lo; y <= hi; y++) {
-          const area = areaOf(vertices, bounds, x, y, z, dominant);
+          const area = cellArea(bounds, y, z, dominant);
           if (area <= 1e-10) continue;
           const id = x * strides[u] + y * strides[v] + z * strides[w];
           const p = (id + Math.floor(id / SIZE) * (WIDTH - SIZE)) * 4;

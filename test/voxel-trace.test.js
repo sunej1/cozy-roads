@@ -82,6 +82,36 @@ test('voxel tracing clips crossing triangles, filters premultiplied radiance and
   assert.equal(packed.some(Boolean), false);
 });
 
+test('clipped columns retain the full face across split rows on each dominant axis', () => {
+  // A tilted square spans six columns and six rows. Every other row
+  // straddles two height cells, dividing its coverage equally.
+  for (const axis of [0, 1, 2]) {
+    const point = (x, z) => {
+      const p = [x, 0.5 + z * 0.5, z];
+      return [...p.slice(axis), ...p.slice(0, axis)];
+    };
+    const a = point(-6, -6), b = point(6, -6), c = point(6, 6), d = point(-6, 6);
+    const triangles = new Float32Array([...a, ...b, ...c, 4,0,0, ...a, ...c, ...d, 4,0,0]);
+    const solids = solidOpacityBytes();
+    const grid = bakeVoxels(triangles, undefined, { solids, porousStart: 0 });
+    const strides = [1, 127, 127 * 64];
+    for (let x = -3; x < 3; x++) {
+      for (let z = -3; z < 3; z++) {
+        const split = z % 2 !== 0;
+        const alpha = Math.round(255 * (1 - Math.exp(-Math.sqrt(1.25) * (split ? 0.25 : 0.5))));
+        for (let y = -2; y < 2; y++) {
+          const cell = [x, y, z];
+          const index = strides.reduce((sum, stride, i) => sum + stride * (32 + cell[(i + axis) % 3]), 0);
+          const expected = Math.abs(2*y - z) <= 1 ? alpha : 0;
+          assert.equal(solids[index], expected);
+          assert.equal(grid[4*index], expected);
+          assert.equal(grid[4*index+3], expected);
+        }
+      }
+    }
+  }
+});
+
 test('voxel edge cells mix clipped and contained faces by their in-bounds area', () => {
   // The outer wall cuts one square metre off the red triangle. The blue
   // triangle sits entirely inside the cell and contributes one square metre.
