@@ -1,9 +1,9 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { BoxGeometry, Color, Frustum, InstancedMesh, Matrix4, Mesh, PerspectiveCamera, Scene, Sphere, Vector3 } from 'three/webgpu';
+import { BoxGeometry, Color, Frustum, InstancedMesh, Matrix4, Mesh, PerspectiveCamera, Scene, Sphere, Vector3, Vector4 } from 'three/webgpu';
 import { Meadow } from '../src/meadow.js';
 import { grassMaterial, flowerMaterial } from '../src/forest.js';
-import { makeHiddenFirTest, leadBackdrop, makeBackdropTest, warmLake } from '../src/distant-shading.js';
+import { makeHiddenFirTest, leadBackdrop, makeBackdropTest, trimBackdrop, warmLake } from '../src/distant-shading.js';
 
 test('only lakes warm reflection materials and culling is restored after the draw', () => {
   const scene = new Scene(), camera = new PerspectiveCamera();
@@ -240,7 +240,7 @@ function rig(aspect = 2205 / 1434) {
   source.updateProjectionMatrix();
   const clip = new Matrix4().copy(source.projectionMatrix);
   const fits = makeBackdropTest();
-  return { camera, covered: () => fits(camera, source, clip, 1631, 1061) };
+  return { camera, covered: rect => fits(camera, source, clip, 1631, 1061, rect) };
 }
 
 test('distant reuse checks the current rotation before the renderer updates camera matrices', () => {
@@ -251,6 +251,33 @@ test('distant reuse checks the current rotation before the renderer updates came
   assert.ok(!covered());
   camera.rotation.y = Math.PI;
   assert.ok(!covered());
+});
+
+test('backdrop trimming aligns both ends on odd sizes and skips small targets', () => {
+  const scissor = new Vector4();
+  assert.ok(trimBackdrop({ width: 1631, height: 1061, scissor }));
+  assert.deepEqual(scissor.toArray(), [64, 32, 1504, 992]);
+  scissor.set(0, 0, 800, 450);
+  assert.ok(!trimBackdrop({ width: 800, height: 450, scissor }));
+  assert.deepEqual(scissor.toArray(), [0, 0, 800, 450]);
+});
+
+test('a cropped backdrop rejects unwritten edges for sky and near terrain', () => {
+  const rect = new Vector4(64, 32, 1504, 992);
+  for (const side of [-1, 1]) {
+    const { camera, covered } = rig();
+    camera.rotation.x = side * 0.03;
+    assert.ok(covered());
+    assert.ok(!covered(rect));
+    camera.rotation.set(0, side * 0.03, 0);
+    assert.ok(covered());
+    assert.ok(!covered(rect));
+    camera.rotation.y = side * 0.01;
+    assert.ok(covered(rect));
+    camera.position.x = -side * 5;
+    assert.ok(covered());
+    assert.ok(!covered(rect));
+  }
 });
 
 test('the backdrop follows turns in whole texels and rejects a clipped reversal', () => {

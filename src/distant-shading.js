@@ -102,13 +102,27 @@ export function leadBackdrop(source, width, turn) {
   source.projectionMatrixInverse.copy(source.projectionMatrix).invert();
 }
 
+// Skip about 1/32 of each edge without changing the projection or pixel
+// grid. Partial 32-pixel tiles changed edge colors on the M2. Align both
+// ends independently since the target size can be odd.
+export function trimBackdrop({ width, height, scissor }) {
+  const align = n => Math.round(n / 32) * 32;
+  const x = align(width / 32), y = align(height / 32);
+  if (!x || !y) return false;
+  scissor.set(x, y, align(width - x) - x, align(height - y) - y);
+  return true;
+}
+
 // Check the actual screen corners against the overscan. A fixed angle
 // misses the effect of aspect ratio, jitter and the direction of a turn.
 export function makeBackdropTest() {
   const ray = new Vector4(), shift = new Vector4(), rotation = new Matrix4();
-  return (camera, source, clip, width, height) => {
+  return (camera, source, clip, width, height, rect = null) => {
     const p = camera.projectionMatrix.elements, q = source.projectionMatrix.elements;
-    const maxX = 1 - 2 / width, maxY = 1 - 2 / height;
+    const insetX = rect ? Math.max(rect.x, width - rect.x - rect.width) : 0;
+    const insetY = rect ? Math.max(rect.y, height - rect.y - rect.height) : 0;
+    // Include a texel inside the written rectangle for bilinear filtering.
+    const maxX = 1 - 2 * (insetX + 1) / width, maxY = 1 - 2 * (insetY + 1) / height;
     rotation.makeRotationFromQuaternion(camera.quaternion);
     const eye = camera.position, from = source.position;
     shift.set(eye.x - from.x, eye.y - from.y, eye.z - from.z, 0).applyMatrix4(clip);
@@ -231,7 +245,7 @@ export function distantShading(renderer, scene, camera, landscape) {
     mesh.layers.set(layer);
   }
   const lastView = new Quaternion(), forward = new Vector3();
-  function capture(width, height, context, turn) {
+  function capture(width, height, context, turn, calm) {
     target.setSize(Math.ceil(width * overscan), Math.ceil(height * overscan));
     source.position.copy(camera.position);
     source.quaternion.copy(camera.quaternion);
@@ -241,6 +255,12 @@ export function distantShading(renderer, scene, camera, landscape) {
     source.updateProjectionMatrix();
     leadBackdrop(source, target.width, turn);
     source.updateMatrixWorld();
+    // setSize restores the full rectangle. Check the proposed trim before
+    // drawing and apply the same test to every frame that reuses it.
+    target.scissorTest = !!calm && trimBackdrop(target) && fits(camera, source,
+      matrix.multiplyMatrices(source.projectionMatrix, source.matrixWorldInverse),
+      target.width, target.height, target.scissor);
+    if (!target.scissorTest) target.scissor.set(0, 0, target.width, target.height);
     const savedContext = renderer.contextNode;
     RendererUtils.resetRendererState(renderer, state);
     try {
@@ -272,7 +292,7 @@ export function distantShading(renderer, scene, camera, landscape) {
       const redraw = previous !== version ||
         (masked && !mask.valid(landscape.chunks, camera.position)) || count >= 10 || Math.abs(time - lastTime) > 0.28 ||
         camera.position.distanceToSquared(source.position) > maxTravel * maxTravel ||
-        !fits(camera, source, clip.value, target.width, target.height);
+        !fits(camera, source, clip.value, target.width, target.height, target.scissor);
       screen.update(landscape.chunks, camera.position);
       for (const water of landscape.waterStrips.values()) {
         if (!water?.visible) continue;
@@ -293,7 +313,11 @@ export function distantShading(renderer, scene, camera, landscape) {
         sun.layers.enable(distant);
         const turn = previous === version
           ? forward.set(0, 0, -1).applyQuaternion(camera.quaternion).applyQuaternion(lastView).x : 0;
-        capture(width, height, context, turn);
+        // Restore all overscan on a turn or an early recapture. A change
+        // in direction still triggers the exact corner check every frame.
+        const calm = renderer.backend?.isWebGPUBackend && previous === version && count >= 9 &&
+          Math.abs(turn) <= 0.003 && camera.quaternion.angleTo(source.quaternion) <= 0.03;
+        capture(width, height, context, turn, calm);
         previous = version;
         lastTime = time;
         count = 0;
