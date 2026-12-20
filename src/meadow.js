@@ -253,33 +253,28 @@ export class Meadow {
   warmGrass(camera) {
     const behind = camera.getWorldDirection(new THREE.Vector3()).multiplyScalar(-200).add(camera.position);
     const transform = new THREE.Matrix4().makeTranslation(behind.x, behind.y, behind.z);
-    const meshes = [];
-    const layers = [[patch, grassMaterial], [this.leafLevels[0], bladeMaterial]];
-    // The first opening in autumn woods can expose the distant atlas
-    // before a single detailed blade reaches the camera.
-    if (this.impostor) layers.push([this.impostor.geometry, this.impostor.material]);
-    for (const [geometry, material] of layers) {
-      if (!geometry) continue;
-      // Disposing the last user of the atlas can evict its pipeline.
-      // Keep one detached instance for the lifetime of this meadow.
-      const mesh = material === this.impostor?.material
-        ? (this.atlasPrimer ??= new THREE.InstancedMesh(geometry, material, 1))
-        : new THREE.InstancedMesh(geometry, material, 1);
+    // Keep a detached instance of each material. Even the near blades
+    // can lose their last pipeline user in dense woods or over water.
+    if (!this.grassPrimers) {
+      const layers = [[patch, grassMaterial], [this.leafLevels[0], bladeMaterial]];
+      if (this.impostor) layers.push([this.impostor.geometry, this.impostor.material]);
+      this.grassPrimers = [];
+      for (const [geometry, material] of layers) {
+        if (!geometry) continue;
+        const mesh = new THREE.InstancedMesh(geometry, material, 1);
+        mesh.setColorAt(0, new THREE.Color());
+        mesh.frustumCulled = false;
+        mesh.receiveShadow = true;
+        mesh.layers.set(MEADOW_DETAIL_LAYER);
+        this.grassPrimers.push(mesh);
+      }
+    }
+    for (const mesh of this.grassPrimers) {
       mesh.setMatrixAt(0, transform);
       mesh.instanceMatrix.needsUpdate = true;
-      mesh.setColorAt(0, new THREE.Color());
-      mesh.frustumCulled = false;
-      mesh.receiveShadow = true;
-      mesh.layers.set(MEADOW_DETAIL_LAYER);
       this.scene.add(mesh);
-      meshes.push(mesh);
     }
-    return () => {
-      for (const mesh of meshes) {
-        this.scene.remove(mesh);
-        if (mesh !== this.atlasPrimer) mesh.dispose();
-      }
-    };
+    return () => this.scene.remove(...this.grassPrimers);
   }
 
   setAutumn(autumn) {

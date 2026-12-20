@@ -8,7 +8,7 @@ import { meadowImpostor } from '../src/meadow-impostor.js';
 import { ROAD_EDGE } from '../src/route.js';
 import { gravelWidth } from '../src/terrain.js';
 
-test('grass warmup stays behind a turned camera and keeps only the detached atlas batch', () => {
+test('grass warmup stays behind a turned camera and reuses all three detached batches', () => {
   const scene = new Scene(), camera = new PerspectiveCamera();
   camera.position.set(20, 10, -697);
   camera.lookAt(44, 9, -682);
@@ -32,15 +32,17 @@ test('grass warmup stays behind a turned camera and keeps only the detached atla
     batch.addEventListener('dispose', () => disposed++);
   }
   clear();
-  assert.equal(disposed, 2);
+  assert.equal(disposed, 0);
   assert.deepEqual(scene.children, [camera]);
-  const version = batches[2].instanceMatrix.version;
+  const versions = batches.map(batch => batch.instanceMatrix.version);
   camera.position.x += 30;
   const again = meadow.warmGrass(camera);
-  assert.equal(batches[2].parent, scene);
-  assert.ok(batches[2].instanceMatrix.version > version);
+  for (const [i, batch] of batches.entries()) {
+    assert.equal(batch.parent, scene);
+    assert.ok(batch.instanceMatrix.version > versions[i]);
+  }
   again();
-  assert.equal(disposed, 2);
+  assert.equal(disposed, 0);
   assert.deepEqual(scene.children, [camera]);
   blades.dispose();
 });
