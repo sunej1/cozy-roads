@@ -239,6 +239,8 @@ export class SeasonalGround {
     return mesh;
   }
 
+  // Initialize the motion fields on both kinds of litter so a gust or
+  // passing tire can lift a whole drift without changing object shapes.
   plant(x, z, breadth, crownTint, seed) {
     const random = randomFor(seed);
     const count = Math.round(420 * breadth * breadth);
@@ -259,7 +261,8 @@ export class SeasonalGround {
       const y = this.floor(px, pz);
       if (y < this.world.waterLevel(-pz, px) + 0.03) continue;
       const leaf = { x: px, y, z: pz, yaw: random() * 2 * Math.PI, scale: 0.65 + random() * 0.65,
-        phase: random() * 2 * Math.PI, vx: 0, vy: 0, vz: 0, tilt: 0, spin: 0, airborne: false };
+        phase: random() * 2 * Math.PI, vx: 0, vy: 0, vz: 0, tilt: 0, spin: 0, airborne: false,
+        sliding: false, wake: 0, wakeX: 0, wakeZ: 0, wakeCurl: 0 };
       this.settle(leaf, y);
       this.plantBlade(mesh, leaves.length, leaf);
       mesh.setColorAt(leaves.length, tint.copy(crownTint).multiplyScalar(0.67 + random() * 0.32));
@@ -354,7 +357,8 @@ export class SeasonalGround {
         const leaf = { x: x0 + dx, y: y0 - dx * slopeX - dz * slopeZ + layer * 0.009,
           z: z0 + dz, slopeX, slopeZ, yaw: random() * 6.28, scale: 1.05 + random() * 0.79,
           tilt: layer * 0.085 * (random() - 0.4), phase: random() * 6.28,
-          vx: 0, vy: 0, vz: 0, spin: 0, airborne: false };
+          vx: 0, vy: 0, vz: 0, spin: 0, airborne: false,
+          sliding: false, wake: 0, wakeX: 0, wakeZ: 0, wakeCurl: 0 };
         if (verge) leaf.scale *= 1.2;
         this.plantBlade(mesh, leaves.length, leaf);
         mesh.setColorAt(leaves.length, tint.copy(crownTint).multiplyScalar(0.59 + random() * 0.37));
