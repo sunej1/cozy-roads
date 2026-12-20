@@ -225,8 +225,9 @@ export function followPlane(mirror, clock) {
       const fullHeight = demand.min.y === 0 && demand.max.y === 1;
       area = demand.clone().expandByScalar(fullHeight ? 0.075 : 0.055);
       // Near the bank, turning into the lake can move the edge quickly.
-      // Keep a full capture if cropping would save less than a quarter.
-      if (fullHeight && Math.min(1, area.max.x) - Math.max(0, area.min.x) >= 0.75) area = null;
+      // Keep the motion margin, but skip even modest unused strips.
+      // They can contain dense terrain and trees on the opposite bank.
+      if (fullHeight && Math.min(1, area.max.x) - Math.max(0, area.min.x) >= 0.94) area = null;
     }
     const result = area ? captureLake(mirror, frame, capture, area) : capture(frame);
     if (result === false) return false;

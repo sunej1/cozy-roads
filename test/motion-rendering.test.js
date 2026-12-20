@@ -187,7 +187,7 @@ test('empty water bounds skip reflection refreshes until the first visible frame
   assert.equal(draws, 4);
 });
 
-test('mirror reuse stops when distant water enters the local trace range', () => {
+test('lake crops track both the local trace boundary and wide turns', () => {
   const camera = new PerspectiveCamera(60, 1.5, 0.25, 16800);
   camera.coordinateSystem = WebGPUCoordinateSystem;
   camera.updateProjectionMatrix();
@@ -220,6 +220,22 @@ test('mirror reuse stops when distant water enters the local trace range', () =>
   setMotion(null);
   draw();
   assert.equal(widths[2], 1103);
+
+  // A broad still lake only needs about 84% of the mirror even after
+  // allowing for waves and camera motion. Turning toward it needs all of it.
+  const wide = new Mesh(undefined, lake.material);
+  wide.geometry.setAttribute('position', new Float32BufferAttribute([0,-3,-30, 28,-3,-30, 28,-3,-35], 3));
+  wide.geometry.setAttribute('flow', new Float32BufferAttribute(new Float32Array(9), 3));
+  wide.geometry.setIndex([0,1,2]);
+  camera.position.z = 0;
+  setMotion('day', [wide]);
+  draw();
+  assert.ok(widths[3] > 1103 * 0.75 && widths[3] < 1103);
+  draw();
+  assert.equal(widths.length, 4);
+  camera.rotation.y = -0.24;
+  draw();
+  assert.equal(widths[4], 1103);
 });
 
 test('lake viewport preserves projected texels, clip depth and renderer callbacks', () => {
