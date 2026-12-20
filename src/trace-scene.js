@@ -100,10 +100,41 @@ export async function collectTraceScene(landscape, origin, chunks, cancelled, mo
   return null;
 }
 
+// buildTerrain stores each strip in increasing X, with the road bend
+// shifting the two rows independently. Skip whole quads only if both
+// rows are outside the same plane. Keep boundary triangles in draw order.
+function* terrainRanges({ columns, position, index }, origin) {
+  if (!columns) {
+    for (let i = 0; i < index.length; i += 6144) yield [i, Math.min(i + 6144, index.length)];
+    return;
+  }
+  const stride = 3 * columns;
+  for (let row = 0, start = 0; start + stride < position.length; row++, start += stride) {
+    const next = start + stride;
+    if (position[start + 2] - origin.z < -64 || position[next + 2] - origin.z > 64) continue;
+    let left = 0, right = columns - 1;
+    while (left < right) {
+      const x = (left + 1) * 3;
+      if (Math.max(position[start + x], position[next + x]) - origin.x >= -64) break;
+      left++;
+    }
+    while (left < right) {
+      const x = (right - 1) * 3;
+      if (Math.min(position[start + x], position[next + x]) - origin.x <= 64) break;
+      right--;
+    }
+    const base = row * (columns - 1);
+    if (left < right) yield [6 * (base + left), 6 * (base + right)];
+  }
+}
+
 function* sceneSteps(landscape, origin, chunks, moving = false) {
   // Write directly into the worker's transfer buffer. Avoid growing and
   // then converting a JS array of several million boxed coordinates.
-  let data = new Float32Array(12 * 65536), cursor = 0;
+  // Moving bakes use simplified crowns and omit sub-cell road detail.
+  // Leave the larger initial allocation for full geometry. Both grow
+  // on demand so dense scenes retain the complete triangle stream.
+  let data = new Float32Array(12 * (moving ? 16384 : 65536)), cursor = 0;
   const a = new Vector3(), b = new Vector3(), c = new Vector3();
   const matrix = new Matrix4(), normalMatrix = new Matrix3(), needle = new Vector3();
   const { sun, skyLight, sunDirection, season } = landscape;
@@ -183,22 +214,24 @@ function* sceneSteps(landscape, origin, chunks, moving = false) {
   const roadEdge = Math.fround(ROAD_EDGE);
   for (const { tile, road, rocks, nearStones, scanned, outcrops } of chunks) {
     const { index, position, normal, groundOffsets } = tile;
-    for (let i = 0; i < index.length; i += 3) {
-      if (i % 6144 === 0) yield;
-      const k = index[i];
-      a.fromArray(position, k*3).sub(origin);
-      b.fromArray(position, index[i+1]*3).sub(origin);
-      c.fromArray(position, index[i+2]*3).sub(origin);
-      const lateral = Math.abs((groundOffsets[k*4] + groundOffsets[index[i+1]*4] + groundOffsets[index[i+2]*4]) / 3);
-      if (road) {
-        if (lateral < ROAD_EDGE) continue;
-        // Close the three-centimetre seam where gravel meets the raised road.
-        if (Math.abs(groundOffsets[k*4]) === roadEdge) a.y += ROAD_LIFT;
-        if (Math.abs(groundOffsets[index[i+1]*4]) === roadEdge) b.y += ROAD_LIFT;
-        if (Math.abs(groundOffsets[index[i+2]*4]) === roadEdge) c.y += ROAD_LIFT;
+    for (const [first, end] of terrainRanges(tile, origin)) {
+      yield;
+      for (let i = first; i < end; i += 3) {
+        const k = index[i];
+        a.fromArray(position, k*3).sub(origin);
+        b.fromArray(position, index[i+1]*3).sub(origin);
+        c.fromArray(position, index[i+2]*3).sub(origin);
+        const lateral = Math.abs((groundOffsets[k*4] + groundOffsets[index[i+1]*4] + groundOffsets[index[i+2]*4]) / 3);
+        if (road) {
+          if (lateral < ROAD_EDGE) continue;
+          // Close the three-centimetre seam where gravel meets the raised road.
+          if (Math.abs(groundOffsets[k*4]) === roadEdge) a.y += ROAD_LIFT;
+          if (Math.abs(groundOffsets[index[i+1]*4]) === roadEdge) b.y += ROAD_LIFT;
+          if (Math.abs(groundOffsets[index[i+2]*4]) === roadEdge) c.y += ROAD_LIFT;
+        }
+        const ground = season === 'winter' ? colors.snow : normal[k*3+1] < 0.76 ? colors.rock : colors.grass;
+        emit(lateral < ROAD_EDGE ? colors.road : lateral < ROAD_EDGE + 1.6 ? colors.gravel : ground);
       }
-      const ground = season === 'winter' ? colors.snow : normal[k*3+1] < 0.76 ? colors.rock : colors.grass;
-      emit(lateral < ROAD_EDGE ? colors.road : lateral < ROAD_EDGE + 1.6 ? colors.gravel : ground);
     }
     // The nearest band swaps its largest stones for moss-covered scans
     // with different transforms. Never shadow the scan with its old proxy.

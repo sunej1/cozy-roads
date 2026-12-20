@@ -210,7 +210,7 @@ export function buildTerrain(world, id, band = 0) {
       }
     }
   }
-  return { position, normal, relief, groundOffsets, footslope, index };
+  return { columns, position, normal, relief, groundOffsets, footslope, index };
 }
 
 // Start each query at the right edge of the interval containing the

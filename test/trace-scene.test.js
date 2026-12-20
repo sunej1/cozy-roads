@@ -1,3 +1,4 @@
+import { buildTerrain } from '../src/terrain.js';
 import { frontSamples } from '../src/trace-front.js';
 import assert from 'node:assert/strict';
 import test from 'node:test';
@@ -28,6 +29,44 @@ test('both tracers receive scene-local terrain and seasonal crowns', async () =>
   assert.ok(fall.length > 12 && fall.length % 12 === 0 && fall.every(Number.isFinite));
   view.season = 'winter';
   assert.ok(buildTraceScene(view, center, [entry]).triangles.length < fall.length);
+});
+
+test('terrain clipping preserves the full triangle stream at bends and volume boundaries', () => {
+  const world = {
+    seed: 275, section: s => ({ s, x: 12 * Math.sin(s / 18), turnout: 0 }),
+    sampleTerrain: (row, x) => 10 + x * 0.01, reliefCoordinates() {}, shoreDistance: () => 0,
+  };
+  const empty = { count: 0 }, light = { color: new Color(), intensity: 1 };
+  const view = { sun: light, skyLight: light, sunDirection: { value: new Vector3(0, 1, 0) },
+    weather: { rain: { value: 0 } }, season: 'summer' };
+  for (const band of [0, -1, 1]) {
+    const tile = buildTerrain(world, -1, band);
+    const entry = { trees: empty, broadleaves: [], rocks: empty, rails: [], outcrops: new Map() };
+    const middle = Math.floor(tile.columns / 2) * 3;
+    for (const [dx, z] of [[0, 64], [-64, 128], [64, 112], [0, -64], [0, 192], [2048, 64]]) {
+      const center = new Vector3(tile.position[middle] + dx, 10, z);
+      const bake = grid => buildTraceScene(view, center, [{ ...entry, tile: grid }], true);
+      const full = bake({ ...tile, columns: undefined });
+      if (dx !== 2048) assert.ok(full.triangles.length);
+      assert.deepEqual(bake(tile), full);
+    }
+  }
+});
+
+test('a moving bake grows beyond the starting buffer without dropping triangles', () => {
+  const empty = { count: 0 }, light = { color: new Color(), intensity: 1 };
+  const view = { sun: light, skyLight: light, sunDirection: { value: new Vector3(0, 1, 0) },
+    weather: { rain: { value: 0 } }, season: 'summer' };
+  const tile = {
+    index: new Uint16Array(3 * 17000), position: [0, 1, 0, 1, 1, 0, 0, 1, -1],
+    normal: [0, 1, 0, 0, 1, 0, 0, 1, 0], groundOffsets: new Float32Array(12),
+  };
+  for (let i = 0; i < tile.index.length; i++) tile.index[i] = i % 3;
+  const entry = { tile, trees: empty, broadleaves: [], rocks: empty, rails: [], outcrops: new Map() };
+  const bake = moving => buildTraceScene(view, new Vector3(), [entry], moving);
+  const full = bake(false), moving = bake(true);
+  assert.equal(moving.roadStart, 17000);
+  assert.deepEqual(moving.triangles, full.triangles);
 });
 
 test('vehicle rays follow imported chassis geometry, indexed wheels and unindexed emissive lamps', () => {
