@@ -125,6 +125,16 @@ export function traceFacing(normal, incident, exterior) {
   return normal.dot(incident).greaterThan(0).select(back, normal);
 }
 
+// The static voxel field cannot see a moving headlight. Allow for
+// both lamp offsets and for a ground hit beside the receiving blade.
+// Taper the additional paths before they leave the local light pool.
+export function headlightFootprint(local) {
+  const forward = local.z.negate();
+  const margin = local.x.abs().sub(forward.mul(0.5));
+  return smoothstep(0, 3, forward).mul(smoothstep(15, 24, forward).oneMinus(),
+    smoothstep(1, 3, margin).oneMinus(), smoothstep(2, 5, local.y.abs()).oneMinus());
+}
+
 // Near triangles approximate a cluster of leaves with opaque faces.
 // Let the filtered volume carry more of their coverage against a low
 // sun, especially when the viewer looks through the crown toward it.
@@ -1207,17 +1217,32 @@ export function makeTraceLighting(renderer, scene, camera, landscape, requestFra
         // block the skylight behind a leaf while its camera side stays open.
         const through = vec3(0).toVar();
         const reverse = facing.negate().toVar();
-        Loop({ start: int(0), end: rayCount, type: 'int' }, ({ i }) => {
-          const r2 = float(i).add(radial).div(float(rayCount)).toVar();
-          const angle = float(i).mul(2.39996323).add(phase, Math.PI).toVar();
+        // A static cone misses the moving pool of light under grass.
+        // In the transition band keep the original directions and blend
+        // the two estimates, so no ring travels ahead of the car.
+        const pool = tuft.select(headlightFootprint(local).mul(landscape.weather.beam), 0).toVar();
+        const regular = pool.lessThan(1).select(rayCount, int(0)).toVar();
+        const count = regular.add(pool.greaterThan(0).select(int(4), int(0))).toVar();
+        Loop({ start: int(0), end: count, type: 'int' }, ({ i }) => {
+          const extra = i.greaterThanEqual(regular);
+          const index = extra.select(i.sub(regular), i);
+          const samples = extra.select(int(4), rayCount);
+          const weight = extra.select(pool, pool.oneMinus()).div(float(samples));
+          const r2 = float(index).add(radial).div(float(samples)).toVar();
+          const angle = float(index).mul(2.39996323).add(phase, Math.PI).toVar();
           const dir = reverse.mul(r2.oneMinus().sqrt()).add(
             tangent.mul(angle.cos()).add(bitangent.mul(angle.sin())).mul(r2.sqrt())).normalize().toVar();
-          const hit = query(pos, reverse, dir, 0.6, 48, broadCones).toVar();
+          const hit = query(pos, reverse, dir, 0.6, 48, broadCones.and(extra.not())).toVar();
           const hemi = mix(groundRGB, skyRGB, smoothstep(-0.25, 0.25, dir.y));
           const ambient = hemi.add(landscape.skyProbe.sample(dir).mul(0.48));
-          through.addAssign(hit.rgb.add(ambient.mul(hit.a.oneMinus())));
+          through.addAssign(hit.rgb.add(ambient.mul(hit.a.oneMinus())).mul(weight));
         });
-        delta.addAssign(through.mul(albedo.pow(1.16), 0.42).div(float(rayCount)));
+        // Keep the sampled hemispheres fixed while exchanging their
+        // reflected and transmitted weights on a back-facing blade.
+        const transmission = albedo.pow(1.16).mul(0.42);
+        const back = smoothstep(-0.16, 0.16, facing.dot(eye)).mul(pool);
+        delta.addAssign(through.mul(transmission),
+          through.sub(meanBounce).mul(albedo.mul(0.96).sub(transmission), back));
       });
       const direct = sampleBase.rgb.mul(response.sun).toVar();
       const shadowed = vec3(0).toVar();
