@@ -52,6 +52,49 @@ function trimCollapsed(group, radius, count = group.instanceMatrix.count) {
   group.visible = n > 0;
 }
 
+// Planting transforms never change. The main camera can draw a compact
+// copy while the lake retains the whole patch and its original IDs.
+const flowerViews = new WeakMap();
+// At either detail level the plant fits within 0.84 m of its root. The
+// largest neighbouring stem scales by 1.20 × 1.12. Track pressure only
+// shortens the growth axis and adds up to 0.28 m sideways. Wind adds
+// at most 0.36 m, leaving over 0.2 m of clearance.
+const flowerBound = new THREE.Sphere(new THREE.Vector3(), 2);
+export function visibleFlowers(batch, view, layer) {
+  if (!batch.visible || !batch.count || !view.intersectsObject(batch)) return;
+  let record = flowerViews.get(batch);
+  if (!record) {
+    const copy = new THREE.InstancedMesh(batch.geometry, batch.material, batch.instanceMatrix.count);
+    copy.boundingSphere = batch.boundingSphere;
+    copy.layers.set(layer);
+    copy.receiveShadow = batch.receiveShadow;
+    copy.matrixAutoUpdate = false;
+    batch.parent.add(copy);
+    record = { batch, copy, ids: new Int32Array(batch.instanceMatrix.count).fill(-1) };
+    flowerViews.set(batch, record);
+  }
+  const { copy, ids } = record;
+  copy.geometry = batch.geometry;
+  const src = batch.instanceMatrix.array;
+  const cx = Math.fround(meadowCenter.value.x), cz = Math.fround(meadowCenter.value.y);
+  const reach2 = (meadowRange.value.y + 0.01) ** 2;
+  let n = 0, dirty = false;
+  for (let i = 0; i < batch.count; i++) {
+    const root = flowerBound.center.fromArray(src, i * 16 + 12);
+    if ((root.x - cx) ** 2 + (root.z - cz) ** 2 > reach2 || !view.intersectsSphere(flowerBound)) continue;
+    if (ids[n] !== i) {
+      ids[n] = i;
+      copy.instanceMatrix.copyAt(n, batch.instanceMatrix, i);
+      dirty = true;
+    }
+    n++;
+  }
+  if (dirty) copy.instanceMatrix.needsUpdate = true;
+  copy.count = n;
+  copy.visible = n > 0 && n < batch.count;
+  if (n < batch.count) return record;
+}
+
 // A cell owns its samples in world space, so turning around reproduces each blade.
 export class Meadow {
   constructor(scene, world, height, leafLevels = [], cameraPosition, footslope, impostor) {
@@ -415,6 +458,12 @@ export class Meadow {
     this.scene.remove(cell.mesh);
     cell.mesh.dispose();
     for (const group of cell.flowers) {
+      const record = flowerViews.get(group);
+      if (record) {
+        this.scene.remove(record.copy);
+        record.copy.dispose();
+        flowerViews.delete(group);
+      }
       this.scene.remove(group);
       group.dispose();
     }

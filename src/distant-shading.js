@@ -1,3 +1,4 @@
+import { visibleFlowers } from './meadow.js';
 import { visibleCrowns } from './tree-casters.js';
 import { Box3, Color, Sphere, Frustum, InstancedMesh, BackSide, DepthTexture, HalfFloatType, Matrix4, Mesh, MeshBasicNodeMaterial, Quaternion, RenderTarget,
   RendererUtils, Vector3, Vector4 } from 'three/webgpu';
@@ -180,8 +181,14 @@ export function distantShading(renderer, scene, camera, landscape) {
   scene.add(mask.mesh);
   let masked = false;
   let previous, lastTime, count = 0;
-  const forest = [], view = new Frustum(), matrix = new Matrix4();
+  const plants = [], view = new Frustum(), matrix = new Matrix4();
   const hiddenFir = makeHiddenFirTest(view, screen, landscape.treeImpostors.fir);
+  function drawVisible(record) {
+    if (!record) return;
+    record.mask = record.batch.layers.mask;
+    plants.push(record);
+    record.batch.layers.set(reflected);
+  }
   function move(mesh, layer) {
     changed.push(mesh, mesh.layers.mask);
     mesh.layers.set(layer);
@@ -266,23 +273,22 @@ export function distantShading(renderer, scene, camera, landscape) {
       }
       for (const { trees, broadleaves } of landscape.chunks.values()) {
         if (hiddenFir(trees)) move(trees, reflected);
-        // The lake and puddle cameras still need the complete forest.
-        for (const batch of broadleaves) {
-          const record = visibleCrowns(batch, view, replay);
-          if (!record) continue;
-          record.mask = batch.layers.mask;
-          forest.push(record);
-          batch.layers.set(reflected);
+        // Reflections need the original batches, including off-camera plants.
+        for (const batch of broadleaves) drawVisible(visibleCrowns(batch, view, replay));
+      }
+      if (landscape.meadow.showFlowers) {
+        for (const { flowers } of landscape.meadow.cells.values()) {
+          for (const batch of flowers) drawVisible(visibleFlowers(batch, view, replay));
         }
       }
       camera.layers.enable(replay);
     },
     end() {
-      for (const { batch, mask, copy } of forest) {
+      for (const { batch, mask, copy } of plants) {
         batch.layers.mask = mask;
         copy.visible = false;
       }
-      forest.length = 0;
+      plants.length = 0;
       camera.layers.disable(replay);
       backdrop.visible = false;
       landscape.skyLight.layers.disable(distant);

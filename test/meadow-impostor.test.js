@@ -1,9 +1,10 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { Matrix4, PerspectiveCamera, PlaneGeometry, Scene, Texture, Vector2, Vector3 } from 'three/webgpu';
+import { InstancedMesh, Matrix4, PerspectiveCamera, PlaneGeometry, Scene, Texture, Vector2, Vector3 } from 'three/webgpu';
 import { float } from 'three/tsl';
-import { Meadow, MEADOW_DETAIL_LAYER } from '../src/meadow.js';
-import { grassMaterial, bladeMaterial } from '../src/forest.js';
+import { Meadow, MEADOW_DETAIL_LAYER, visibleFlowers } from '../src/meadow.js';
+import { grassMaterial, bladeMaterial, flowerMaterial, meadowCenter, meadowRange } from '../src/forest.js';
+import { wildflower } from '../src/wildflowers.js';
 import { meadowImpostor } from '../src/meadow-impostor.js';
 import { ROAD_EDGE } from '../src/route.js';
 import { gravelWidth } from '../src/terrain.js';
@@ -45,6 +46,72 @@ test('grass warmup stays behind a turned camera and reuses all three detached ba
   assert.equal(disposed, 0);
   assert.deepEqual(scene.children, [camera]);
   blades.dispose();
+});
+
+test('near and distant flower shapes fit the root bound with wind and tire pressure', () => {
+  const maxScale = 1.2 * 1.12;
+  const maxWind = Math.hypot(0.84, 0.12, 0.54) * 1.005 * 0.26 * maxScale;
+  for (const kind of ['lupine', 'arnica', 'everlasting']) {
+    for (const far of [false, true]) {
+      const shape = wildflower(kind, far);
+      const p = shape.attributes.position;
+      for (let i = 0; i < p.count; i++) {
+        const point = new Vector3().fromBufferAttribute(p, i);
+        const reach = point.length() * maxScale + Math.max(0, point.y) * Math.hypot(0.22, 0.24) + maxWind;
+        assert.ok(reach < 1.9, kind + ' can cross the tested 1.9 m clearance');
+      }
+      shape.dispose();
+    }
+  }
+});
+
+test('flower culling keeps bent edge stems and leaves the full patch available for mirrors', () => {
+  const scene = new Scene(), meadow = new Meadow(scene, { seed: 42 }, () => 0);
+  const geometry = new PlaneGeometry();
+  const batch = new InstancedMesh(geometry, flowerMaterial, 5);
+  const roots = [-10, -1.9, 5, 20, 4];
+  roots.forEach((x, i) => batch.setMatrixAt(i, new Matrix4().makeTranslation(x, 0, -3)));
+  batch.computeBoundingSphere();
+  batch.receiveShadow = true;
+  scene.add(batch);
+  const original = batch.instanceMatrix.array.slice();
+  const center = meadowCenter.value.clone(), range = meadowRange.value.clone();
+  try {
+    meadowCenter.value.set(0, 0);
+    meadowRange.value.set(8, 15);
+    const show = edge => visibleFlowers(batch, {
+      intersectsObject: () => true,
+      intersectsSphere: sphere => sphere.center.x + sphere.radius >= edge,
+    }, 5);
+    const { copy } = show(0);
+    const drawn = () => Array.from({ length: copy.count }, (_, i) => copy.instanceMatrix.array[i * 16 + 12]);
+    assert.deepEqual(drawn(), [Math.fround(-1.9), 5, 4]);
+    assert.equal(copy.layers.mask, 1 << 5);
+    assert.ok(copy.visible && copy.receiveShadow);
+    const version = copy.instanceMatrix.version;
+    show(0);
+    assert.equal(copy.instanceMatrix.version, version);
+    show(6.5);
+    assert.deepEqual(drawn(), [5]);
+    show(9);
+    assert.ok(!copy.visible);
+    meadowRange.value.y = 55;
+    assert.equal(show(-40), undefined);
+    assert.ok(!copy.visible);
+    show(0);
+    assert.deepEqual(drawn(), [Math.fround(-1.9), 5, 20, 4]);
+    assert.equal(batch.count, roots.length);
+    assert.deepEqual(batch.instanceMatrix.array, original);
+    let released = false;
+    copy.addEventListener('dispose', () => { released = true; });
+    meadow.remove({ mesh: new InstancedMesh(geometry, grassMaterial, 1), flowers: [batch] });
+    assert.ok(released);
+    assert.equal(scene.children.length, 0);
+  } finally {
+    meadowCenter.value.copy(center);
+    meadowRange.value.copy(range);
+    geometry.dispose();
+  }
 });
 
 test('high grassy woodland and road verges can flower at both meadow distances', () => {
