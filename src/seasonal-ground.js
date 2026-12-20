@@ -830,7 +830,12 @@ export class SeasonalGround {
 
   ensureFlightBatch(count) {
     if (!this.distantMesh || count > this.distantMesh.instanceMatrix.count) {
-      if (this.distantMesh) { this.scene.remove(this.distantMesh); this.distantMesh.dispose(); }
+      if (this.distantMesh) {
+        this.scene.remove(this.distantMesh);
+        // Disposing the last user also evicts both the main and mirror
+        // pipelines. Keep only the bounded batch used during preview.
+        if (this.distantMesh !== this.flightPrimer) this.distantMesh.dispose();
+      }
       this.distantMesh = new THREE.InstancedMesh(this.geometry, this.flightMaterial,
         2 ** Math.ceil(Math.log2(Math.max(64, count))));
       this.distantMesh.boundingSphere = new THREE.Sphere();
@@ -849,6 +854,7 @@ export class SeasonalGround {
     // gust up front so growth doesn't rebuild the warmed shader mid-drive.
     // Limit the reservation to 64 KiB of matrices. Live drops can still grow it.
     const batch = this.ensureFlightBatch(Math.min(1024, GUST_WAVES * this.distantCrowns.length));
+    this.flightPrimer = batch;
     const behind = camera.getWorldDirection(new THREE.Vector3()).multiplyScalar(-20).add(camera.position);
     batch.setMatrixAt(0, new THREE.Matrix4().makeTranslation(behind.x, behind.y, behind.z));
     batch.setColorAt(0, new THREE.Color());
@@ -929,6 +935,8 @@ export class SeasonalGround {
       this.litterPrimer.dispose();
       this.litterPrimer = null;
     }
+    if (this.flightPrimer && this.flightPrimer !== this.distantMesh) this.flightPrimer.dispose();
+    this.flightPrimer = null;
     if (this.distantMesh) {
       this.scene.remove(this.distantMesh);
       this.distantMesh.dispose();

@@ -68,6 +68,30 @@ test('one full gust fits the warmed flight batch and later gusts can still grow 
   ground.clear();
 });
 
+test('growing gusts retain only the preview batch and clear releases it exactly once', () => {
+  const scene = new THREE.Scene(), ground = new SeasonalGround(scene, world, () => 1);
+  const camera = new THREE.PerspectiveCamera();
+  const disposed = [];
+  const watch = mesh => {
+    mesh.addEventListener('dispose', () => disposed.push(mesh.id));
+    return mesh;
+  };
+  const first = watch(ground.warmFlight(camera));
+  const second = watch(ground.ensureFlightBatch(first.instanceMatrix.count + 1));
+  assert.equal(first.parent, null);
+  assert.deepEqual(disposed, []);
+  const third = watch(ground.ensureFlightBatch(second.instanceMatrix.count + 1));
+  assert.equal(second.parent, null);
+  assert.equal(third.parent, scene);
+  assert.deepEqual(disposed, [second.id]);
+  ground.clear();
+  ground.clear();
+  assert.deepEqual(disposed.sort(), [first.id, second.id, third.id].sort());
+  const fresh = watch(ground.warmFlight(camera));
+  ground.clear();
+  assert.deepEqual(disposed.slice(3), [fresh.id]);
+});
+
 test('warming airborne leaves reuses the batch without spawning a leaf or overwriting live instances', () => {
   const scene = new THREE.Scene(), ground = new SeasonalGround(scene, world, () => 1);
   const camera = new THREE.PerspectiveCamera();
