@@ -34,11 +34,28 @@ export function terrainReflections(landscape, sunRGB, skyRGB, groundRGB, air) {
   // local objects, mirrors, shadow passes and the car itself.
   const copies = new WeakMap();
   const frustum = new Frustum(), clip = new Matrix4();
-  function include(source, ground = false) {
+  function setFace(view) {
+    clip.multiplyMatrices(view.projectionMatrix, view.matrixWorldInverse);
+    frustum.setFromProjectionMatrix(clip, view.coordinateSystem, view.reversedDepth);
+  }
+  // A camera cut refreshes all six faces. The bounding sphere of a
+  // wide terrain page can overlap faces its world-space box misses.
+  function cullFace(renderer, scene, view) {
+    setFace(view);
+    for (const mesh of scene.children) {
+      if (mesh !== dome) mesh.visible = frustum.intersectsBox(mesh.geometry.boundingBox);
+    }
+  }
+  function include(source, ground, singleFace) {
     if (!source.visible) return;
+    const g = source.geometry;
+    if (!g.boundingBox) g.computeBoundingBox();
+    if (singleFace && !frustum.intersectsBox(g.boundingBox)) return;
     let copy = copies.get(source.geometry);
     if (!copy) {
-      copy = new Mesh(source.geometry, material);
+      copy = new Mesh(g, material);
+      copy.frustumCulled = false;
+      copy.matrixAutoUpdate = false;
       // Local ground indices are grouped by column. Restrict the shared
       // draw range to this cube face and restore it before any other view.
       if (ground) {
@@ -47,6 +64,8 @@ export function terrainReflections(landscape, sunRGB, skyRGB, groundRGB, air) {
       }
       copies.set(source.geometry, copy);
     }
+    // A previous full capture can leave this copy hidden on its last face.
+    copy.visible = true;
     capture.add(copy);
   }
 
@@ -81,25 +100,14 @@ export function terrainReflections(landscape, sunRGB, skyRGB, groundRGB, air) {
       if (!face && (key === previous || spread) &&
           eye.value.distanceToSquared(position) < (moving ? 324 : 4) && Math.abs(time - lastCloudTime) < 2) return;
       if (!face) camera.position.copy(position);
-      // Only one cube face is drawn during an incremental refresh. Test
-      // page bounds before attaching hundreds of off-axis meshes. Terrain
-      // vertices already use world coordinates, as do their cached boxes.
+      // For an incremental capture the face is already known. Reject
+      // off-axis pages before attaching them to the reflection scene.
       if (spread) {
         camera.updateMatrixWorld();
-        const view = camera.children[face];
-        clip.multiplyMatrices(view.projectionMatrix, view.matrixWorldInverse);
-        frustum.setFromProjectionMatrix(clip, view.coordinateSystem, view.reversedDepth);
+        setFace(camera.children[face]);
       }
-      for (const { groundMesh } of landscape.chunks.values()) include(groundMesh, true);
-      for (const { mesh } of landscape.horizon.pages.values()) {
-        if (!mesh.visible) continue;
-        if (spread) {
-          const g = mesh.geometry;
-          if (!g.boundingBox) g.computeBoundingBox();
-          if (!frustum.intersectsBox(g.boundingBox)) continue;
-        }
-        include(mesh);
-      }
+      for (const { groundMesh } of landscape.chunks.values()) include(groundMesh, true, spread);
+      for (const { mesh } of horizon.pages.values()) include(mesh, false, spread);
       dome.position.copy(camera.position);
       capture.add(dome);
       RendererUtils.resetRendererState(renderer, state);
@@ -118,7 +126,13 @@ export function terrainReflections(landscape, sunRGB, skyRGB, groundRGB, air) {
           probe.value = target.texture;
         } else {
           camera.renderTarget = target;
-          camera.update(renderer, capture);
+          const before = capture.onBeforeRender;
+          capture.onBeforeRender = cullFace;
+          try {
+            camera.update(renderer, capture);
+          } finally {
+            capture.onBeforeRender = before;
+          }
         }
         previous = key;
         lastCloudTime = time;

@@ -1560,12 +1560,14 @@ async function checkSun(renderer) {
 async function checkHorizon(renderer) {
   const geometry = new PlaneGeometry(50, 50).rotateY(-Math.PI/2).translate(100, 0, 0);
   const ridge = { geometry, visible: true };
-  const ground = new Mesh(new PlaneGeometry(16, 16).rotateX(-Math.PI / 2).translate(0, -100, 0));
+  // The bounding sphere crosses the upward face, but the entire plane is below the eye.
+  const ground = new Mesh(new PlaneGeometry(360, 16).rotateX(-Math.PI / 2).translate(0, -100, 0));
   let clips = 0, restores = 0;
   ground.onBeforeRender = function (renderer, scene, camera) {
     if (this === ground || this.geometry !== ground.geometry || Math.abs(camera.fov) !== 90) {
       throw new Error('Ground culling did not use the borrowed mesh and cube camera');
     }
+    if (camera.getWorldDirection(new Vector3()).y > 0.99) throw new Error('Ground submitted to the upward cube face');
     this.geometry.setDrawRange(0, 3);
     clips++;
   };
