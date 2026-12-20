@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import { BufferGeometry, Float32BufferAttribute, Triangle, Vector3 } from 'three/webgpu';
+import { bareTree, deciduousTree } from '../src/forest.js';
 import { fitLeafTriangle, treeTraceGeometry } from '../src/trace-tree.js';
 
 test('fitted leaf faces preserve opaque triangles, discard holes and follow the covered area', () => {
@@ -13,6 +14,29 @@ test('fitted leaf faces preserve opaque triangles, discard holes and follow the 
   assert.equal(fitLeafTriangle(a,b,c, u => Number(u > 0.5)), true);
   assert.ok(Math.abs(tri.getArea() - 0.125) < 1e-6);
   assert.ok(tri.getMidpoint(new Vector3()).distanceTo(new Vector3(2/3,1/6,0)) < 1e-6);
+});
+
+test('winter meshes retain the same traced branches and culling bounds at both tree detail levels', () => {
+  const material = { alphaTest: 0.4, map: { image: { width: 1, height: 1 } } };
+  const trace = geometry => treeTraceGeometry({ geometry, material }, true, new Uint8Array([255, 255, 255, 255]));
+  for (const species of ['aspen', 'oak', 'maple']) {
+    for (const distant of [false, true]) {
+      const full = deciduousTree(species, distant);
+      const original = full.index.array.slice();
+      const winter = bareTree(full);
+      assert.equal(bareTree(full), winter);
+      assert.ok(winter.index.count < full.index.count);
+      assert.deepEqual(full.index.array, original);
+      assert.deepEqual(winter.userData.crownCenters, full.userData.crownCenters);
+      full.computeBoundingSphere();
+      winter.computeBoundingSphere();
+      assert.ok(winter.boundingSphere.equals(full.boundingSphere));
+      const bare = trace(winter), leafy = trace(full);
+      assert.ok(leafy.leaves.attributes.position.count > 0);
+      assert.equal(bare.leaves.attributes.position.count, 0);
+      assert.deepEqual(bare.branches.attributes.position.array, leafy.branches.attributes.position.array);
+    }
+  }
 });
 
 test('the leaf atlas controls foliage separately from bare branches', () => {

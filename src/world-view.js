@@ -27,7 +27,7 @@ import * as THREE from 'three/webgpu';
 import { mergeGeometries } from 'three/addons/utils/BufferGeometryUtils.js';
 import { CHUNK_LENGTH, mix, noise, randomFor, LANE_CENTER, restrictedPassing, ROAD_EDGE, smooth } from './route.js';
 import { atmosphere, makePuddles, makeSky, makeReliefTexture, makeTerrainMaterial, makeBoulderMaterial, poolCoverage, makeWater, skyEnvironment, SUN } from './landscape.js';
-import { windTime, applyMeadowWind, treeColor, deciduousTree, aspenMaterial, coniferMaterial, grassMaterial, bladeMaterial, flowerMaterial, understory, understoryMaterial } from './forest.js';
+import { windTime, applyMeadowWind, treeColor, deciduousTree, bareTree, aspenMaterial, coniferMaterial, grassMaterial, bladeMaterial, flowerMaterial, understory, understoryMaterial } from './forest.js';
 import { bandBounds, buildTerrain, buildWater, terrainBand, TERRAIN_STEP as STEP, tileSurface } from './terrain.js';
 
 const TREE_SHADOW_LAYER = 2;
@@ -990,8 +990,9 @@ export class WorldView {
       trees.castShadow = castsNearby && trees.geometry !== this.treeImpostors.fir.geometry;
       for (const batch of broadleaves) {
         batch.visible = batch.count > 0 && rowDistance <= (low ? 3 : 6);
+        const tree = near && !low ? crowns[batch.name] : distantCrowns[batch.name];
         selectTreeLOD(batch, this.camera, this.horizon.focal, this.treeImpostors[batch.name],
-          near && !low ? crowns[batch.name] : distantCrowns[batch.name], batch.visible && !near);
+          this.winter.value ? bareTree(tree) : tree, batch.visible && !near);
         batch.castShadow = castsNearby && batch.geometry !== this.treeImpostors[batch.name].geometry;
       }
       const useScans = near && !low && scanned.length > 0;

@@ -275,6 +275,22 @@ export function deciduousTree(species, distant = false) {
   return geometry;
 }
 
+// The winter mask rejects every leaf card. Keep the original vertices
+// and bounds for wind, culling and LOD, and submit just the branches.
+const bareTrees = new WeakMap();
+export function bareTree(tree) {
+  if (bareTrees.has(tree)) return bareTrees.get(tree);
+  const { index, attributes: { uv } } = tree;
+  const bark = [];
+  for (let i = 0; i < index.count; i += 3) {
+    const a = index.getX(i), b = index.getX(i + 1), c = index.getX(i + 2);
+    if (uv.getX(a) > 0.73 || uv.getX(b) > 0.73 || uv.getX(c) > 0.73) bark.push(a, b, c);
+  }
+  const bare = tree.clone().setIndex(bark);
+  bareTrees.set(tree, bare);
+  return bare;
+}
+
 export function grassTuft() {
   const positions = [], normals = [], uvs = [], indices = [];
   // Each curved ribbon carries a photographed stand of grass. Stagger the roots
