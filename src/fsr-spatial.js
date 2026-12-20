@@ -50,7 +50,6 @@ export function fsrEasu(input) {
     const stretch = direction.dot(direction).div(direction.x.abs().max(direction.y.abs()));
     const ellipse = vec2(stretch.sub(1).mul(amount).add(1), amount.mul(-0.5).add(1)).toVar();
     const lobe = amount.mul(-0.29).add(0.5).toVar();
-    const cutoff = lobe.reciprocal().toVar();
     const perpendicular = vec2(direction.y.negate(), direction.x).toVar();
     // Along either axis the squared elliptical distance is quadratic.
     // Extend the central four distances by one texel in each direction
@@ -69,9 +68,11 @@ export function fsrEasu(input) {
       extend(qj, qf, yy), extend(qk, qg, yy)];
     const total = vec3(0).toVar(), weight = float(0).toVar();
     for (let s = 0; s < offsets.length; s++) {
-      const radius2 = radii[s].min(cutoff).toVar();
-      const base = radius2.mul(0.4).sub(1).pow2().mul(25 / 16).sub(9 / 16);
-      const w = base.mul(lobe.mul(radius2).sub(1).pow2()).toVar();
+      // Expand the EASU base polynomial and clamp the window directly.
+      // Past 1/lobe the weight is zero regardless of the base.
+      const radius2 = radii[s].toVar();
+      const base = radius2.mul(0.25).sub(1.25).mul(radius2).add(1);
+      const w = base.mul(lobe.mul(radius2).oneMinus().saturate().pow2()).toVar();
       total.addAssign(colors[s].mul(w));
       weight.addAssign(w);
     }
