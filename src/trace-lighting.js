@@ -1525,8 +1525,9 @@ export function makeTraceLighting(renderer, scene, camera, landscape, requestFra
       if (driving && landscape.traceEnabled.value && landscape.weather.beam.value) renderer.compute(beams.build);
       if (driving) background.begin(Math.floor(renderer.domElement.width * sceneScale),
         Math.floor(renderer.domElement.height * sceneScale), climateKey() + '/' + landscape.haze.value, horizonContext);
-      // Compile traced material variants in parallel only on the first
-      // slow preview. Input or a finished bake can supersede it.
+      // A cached preview can still have cold shaders for the four scene
+      // attachments. Compile them together on the first traced preview.
+      // Input or a finished bake can supersede that preview.
       const prepare = precompile && warm;
       precompile = false;
       if (prepare) {

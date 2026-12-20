@@ -74,7 +74,6 @@ let renderer;
 let rendererName;
 let cinematic = null;
 let standardPowder, traceLighting;
-let slowPreviewCompile = false;
 let useCinematic = false;
 let scene;
 let landscape;
@@ -788,7 +787,7 @@ async function frame(now) {
       cinematic.render(isMoving());
     } else if (ui.lighting.value !== 'current') {
       traceLighting ??= makeTraceLighting(renderer, scene, camera, landscape,
-        () => { if (!isMoving()) needsRender = true; }, () => needsRender, mode === 'ready' && slowPreviewCompile);
+        () => { if (!isMoving()) needsRender = true; }, () => needsRender, mode === 'ready');
       await renderTraced();
     } else renderStandard();
   } else if ((refinementFrames || traceRestarts) && !document.hidden) {
@@ -1001,12 +1000,7 @@ async function initialize() {
   applyQuality();
   mode = 'ready';
   poseScene(1);
-  const compileStart = performance.now();
   await renderer.compileAsync(scene, camera);
-  // A slow preview compile predicts expensive first-use Metal pipelines.
-  // A cached preview usually starts faster without
-  // a second precompile traversal of the scene.
-  slowPreviewCompile = performance.now() - compileStart > 1500;
   landscape.animate(performance.now() / 1000, camera, car, model, ui.lighting.value !== 'current');
   // Initialize the shadow map and PBR lookups before the depth-dependent effects.
   renderDirect();
