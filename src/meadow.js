@@ -254,10 +254,19 @@ export class Meadow {
     const behind = camera.getWorldDirection(new THREE.Vector3()).multiplyScalar(-200).add(camera.position);
     const transform = new THREE.Matrix4().makeTranslation(behind.x, behind.y, behind.z);
     const meshes = [];
-    for (const [geometry, material] of [[patch, grassMaterial], [this.leafLevels[0], bladeMaterial]]) {
+    const layers = [[patch, grassMaterial], [this.leafLevels[0], bladeMaterial]];
+    // The first opening in autumn woods can expose the distant atlas
+    // before a single detailed blade reaches the camera.
+    if (this.impostor) layers.push([this.impostor.geometry, this.impostor.material]);
+    for (const [geometry, material] of layers) {
       if (!geometry) continue;
-      const mesh = new THREE.InstancedMesh(geometry, material, 1);
+      // Disposing the last user of the atlas can evict its pipeline.
+      // Keep one detached instance for the lifetime of this meadow.
+      const mesh = material === this.impostor?.material
+        ? (this.atlasPrimer ??= new THREE.InstancedMesh(geometry, material, 1))
+        : new THREE.InstancedMesh(geometry, material, 1);
       mesh.setMatrixAt(0, transform);
+      mesh.instanceMatrix.needsUpdate = true;
       mesh.setColorAt(0, new THREE.Color());
       mesh.frustumCulled = false;
       mesh.receiveShadow = true;
@@ -268,7 +277,7 @@ export class Meadow {
     return () => {
       for (const mesh of meshes) {
         this.scene.remove(mesh);
-        mesh.dispose();
+        if (mesh !== this.atlasPrimer) mesh.dispose();
       }
     };
   }

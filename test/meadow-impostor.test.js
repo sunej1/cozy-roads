@@ -8,16 +8,18 @@ import { meadowImpostor } from '../src/meadow-impostor.js';
 import { ROAD_EDGE } from '../src/route.js';
 import { gravelWidth } from '../src/terrain.js';
 
-test('grass warmup stays behind a turned camera and releases only its own batches', () => {
+test('grass warmup stays behind a turned camera and keeps only the detached atlas batch', () => {
   const scene = new Scene(), camera = new PerspectiveCamera();
   camera.position.set(20, 10, -697);
   camera.lookAt(44, 9, -682);
   scene.add(camera);
   const blades = new PlaneGeometry();
-  const meadow = new Meadow(scene, { seed: 42 }, () => 0, [blades]);
+  const proxy = meadowImpostor(new Texture(), { plantPressure: () => float(0) }, { coverAt: () => float(0) });
+  const meadow = new Meadow(scene, { seed: 42 }, () => 0, [blades], camera.position, undefined, proxy);
   const clear = meadow.warmGrass(camera);
   const batches = scene.children.filter(m => m.isInstancedMesh);
-  assert.deepEqual(batches.map(m => m.material), [grassMaterial, bladeMaterial]);
+  assert.deepEqual(batches.map(m => m.material), [grassMaterial, bladeMaterial, proxy.material]);
+  assert.equal(batches[2].geometry, proxy.geometry);
   const forward = camera.getWorldDirection(new Vector3());
   let disposed = 0;
   for (const batch of batches) {
@@ -30,6 +32,14 @@ test('grass warmup stays behind a turned camera and releases only its own batche
     batch.addEventListener('dispose', () => disposed++);
   }
   clear();
+  assert.equal(disposed, 2);
+  assert.deepEqual(scene.children, [camera]);
+  const version = batches[2].instanceMatrix.version;
+  camera.position.x += 30;
+  const again = meadow.warmGrass(camera);
+  assert.equal(batches[2].parent, scene);
+  assert.ok(batches[2].instanceMatrix.version > version);
+  again();
   assert.equal(disposed, 2);
   assert.deepEqual(scene.children, [camera]);
   blades.dispose();

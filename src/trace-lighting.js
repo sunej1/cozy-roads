@@ -1440,7 +1440,9 @@ export function makeTraceLighting(renderer, scene, camera, landscape, requestFra
     const shrub = !shrubReady && warm
       ? [...landscape.chunks.values()].find(({ shrubs: s }) => s?.visible && s.count && s.instanceColor)?.shrubs
       : null;
-    const clearGrass = !grassReady && warm && !landscape.winter.value ? landscape.meadow.warmGrass(camera) : null;
+    // Starting immediately can supersede the preview before its first draw.
+    const clearGrass = !grassReady && temporal && useCinematic && !landscape.winter.value
+      ? landscape.meadow.warmGrass(camera) : null;
     let clearLake;
     const culling = shrub?.frustumCulled;
     if (shrub) shrub.frustumCulled = false;
