@@ -3169,8 +3169,9 @@ async function checkCloudCover(renderer) {
   const sun = uniform(new Vector3(0.4, 0.75, -0.6).normalize());
   camera.lookAt(sun.value);
   const field = new Uint8Array(CLOUD_WIDTH ** 2 * (2*CLOUD_LAYERS + 1));
-  const star = uniform(1);
-  const clouds = cloudLayer(sky, sun, field, float(0), float(1), vec3(star), renderer.backend.isWebGPUBackend);
+  const star = uniform(1), rain = uniform(0), night = uniform(1);
+  sky.material.colorNode = vec4(0, 0, 0, 1);
+  const clouds = cloudLayer(sky, sun, field, rain, night, vec3(star), renderer.backend.isWebGPUBackend);
   const target = new RenderTarget(8, 8, { depthBuffer: false });
   renderer.setRenderTarget(target);
   async function contrast() {
@@ -3201,6 +3202,50 @@ async function checkCloudCover(renderer) {
       throw new Error('Cloud layer crossing ' + [passes,blocks]);
     }
     log('Upward, downward and horizontal cloud paths passed');
+
+    // A grazing sun has zero transmission through this dense lower layer.
+    // Isolate the warm ambient fill at both march lengths.
+    sun.value.set(-1, 0, 0);
+    clouds.setLight('dusk');
+    camera.position.y = sky.position.y = 0;
+    camera.lookAt(1, 1, 0);
+    star.value = 0;
+    for (const moving of [false, true]) {
+      clouds.setMotion(moving);
+      for (const [dark, wet, expected] of [
+        [0, 0, new Color('#687d98').multiply(new Color(0.91, 0.80, 0.73))],
+        [1, 0, new Color(0.008, 0.012, 0.024)],
+        [0, 1, new Color('#536276')],
+      ]) {
+        night.value = dark;
+        rain.value = wet;
+        renderer.render(scene, camera);
+        const rgba = await renderer.readRenderTargetPixelsAsync(target, 0, 0, 8, 8);
+        const rgb = rgba.slice(4 * 36, 4 * 36 + 3);
+        if (expected.toArray().some((v, i) => Math.abs(255 * v - rgb[i]) > 3)) {
+          throw new Error('Dense cloud colour ' + [moving, dark, wet, ...rgb]);
+        }
+      }
+    }
+    log('Dense day, night and rain cloud colours passed at rest and in motion');
+
+    // Look through the last 20 m of the uniform cloud, directly at the
+    // sun. The centre sample has 18.03% opacity and 58.89% direct light
+    // after the two local shadow steps and the top slice of the field.
+    sun.value.set(0, 1, 0);
+    clouds.setLight('dawn');
+    clouds.setMotion(true);
+    night.value = rain.value = 0;
+    camera.position.y = sky.position.y = CLOUD_TOP - 20;
+    camera.up.set(0, 0, -1);
+    camera.lookAt(0, CLOUD_TOP, 0);
+    renderer.render(scene, camera);
+    const pixels = await renderer.readRenderTargetPixelsAsync(target, 0, 0, 8, 8);
+    const sunlit = pixels.slice(4 * 36, 4 * 36 + 3);
+    if ([213, 206, 194].some((v, i) => Math.abs(v - sunlit[i]) > 3)) {
+      throw new Error('Sunlit cloud colour ' + sunlit);
+    }
+    log('Sunlit cloud scattering and partial opacity passed ' + sunlit);
 
   } finally {
     renderer.setRenderTarget(null);

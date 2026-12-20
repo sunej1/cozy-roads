@@ -133,7 +133,7 @@ export function cloudLayer(sky, sun, field, rain, clearNight, moonlit, layered =
       const warm = smoothstep(0.15, 0.38, sunlight.y).oneMinus();
       const p = cameraPosition.add(direction.mul(entry.add(step.mul(0.5)))).toVar();
       const transmission = float(1).toVar(),
-        light = vec3(0).toVar();
+        weights = vec4(0).toVar();
       Loop({start: int(0), end: marchSteps, type: 'int'}, () => {
         const cloud = sampleCloud(p).toVar();
         const density = cloud.r.mul(2).toVar();
@@ -147,18 +147,21 @@ export function cloudLayer(sky, sun, field, rain, clearNight, moonlit, layered =
         const d = density.add(rain.mul(0.30));
         const opacity = d.mul(step).mul(-CLOUD_EXTINCTION).max(-10).exp().oneMinus();
         const scattered = direct.mul(first).add(direct.sqrt().mul(second), direct.sqrt().sqrt().mul(third));
-        // A longer atmospheric path reduces the blue fill at low sun.
-        const fill = mix(color('#687d98'), color('#8a9bb6'), direct)
-          .mul(mix(vec3(1), vec3(0.91,0.80,0.73), warm));
-        const litCloud = fill.add(scattered.mul(mix(vec3(1.24,1.18,1.07), vec3(0.87,0.53,0.31), warm)));
-        const nightCloud = vec3(0.008,0.012,0.024).add(scattered.mul(vec3(0.023,0.035,0.057)));
-        const rainCloud = mix(color('#abb6bd'), color('#536276'), smoothstep(0.02, 0.55, d.sub(0.30).mul(0.5)));
-        const source = mix(mix(litCloud, nightCloud, clearNight), rainCloud, rain);
-        light.addAssign(source.mul(opacity).mul(transmission));
+        const wet = smoothstep(0.02, 0.55, d.sub(0.30).mul(0.5));
+        weights.addAssign(vec4(1, direct, scattered, wet).mul(opacity, transmission));
         transmission.mulAssign(opacity.oneMinus());
         If(transmission.lessThan(0.009), () => { Break(); });
         p.addAssign(direction.mul(step));
       });
+      // The colours stay fixed along a ray. Sum their weights with each
+      // sample's opacity and transmission, then mix the colours once.
+      const total = weights.x, direct = weights.y, scattered = weights.z;
+      const fill = color('#687d98').mul(total.sub(direct)).add(color('#8a9bb6').mul(direct))
+        .mul(mix(vec3(1), vec3(0.91,0.80,0.73), warm));
+      const day = fill.add(scattered.mul(mix(vec3(1.24,1.18,1.07), vec3(0.87,0.53,0.31), warm)));
+      const night = vec3(0.008,0.012,0.024).mul(total).add(scattered.mul(vec3(0.023,0.035,0.057)));
+      const storm = color('#abb6bd').mul(total.sub(weights.w)).add(color('#536276').mul(weights.w));
+      const light = mix(mix(day, night, clearNight), storm, rain);
       result.assign(vec4(light.mul(cover), mix(1,transmission,cover)));
     });
     return result;
