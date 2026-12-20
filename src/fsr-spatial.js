@@ -1,5 +1,5 @@
 import { HalfFloatType, RenderPipeline, RenderTarget } from 'three/webgpu';
-import { Fn, float, ivec2, mix, rtt, screenUV, smoothstep, uniformTexture, uniform, vec2, vec3, vec4 } from 'three/tsl';
+import { Fn, float, ivec2, mix, rtt, screenCoordinate, screenUV, smoothstep, uniformTexture, uniform, vec2, vec3, vec4 } from 'three/tsl';
 
 // AMD FidelityFX Super Resolution 1, adapted to Three.js TSL.
 // The original copyright and license are in public/fsr-license.txt.
@@ -85,10 +85,15 @@ export function fsrEasu(input) {
 export function fsrRcas(input, sharpness = 0.5) {
   return Fn(() => {
     const size = ivec2(input.size().xy);
-    const center = ivec2(screenUV.mul(size.toVec2())).toVar();
-    const last = size.sub(ivec2(1));
-    const tap = (x, y) => input.load(center.add(ivec2(x, y)).clamp(ivec2(0), last)).rgb.toVar();
-    const b = tap(0,-1), d = tap(-1,0), e = tap(0,0), f = tap(1,0), h = tap(0,1);
+    const center = ivec2(screenCoordinate).toVar();
+    // The sharpening pass draws one fragment per enlarged texel.
+    // Clamp each extent once, then share it between the axial taps.
+    const back = center.sub(ivec2(1)).max(ivec2(0)).toVar();
+    const ahead = center.add(ivec2(1)).min(size.sub(ivec2(1))).toVar();
+    const tap = (x, y) => input.load(ivec2(x, y)).rgb.toVar();
+    const b = tap(center.x, back.y), d = tap(back.x, center.y);
+    const e = input.load(center).rgb.toVar();
+    const f = tap(ahead.x, center.y), h = tap(center.x, ahead.y);
     const low = b.min(d, f, h).toVar(), high = b.max(d, f, h).toVar();
     const hitMin = low.min(e).div(high.mul(4).max(1e-6));
     const hitMax = high.max(e).oneMinus().div(low.oneMinus().mul(4).max(1e-6));
