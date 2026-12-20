@@ -52,11 +52,24 @@ export function fsrEasu(input) {
     const lobe = amount.mul(-0.29).add(0.5).toVar();
     const cutoff = lobe.reciprocal().toVar();
     const perpendicular = vec2(direction.y.negate(), direction.x).toVar();
-    const total = vec3(0).toVar(), weight = float(0).toVar();
-    for (let s = 0; s < offsets.length; s++) {
+    // Along either axis the squared elliptical distance is quadratic.
+    // Extend the central four distances by one texel in each direction
+    // using the constant second difference. Clamp only after extension.
+    const [qf, qg, qj, qk] = [3, 4, 7, 8].map(s => {
       const delta = vec2(...offsets[s]).sub(p);
       const v = vec2(delta.dot(direction), delta.dot(perpendicular)).mul(ellipse).toVar();
-      const radius2 = v.dot(v).min(cutoff).toVar();
+      return v.dot(v).toVar();
+    });
+    const d2 = direction.mul(direction).toVar(), scale = ellipse.mul(ellipse).mul(2).toVar();
+    const xx = d2.dot(scale).toVar(), yy = d2.yx.dot(scale).toVar();
+    const extend = (a, b, step) => a.mul(2).sub(b).add(step);
+    const radii = [extend(qf, qj, yy), extend(qg, qk, yy),
+      extend(qf, qg, xx), qf, qg, extend(qg, qf, xx),
+      extend(qj, qk, xx), qj, qk, extend(qk, qj, xx),
+      extend(qj, qf, yy), extend(qk, qg, yy)];
+    const total = vec3(0).toVar(), weight = float(0).toVar();
+    for (let s = 0; s < offsets.length; s++) {
+      const radius2 = radii[s].min(cutoff).toVar();
       const base = radius2.mul(0.4).sub(1).pow2().mul(25 / 16).sub(9 / 16);
       const w = base.mul(lobe.mul(radius2).sub(1).pow2()).toVar();
       total.addAssign(colors[s].mul(w));

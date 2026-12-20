@@ -214,6 +214,19 @@ async function checkSpatialUpscaling(renderer) {
       renderer.setRenderTarget(targets[i]);
       new QuadMesh(materials[i]).render(renderer);
       const data = await renderer.readRenderTargetPixelsAsync(targets[i], 0, 0, 64, 49);
+      if (i === 0) {
+        // Directly rotating all twelve sample offsets gives these RGB
+        // values at the four-colour junction. The outer taps exercise
+        // both axes of the elliptical filter before sharpening.
+        const junction = [[30, 23, 70, 164, 85], [31, 23, 113, 59, 178],
+          [30, 24, 44, 149, 121], [31, 24, 137, 110, 108]];
+        for (const [x, y, ...rgb] of junction) {
+          const start = (y * 64 + x) * 4;
+          if (rgb.some((v, c) => Math.abs(data[start + c] - v) > 2)) {
+            throw new Error('FSR edge mismatch at ' + [x, y] + ' got ' + data.slice(start, start + 3));
+          }
+        }
+      }
       for (let y = 0; y < 49; y++) {
         if (y >= 19 && y < 28) continue;
         for (let x = 0; x < 64; x++) {
