@@ -1,3 +1,4 @@
+import { starTexture } from './night-sky.js';
 import moonAlbedo from '../assets/lroc_color_2k.jpg';
 import { carveBedrock } from './highlands.js';
 import * as THREE from 'three/webgpu';
@@ -110,8 +111,7 @@ export async function loadLandscapeAssets() {
     rocks.push({ geometry, material: object.material });
   });
   moon.wrapT = THREE.ClampToEdgeWrapping;
-  const stars = new THREE.DataTexture(starData, 128, starData.length / (128 * 4), THREE.RGBAFormat, THREE.FloatType);
-  stars.needsUpdate = true;
+  const stars = starTexture(starData);
   return {
     pavement,
     normal,

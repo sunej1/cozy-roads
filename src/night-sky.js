@@ -1,3 +1,4 @@
+import { DataTexture, FloatType, RGBAFormat } from 'three/webgpu';
 import { Fn, If, Loop, atan, color, float, int, ivec2, mix, smoothstep, texture, vec2, vec3, vec4 } from 'three/tsl';
 
 // Angular diameter 0.5 degrees. Use chord distance on the unit sphere
@@ -35,6 +36,34 @@ export function lunarDisc(sight, direction, albedo) {
   })();
 }
 
+// Pack each cell's 3 × 3 neighborhood in the original row-major order.
+// Duplicating the short lists saves eight header reads per night sky pixel.
+export function starTexture(grid) {
+  const side = 128, cells = side * side;
+  const data = new Float32Array(cells * 4 + (grid.length - cells * 4) * 9);
+  let next = cells;
+  for (let y = 0; y < side; y++) {
+    for (let x = 0; x < side; x++) {
+      const header = (y * side + x) * 4;
+      data[header] = next;
+      for (let row = Math.max(0, y - 1); row <= Math.min(side - 1, y + 1); row++) {
+        for (let col = Math.max(0, x - 1); col <= Math.min(side - 1, x + 1); col++) {
+          const cell = (row * side + col) * 4;
+          const start = grid[cell], count = grid[cell + 1];
+          if (!count) continue;
+          data.set(grid.subarray(start * 4, (start + count) * 4), next * 4);
+          next += count;
+        }
+      }
+      data[header + 1] = next - data[header];
+    }
+  }
+  const height = Math.ceil(next / side);
+  const stars = new DataTexture(data.subarray(0, height * side * 4), side, height, RGBAFormat, FloatType);
+  stars.needsUpdate = true;
+  return stars;
+}
+
 // Keep each star unresolved when zooming. Transform angular offsets into
 // pixel distances with the inverse projection Jacobian, including the shear
 // towards the edges of a wide view. The normalized PSF has sigma 0.56 px.
@@ -48,22 +77,17 @@ export function starLight(sight, stars, clearNight) {
     const light = vec3(0).toVar();
     // Skip coarse sky probes whose footprint extends beyond the grid search.
     If(clearNight.greaterThan(0).and(sight.y.greaterThan(0.02)).and(diameter.lessThan(0.55)), () => {
-      Loop(9, ({ i }) => {
-        const cell = ivec2(p.floor()).add(ivec2(i.mod(3), i.div(3))).sub(ivec2(1));
-        If(cell.greaterThanEqual(ivec2(0)).all().and(cell.lessThan(ivec2(128)).all()), () => {
-          const bucket = atlas.load(cell).toVar();
-          Loop({ start: int(0), end: int(bucket.y), type: 'int', name: 'j' }, ({ j }) => {
-            const address = int(bucket.x).add(j);
-            const entry = atlas.load(ivec2(address.mod(128), address.div(128))).toVar();
-            const d = entry.xy.sub(p);
-            const offset = vec2(d.x.mul(dy.y).sub(d.y.mul(dy.x)), d.y.mul(dx.x).sub(d.x.mul(dx.y))).div(area);
-            const sigma2 = 0.56**2;
-            const psf = offset.dot(offset).mul(-0.5/sigma2).exp().div(2*Math.PI*sigma2);
-            const white = mix(vec3(0.60,0.86,1.50), vec3(1), smoothstep(-0.26,0.62,entry.w));
-            const tint = mix(white, vec3(1.60,0.82,0.41), smoothstep(0.62,1.6,entry.w));
-            light.addAssign(tint.mul(psf, entry.z, 2));
-          });
-        });
+      const bucket = atlas.load(ivec2(p.floor())).toVar();
+      Loop({ start: int(0), end: int(bucket.y), type: 'int', name: 'j' }, ({ j }) => {
+        const address = int(bucket.x).add(j);
+        const entry = atlas.load(ivec2(address.mod(128), address.div(128))).toVar();
+        const d = entry.xy.sub(p);
+        const offset = vec2(d.x.mul(dy.y).sub(d.y.mul(dy.x)), d.y.mul(dx.x).sub(d.x.mul(dx.y))).div(area);
+        const sigma2 = 0.56**2;
+        const psf = offset.dot(offset).mul(-0.5/sigma2).exp().div(2*Math.PI*sigma2);
+        const white = mix(vec3(0.60,0.86,1.50), vec3(1), smoothstep(-0.26,0.62,entry.w));
+        const tint = mix(white, vec3(1.60,0.82,0.41), smoothstep(0.62,1.6,entry.w));
+        light.addAssign(tint.mul(psf, entry.z, 2));
       });
       const airMass = sight.y.max(0.02).reciprocal();
       light.mulAssign(airMass.sub(1).mul(-0.19).exp(), smoothstep(0.4,0.55,diameter).oneMinus());

@@ -3,6 +3,7 @@ import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import { gunzipSync } from 'node:zlib';
 import { BoxGeometry, Color, PerspectiveCamera, Scene, Texture, Vector3, WebGPUCoordinateSystem } from 'three/webgpu';
+import { starTexture } from '../src/night-sky.js';
 import { daylight } from '../src/climate.js';
 import { RELIEF_SIZE } from '../src/highlands.js';
 import { makeSky, skyEnvironment } from '../src/landscape.js';
@@ -92,6 +93,32 @@ test('rain hides the sun before capturing the sky and preserves the chosen time'
   view.weather.set(false, true);
   view.setClimate('winter', 'day');
   assert.equal(view.puddles.material.visible, false);
+});
+
+test('packed sky cells preserve every neighboring star in shader traversal order', () => {
+  const bytes = gunzipSync(readFileSync(new URL('../assets/hyg-stars.bin', import.meta.url)));
+  const grid = new Float32Array(bytes.buffer, bytes.byteOffset, bytes.length / 4);
+  const { data, width, height } = starTexture(grid).image;
+  assert.equal(width, 128);
+  let next = 128 ** 2;
+  for (let cell = 0; cell < 128 ** 2; cell++) {
+    const start = next;
+    assert.equal(data[4 * cell], start);
+    for (let i = 0; i < 9; i++) {
+      const x = cell % 128 + i % 3 - 1;
+      const y = Math.floor(cell / 128) + Math.floor(i / 3) - 1;
+      if (x < 0 || y < 0 || x >= 128 || y >= 128) continue;
+      const header = (y * 128 + x) * 4;
+      const source = grid[header], count = grid[header + 1];
+      for (let k = 0; k < count * 4; k++) {
+        assert.equal(data[next * 4 + k], grid[source * 4 + k]);
+      }
+      next += count;
+    }
+    assert.equal(data[4 * cell + 1], next - start);
+  }
+  assert.equal(height, Math.ceil(next / width));
+  assert.equal(data.length, width * height * 4);
 });
 
 test('night sky grid covers the preset hemisphere with the brightest star in the southeast', () => {

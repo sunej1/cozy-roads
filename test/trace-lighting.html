@@ -19,7 +19,7 @@ import { powderPipeline, clampFrameLoads, detailFade, groundDetail, limitDarkFle
 import { fsrEasu, fsrRcas, stabilizeInput, spatialFinish } from '../src/fsr-spatial.js';
 import { apertureSpread, diffraction } from '../src/aperture.js';
 import { SOLAR_RADIUS, solarOffset, solarProfile } from '../src/solar-disc.js';
-import { starLight } from '../src/night-sky.js';
+import { starLight, starTexture } from '../src/night-sky.js';
 import { cloudLayer } from '../src/clouds.js';
 import { CLOUD_BOTTOM, CLOUD_TOP, CLOUD_WIDTH, CLOUD_LAYERS } from '../src/cloud-field.js';
 import { loadVehicles } from '../src/car.js';
@@ -3526,8 +3526,7 @@ async function checkStars(renderer) {
   const data = new Float32Array(128*129*4);
   data.set([128*128,1,0,0],(64*128+64)*4);
   data.set([64,64,0.5,0.65],128*128*4);
-  const stars = new DataTexture(data,128,129,undefined,FloatType);
-  stars.needsUpdate = true;
+  const stars = starTexture(data);
   const step = uniform(0.003), jitter = uniform(0), enabled = uniform(1);
   const offset = screenUV.sub(0.5).mul(16).add(jitter).mul(step);
   const light = starLight(vec3(offset.x,1,offset.y).normalize(),stars,enabled);
