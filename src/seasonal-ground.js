@@ -71,6 +71,7 @@ const BED_RANGE = 22;
 const DRIFTS_PER_SIDE = 16;
 const BLADES_PER_DRIFT = 10;
 const CROWN_SLOTS = 32;
+const GUST_WAVES = 4;
 const AIR_SPEED = 8; // Matches the moving fronts in forest.js, in meters per second.
 const CROWN_RANGE = 115;
 
@@ -478,7 +479,7 @@ export class SeasonalGround {
     this.windTravel.value += strength * dt * AIR_SPEED;
     // Each crown has its own release time within each wave of the same gust.
     const wave = (phase - 0.12) / 0.19;
-    if (wave >= 0 && wave < 4) {
+    if (wave >= 0 && wave < GUST_WAVES) {
       const release = (x, z) => {
         const delay = (Math.sin(x * 2.43 + z * 0.91) * 971.3 % 1 + 1) % 1 * 0.72;
         return Math.floor(wave - delay) > Math.floor(wave - delay - dt / (g.duration * 0.19));
@@ -826,7 +827,10 @@ export class SeasonalGround {
   // leaf, entirely behind the camera. The caller resets count after drawing.
   warmFlight(camera) {
     if (this.distantMesh || this.distantDrops.length) return null;
-    const batch = this.ensureFlightBatch(1);
+    // Each distant crown releases one leaf per wave. Reserve the first
+    // gust up front so growth doesn't rebuild the warmed shader mid-drive.
+    // Limit the reservation to 64 KiB of matrices. Live drops can still grow it.
+    const batch = this.ensureFlightBatch(Math.min(1024, GUST_WAVES * this.distantCrowns.length));
     const behind = camera.getWorldDirection(new THREE.Vector3()).multiplyScalar(-20).add(camera.position);
     batch.setMatrixAt(0, new THREE.Matrix4().makeTranslation(behind.x, behind.y, behind.z));
     batch.setColorAt(0, new THREE.Color());

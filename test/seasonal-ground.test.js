@@ -33,6 +33,18 @@ test('a tumbling leaf turns about its own axes on sloped ground', () => {
   }
 });
 
+test('one full gust fits the warmed flight batch and later gusts can still grow it', () => {
+  const ground = new SeasonalGround(new THREE.Scene(), world, () => 1);
+  ground.distantCrowns.length = 249;
+  const batch = ground.warmFlight(new THREE.PerspectiveCamera());
+  assert.equal(batch.count, 1);
+  assert.equal(ground.ensureFlightBatch(249 * 4), batch);
+  const more = ground.ensureFlightBatch(batch.instanceMatrix.count + 1);
+  assert.ok(more.instanceMatrix.count > batch.instanceMatrix.count);
+  assert.equal(batch.parent, null);
+  ground.clear();
+});
+
 test('warming airborne leaves reuses the batch without spawning a leaf or overwriting live instances', () => {
   const scene = new THREE.Scene(), ground = new SeasonalGround(scene, world, () => 1);
   const camera = new THREE.PerspectiveCamera();
