@@ -9,6 +9,7 @@ import { temporalResolve } from '../src/temporal-resolve.js';
 import { Float32BufferAttribute, CanvasTexture, UnsignedIntType, RGBAIntegerFormat, DirectionalLight, DoubleSide, OrthographicCamera, PMREMGenerator, REVISION, DepthTexture, RenderPipeline, Mesh, InstancedMesh, MeshStandardNodeMaterial, Color, Vector4, Data3DTexture, RGFormat, RepeatWrapping, PlaneGeometry, DataUtils, LinearFilter, DataTexture, RedFormat, FloatType, Vector2, PerspectiveCamera, Vector3, WebGLCoordinateSystem, Matrix4, Scene, HalfFloatType, NearestFilter, NodeMaterial, QuadMesh, RenderTarget, WebGPURenderer } from 'three/webgpu';
 import { SeasonalGround, powderGradients, powderNoise } from '../src/seasonal-ground.js';
 import { velocity, rtt, context, pass, mx_noise_float, getViewPosition, cameraPosition, positionWorld, bool, float, Fn, int, ivec2, Loop, screenUV, texture, uniform, vec2, vec3, vec4 } from 'three/tsl';
+import { makeTreeImpostor } from '../src/tree-impostor.js';
 import { primeTreeShadow } from '../src/tree-casters.js';
 import { pressedBladeNormal, treeColor } from '../src/forest.js';
 import { accumulateSky } from '../src/sky-radiance.js';
@@ -2677,6 +2678,45 @@ async function checkHeadlights(renderer) {
   }
 }
 
+async function checkTreeNormals(renderer) {
+  // A constant atlas stores the octahedral encoding of (0.6, 0.2, 0.2).
+  // Adjacent trees have different rotations and nonuniform scales.
+  const color = new DataTexture(new Uint8Array([255,255,255,255]), 1, 1);
+  const surface = new DataTexture(new Uint8Array([204,153,128,255]), 1, 1);
+  color.needsUpdate = surface.needsUpdate = true;
+  const source = new PlaneGeometry(10, 10);
+  const { geometry, material } = makeTreeImpostor('fir', source, { color, surface }, null, uniform(0), uniform(0));
+  material.fragmentNode = vec4(material.normalNode, 1);
+  const trees = new InstancedMesh(geometry, material, 2);
+  const scene = new Scene(), camera = new OrthographicCamera(-16,16,4,-4,0.1,100);
+  camera.position.set(0,4,40);
+  scene.add(trees);
+  const expected = [];
+  for (let i = 0; i < 2; i++) {
+    const rotation = new Matrix4().makeRotationY(i ? 1.2 : -0.7);
+    const scale = new Vector3(i ? 1.2 : 0.7, 1, i ? 0.8 : 1.1);
+    expected.push(new Vector3(0.6,0.2,0.2).divide(scale).transformDirection(rotation));
+    trees.setMatrixAt(i, rotation.scale(scale).setPosition(i ? 8 : -8, 0, 0));
+  }
+  const target = new RenderTarget(32, 8, { type: HalfFloatType });
+  const previous = renderer.getRenderTarget();
+  try {
+    renderer.setRenderTarget(target);
+    renderer.render(scene, camera);
+    const pixels = await renderer.readRenderTargetPixelsAsync(target, 0, 0, 32, 8);
+    for (const [i, x] of [8,24].entries()) {
+      const start = (4*32+x)*4;
+      const normal = new Vector3().fromArray(Array.from(pixels.slice(start, start+3), DataUtils.fromHalfFloat));
+      if (!(normal.distanceTo(expected[i]) < 0.002)) throw new Error('Tree normal ' + normal.toArray());
+    }
+    log('Tree impostor normals preserved rotation and independent axis scales');
+  } finally {
+    renderer.setRenderTarget(previous);
+    trees.dispose(); geometry.dispose(); source.dispose(); material.dispose();
+    color.dispose(); surface.dispose(); target.dispose();
+  }
+}
+
 async function checkTreeOpacity(renderer) {
   const scene = new Scene();
   const camera = new OrthographicCamera(-1,1,1,-1,0.1,5);
@@ -3630,6 +3670,7 @@ try {
       await checkWaterFallback(renderer);
       await checkSun(renderer);
       await checkBranchShadow(renderer);
+      await checkTreeNormals(renderer);
       await checkTreeOpacity(renderer);
       await checkHorizon(renderer);
       await checkClosest(renderer);

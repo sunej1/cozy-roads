@@ -1,7 +1,7 @@
 import * as THREE from 'three/webgpu';
 import { foliageCutoff, rootedPosition } from './forest.js';
-import { cameraPosition, color, float, instanceColor, mix, positionGeometry, referenceAttribute, smoothstep, texture,
-  transformNormal, transformNormalToView, uniform, varying, vec2, vec3, vec4 } from 'three/tsl';
+import { cameraPosition, color, float, instanceColor, mat3, mix, positionGeometry, referenceAttribute, smoothstep, texture,
+  transformNormalToView, uniform, varying, vec2, vec3, vec4 } from 'three/tsl';
 
 // The offline baker reads this layout too; its view basis and octahedral fold match the shader below.
 export const treeLayouts = {
@@ -63,10 +63,12 @@ export function makeTreeImpostor(species, source, atlas, meshMaterial, autumn, w
   // Seed the depth lookup on the trunk axis; a center-plane guess splits thin stems between views.
   const along = plane.xz.dot(view.xz).negate().div(view.xz.dot(view.xz).max(0.09)).clamp(-0.47, 0.47);
   const seed = plane.add(view.mul(along));
-  // Both stages already have the instance matrix (the fragment needs
-  // it for the world normal). Recompute the view cell instead of spending
-  // another interpolator on a value constant across the whole tree.
-  const vertexFrames = frames(grid), pixelFrames = frames(grid);
+  // The view cell and inverse transpose are constant over each billboard.
+  // Send the grid and three normal axes in the same four slots previously
+  // used to interpolate the instance matrix, including its translation.
+  const vertexFrames = frames(grid), pixelFrames = frames(varying(grid).setInterpolation('flat'));
+  const normalMatrix = mat3(matrix).inverse().transpose();
+  const normals = mat3(...[0, 1, 2].map(i => varying(normalMatrix.element(i)).setInterpolation('flat')));
   const seedDepth = varying(vec3(...vertexFrames.map(([tile]) => seed.dot(directionAt(tile)).add(0.5))));
   let coverage = float(0), albedo = vec3(0), normal = vec3(0), foliage = float(0);
   for (let i = 0; i < 3; i++) {
@@ -87,7 +89,7 @@ export function makeTreeImpostor(species, source, atlas, meshMaterial, autumn, w
     normal = normal.add(vec3(nz.lessThan(0).select(fold(n), n), nz).mul(amount));
   }
   const divisor = coverage.max(0.001);
-  const worldNormal = transformNormal(normal.normalize(), matrix).normalize();
+  const worldNormal = normals.mul(normal).normalize();
   let rgb = albedo.div(divisor);
   if (species === 'fir') {
     const frost = smoothstep(0.12, 0.62, worldNormal.y.add(rgb.g.mul(0.65))).mul(winter, 0.79);
