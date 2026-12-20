@@ -5,7 +5,7 @@ import { LENGTH, STRIPS, footprint, mountainPage } from './mountain-page.js';
 export { mountainPage };
 
 const CELL = 96;
-const NEAR = 3150;
+const NEAR = 3150, NEAR_EXIT = 3600;
 
 export function horizonRange(low) {
   return low ? 7600 : 13600;
@@ -46,13 +46,20 @@ export class Horizon {
   // original candidate, which may already have left the upgrade band.
   prefetch(worker) {
     if (this.prefetching) return;
+    // Keep detail upgrades ahead of new skyline pages.
+    let next;
     for (const candidate of this.upgrades.values()) {
       if (candidate.data) continue;
-      this.prefetching = candidate;
-      const { col, p, divisions } = candidate;
-      worker.postMessage({ kind: 'horizon', col, p, divisions });
-      return;
+      if (candidate.divisions !== 16) {
+        next = candidate;
+        break;
+      }
+      next ??= candidate;
     }
+    if (!next) return;
+    this.prefetching = next;
+    const { col, p, divisions } = next;
+    worker.postMessage({ kind: 'horizon', col, p, divisions });
   }
 
   receivePage(data) {
@@ -77,6 +84,7 @@ export class Horizon {
     Object.assign(this, { cx, cs, low, revision, lastFocal: this.focal });
     const range = horizonRange(low);
     const skyline = low ? 3500 : 5600;
+    const skylineExit = skyline + 350;
     const upgrades = new Map();
     const keep = new Set();
     const rows = new Map(); // Neighbouring pages sample the same road stations.
@@ -93,23 +101,35 @@ export class Horizon {
       for (let p = row - Math.ceil(range / LENGTH); p <= row + Math.ceil(range / LENGTH); p++) {
         const dz = Math.max(0, p * LENGTH - car.s, car.s - (p + 1) * LENGTH);
         const distance = Math.hypot(dx, dz);
-        if (distance > range) continue;
+        if (distance > range + CELL) continue;
         const id = col + ':' + p;
         let entry = this.pages.get(id);
         const mask = covered?.get(p) ?? 0;
+        const candidate = this.upgrades.get(id);
+        // Prepare one cell beyond the visible range. Keep only the CPU
+        // data until the page qualifies for the usual two-build budget.
+        if (distance > range) {
+          if (mask !== 255) {
+            upgrades.set(id, candidate?.divisions === 16 ? candidate :
+              { col, p, divisions: 16, data: entry?.divisions === 16 ? entry.data : undefined });
+          }
+          continue;
+        }
         // Build hidden pages during the initial load too. A single
         // terrain row can uncover several pages in the same frame.
         // Keep their meshes hidden until a strip is actually exposed.
         if (mask === 255 && !entry && !eager) continue;
         keep.add(id);
-        const skylineStart = skyline + (entry?.divisions === 32 ? 350 : 0);
+        const skylineStart = entry?.divisions === 32 ? skylineExit : skyline;
         const divisions = distance > skylineStart ? 16
-          : !low && distance < (entry?.divisions === 64 ? 3600 : NEAR) ? 64 : 32;
-        const candidate = this.upgrades.get(id);
+          : !low && distance < (entry?.divisions === 64 ? NEAR_EXIT : NEAR) ? 64 : 32;
         if (!entry || (mask !== 255 && divisions !== entry.divisions)) {
           if (!eager && built >= 2 && (entry || distance > 1750)) {
             this.pending = true;
-            if (!entry) continue;
+            if (!entry) {
+              if (candidate?.divisions === divisions) upgrades.set(id, candidate);
+              continue;
+            }
           } else {
             if (entry) {
               this.scene.remove(entry.mesh);
@@ -143,9 +163,14 @@ export class Horizon {
         if (!mesh.visible) continue;
         // Start one cell ahead and retain overdue jobs while the build
         // budget defers them. Never change visibility or mesh LOD early.
-        if ((entry.divisions === 16 && distance <= skyline + CELL) ||
-            (!low && entry.divisions === 32 && distance <= NEAR + CELL)) {
-          const target = entry.divisions * 2;
+        // Receding terrain also needs a fresh grid. Use the outward
+        // thresholds so the worker does not rebuild it inside the LOD gap.
+        let target;
+        if (entry.divisions === 16 && distance <= skyline + CELL) target = 32;
+        else if (!low && entry.divisions === 32 && distance <= NEAR + CELL) target = 64;
+        else if (entry.divisions === 64 && distance >= NEAR_EXIT - CELL) target = 32;
+        else if (entry.divisions === 32 && distance >= skylineExit - CELL) target = 16;
+        if (target) {
           upgrades.set(id, candidate?.divisions === target ? candidate : { col, p, divisions: target });
         }
         // Skyline strips have only one level, so distance cannot
