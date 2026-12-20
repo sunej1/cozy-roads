@@ -1302,6 +1302,22 @@ async function checkSun(renderer) {
       }
       log(name + ' passed with opacity ' + [r, g]);
     }
+    // Compare the narrow sun path and its wide fallback with the general
+    // cone filter. No trees are present, so both opacity maps must agree.
+    const spread = uniform(0.0093);
+    const direction = vec3(screenUV.x.sub(0.5), 1, screenUV.y.sub(0.5)).normalize();
+    const expected = volume.trace(vec3(0), direction, spread, 64, false).a;
+    const difference = skip => volume.sunTrace(vec3(0), direction, spread, 64, skip).a.sub(expected).abs();
+    material.fragmentNode = vec4(difference(false), difference(true), 0, 0).mul(4096);
+    material.needsUpdate = true;
+    volume.update(new Float32Array([...slab(16), ...slab(37)]), 2);
+    for (const aperture of [0.0093, 2 / 64, 0.4]) {
+      spread.value = aperture;
+      quad.render(renderer);
+      const delta = await renderer.readRenderTargetPixelsAsync(target, 0, 0, 4, 4);
+      if (delta.some(x => x !== 0)) throw new Error('Sun filter changed opacity at aperture ' + aperture);
+    }
+    log('Narrow and wide sun filters match the general cone');
     const reflect = volume.reflection((p,d,t,rgb,share) => vec3(t.mul(share).div(48),share,0));
     material.fragmentNode = reflect(vec3(0), vec3(0,1,0), 0.0093, 48, false);
     material.needsUpdate = true;

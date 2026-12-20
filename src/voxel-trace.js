@@ -212,7 +212,8 @@ export function makeVoxelTrace(splitTreeShadows = false, drivingCombined = null,
     });
     return value;
   };
-  const makeQuery = (forSun, air) => traceFunction(([origin, direction, aperture, maxDistance, skipTrees]) => {
+  const layout = { origin: 'vec3', direction: 'vec3', aperture: 'float', maxDistance: 'float', skipTrees: 'bool', return: 'vec4' };
+  const makeQuery = (forSun, air, narrow = false) => traceFunction(([origin, direction, aperture, maxDistance, skipTrees]) => {
     const inv = step(0, direction).mul(2).sub(1).div(direction.abs().max(1e-7));
     const a = vec3(-EXTENT).sub(origin).mul(inv);
     const b = vec3(EXTENT).sub(origin).mul(inv);
@@ -226,12 +227,13 @@ export function makeVoxelTrace(splitTreeShadows = false, drivingCombined = null,
       // A wider mip would regroup the ground on a half-cell shift.
       // Limit the march stride with the footprint to avoid skipping cells.
       const footprint = aperture.mul(t).max(CELL);
-      const width = (drivingCombined
+      const width = narrow ? float(CELL) : (drivingCombined
         ? footprint.min(drivingCombined.select(MOVING_TRACE_STEP, 2 * EXTENT))
         : footprint).toVar();
       const lod = width.div(CELL).log2().clamp(0, LEVELS - 1);
       const uv = origin.add(direction.mul(t)).add(EXTENT).div(2 * EXTENT);
-      const sample = mix(sampleLevel(uv, lod.floor(), forSun && skipTrees), sampleLevel(uv, lod.ceil(), forSun && skipTrees), lod.fract()).toVar();
+      const sample = narrow ? sampleLevel(uv, float(0), skipTrees)
+        : mix(sampleLevel(uv, lod.floor(), forSun && skipTrees), sampleLevel(uv, lod.ceil(), forSun && skipTrees), lod.fract()).toVar();
       const stride = width.mul(0.75).min(end.sub(t)).toVar();
       const alpha = sample.a.oneMinus().max(0.0001).pow(stride.div(width)).oneMinus();
       const weight = result.a.oneMinus().mul(alpha).toVar();
@@ -248,7 +250,23 @@ export function makeVoxelTrace(splitTreeShadows = false, drivingCombined = null,
       });
     }
     return result;
-  }, { origin: 'vec3', direction: 'vec3', aperture: 'float', maxDistance: 'float', skipTrees: 'bool', return: 'vec4' });
+  }, layout);
+  // At 84 m the sun spans only 0.78 m, inside the 2 m base cell.
+  // Decide once per ray. Every step then uses the same stride and
+  // opacity as the general filter with both mip indices equal to zero.
+  let sunTrace = null;
+  if (splitTreeShadows) {
+    const narrow = makeQuery(true, null, true), wide = makeQuery(true);
+    sunTrace = traceFunction(([origin, direction, aperture, reach, skipTrees]) => {
+      const result = vec4(0).toVar();
+      If(aperture.mul(reach).lessThanEqual(CELL), () => {
+        result.assign(narrow(origin, direction, aperture, reach, skipTrees));
+      }).Else(() => {
+        result.assign(wide(origin, direction, aperture, reach, skipTrees));
+      });
+      return result;
+    }, layout);
+  }
   function upload(packed, solidData) {
     if (solids) {
       solids.image.data = solidData;
@@ -265,7 +283,7 @@ export function makeVoxelTrace(splitTreeShadows = false, drivingCombined = null,
     },
     trace: makeQuery(false),
     reflection: air => makeQuery(false, air),
-    sunTrace: splitTreeShadows ? makeQuery(true) : null,
+    sunTrace,
     dispose() { volume.dispose(); solids?.dispose(); },
   };
 }
