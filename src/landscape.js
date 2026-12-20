@@ -8,7 +8,7 @@ import { RELIEF_SIZE } from './highlands.js';
 import { randomFor, ROAD_EDGE } from './route.js';
 import { SkyMesh } from 'three/addons/objects/SkyMesh.js';
 import {
-  attribute, cameraPosition, cameraProjectionMatrix, color, cubeTexture, dot, float, Fn, fog, Loop, luminance, mix, normalViewGeometry, normalWorldGeometry, positionView, positionWorld, reflector,
+  attribute, cameraPosition, cameraProjectionMatrix, color, cubeTexture, dot, float, Fn, fog, If, Loop, luminance, mix, normalViewGeometry, normalWorldGeometry, positionView, positionWorld, reflector,
   screenUV, smoothstep, texture, uniform, vec2, vec3, vec4,
 } from 'three/tsl';
 
@@ -354,7 +354,9 @@ export function makeWater(sunVisibility, gravelMap, bedrock, skyRadiance, sunlig
   const distortion = disturbance.mul(vec2(0.105, 0.17), smoothstep(0, 2.5, depth));
   const reflectionUV = screenUV.flipX().add(distortion);
   const spread = wind.mul(0.008).add(0.004);
-  const sampleReflection = uv => planar.sample(uv.clamp(0.004, 0.996)).rgb;
+  // The planar target has one level. Sample it explicitly so the
+  // fallback mirror can be skipped independently on each pixel.
+  const sampleReflection = uv => planar.sample(uv.clamp(0.004, 0.996)).level(0).rgb;
   const reflected = sampleReflection(reflectionUV).mul(0.48).add(
     sampleReflection(reflectionUV.add(vec2(0.6, 1).mul(spread))).mul(0.26),
     sampleReflection(reflectionUV.sub(vec2(0.6, 1).mul(spread))).mul(0.26));
@@ -394,11 +396,27 @@ export function makeWater(sunVisibility, gravelMap, bedrock, skyRadiance, sunlig
   for (const [surface, reflection] of [[material, scenery], [lowMaterial, cheapReflection]]) {
     surface.userData.waterReflection = 0.08;
     surface.traceNormal = waterNormal;
-    const fallback = share => mix(mix(body.mul(airTint), surfaceReflection(reflection, waterNormal, direction, share), reflectionWeight), color('#cfdbcf').mul(airTint), currentFoam)
-      .add(color('#ffdfb4').mul(glint, airTint));
+    const fallback = (share, motion) => {
+      // Keep the mipmapped bed, shoreline width and foam derivatives
+      // outside the branch, even on quads crossing the transition.
+      const base = body.mul(airTint).toVar();
+      const weight = reflectionWeight.toVar();
+      const foam = currentFoam.toVar();
+      const shade = () => {
+        const mirror = surfaceReflection(reflection, waterNormal, direction, share);
+        return mix(mix(base, mirror, weight), color('#cfdbcf').mul(airTint), foam)
+          .add(color('#ffdfb4').mul(glint, airTint));
+      };
+      if (!motion) return shade();
+      const result = vec3(0).toVar();
+      If(share.greaterThan(0), () => {
+        result.assign(shade().mul(stoneCover.mul(motion).oneMinus()));
+      });
+      return result;
+    };
     surface.colorNode = Fn((_, { context }) => context.traceWater?.({
       // The water solver fades out this fallback as live hits take over.
-      fallback: share => fallback(share).mul(stoneCover.mul(context.traceMotion).oneMinus()),
+      fallback: share => fallback(share, context.traceMotion),
       position: positionWorld, view, depth, clock, flow, current, wind,
       normal: waterNormal, gravelMap, foam: currentFoam,
       rockAt: (p, n, footprint) => boulderColor(p, n, bedrock, footprint.mul(0.57 * bedrock.image.width).max(1).log2()),
