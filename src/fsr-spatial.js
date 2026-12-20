@@ -50,17 +50,17 @@ export function fsrEasu(input) {
     const stretch = direction.dot(direction).div(direction.x.abs().max(direction.y.abs()));
     const ellipse = vec2(stretch.sub(1).mul(amount).add(1), amount.mul(-0.5).add(1)).toVar();
     const lobe = amount.mul(-0.29).add(0.5).toVar();
-    const perpendicular = vec2(direction.y.negate(), direction.x).toVar();
-    // Along either axis the squared elliptical distance is quadratic.
-    // Extend the central four distances by one texel in each direction
-    // using the constant second difference. Clamp only after extension.
-    const [qf, qg, qj, qk] = [3, 4, 7, 8].map(s => {
-      const delta = vec2(...offsets[s]).sub(p);
-      const v = vec2(delta.dot(direction), delta.dot(perpendicular)).mul(ellipse).toVar();
-      return v.dot(v).toVar();
-    });
-    const d2 = direction.mul(direction).toVar(), scale = ellipse.mul(ellipse).mul(2).toVar();
-    const xx = d2.dot(scale).toVar(), yy = d2.yx.dot(scale).toVar();
+    // Project the two unit steps into the ellipse once. Moving by a
+    // texel adds the same vector at every point in the filter.
+    const xStep = vec2(direction.x, direction.y.negate()).mul(ellipse).toVar();
+    const yStep = direction.yx.mul(ellipse).toVar();
+    const fProjected = xStep.mul(p.x).add(yStep.mul(p.y)).negate().toVar();
+    const gProjected = fProjected.add(xStep).toVar();
+    const [qf, qg, qj, qk] = [fProjected, gProjected, fProjected.add(yStep).toVar(),
+      gProjected.add(yStep).toVar()].map(v => v.dot(v).toVar());
+    // The squared radius is quadratic along each axis. Extend the
+    // central four distances before clamping, using the second difference.
+    const xx = xStep.dot(xStep).mul(2).toVar(), yy = yStep.dot(yStep).mul(2).toVar();
     const extend = (a, b, step) => a.mul(2).sub(b).add(step);
     const radii = [extend(qf, qj, yy), extend(qg, qk, yy),
       extend(qf, qg, xx), qf, qg, extend(qg, qf, xx),
