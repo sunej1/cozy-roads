@@ -6,7 +6,7 @@ import { rainSlope } from './rain-surface.js';
 import { Fn, If, attribute, bumpMap, cameraPosition, cameraViewMatrix, color, diffuseColor, dot, float, instanceColor, luminance, lightTargetDirection, materialColor, normalMap, normalView, normalWorldGeometry, mix as mixColor, normalViewGeometry, positionWorld, shadow, smoothstep, texture, uniform, uv, varying, vec2, vec3, vec4 } from 'three/tsl';
 import { mountainLight } from './mountain-light.js';
 import { canopyShadowFilter } from './canopy-shadow.js';
-import { CASTER_LAYER, primeTreeShadow, shadowReceivers, updateTreeCasters } from './tree-casters.js';
+import { CASTER_LAYER, primeSolidShadow, primeTreeShadow, shadowReceivers, updateTreeCasters } from './tree-casters.js';
 import { solidShadowFilter } from './solid-shadow.js';
 import { canopyShade } from './canopy-shade.js';
 import { plantAspenWoods, WOODS_TREES, WOODS_CORE, WOODS_EDGE, WOODS_INNER_WIDTH, WOODS_OUTER_WIDTH, woodsFloor } from './aspen-woods.js';
@@ -734,6 +734,7 @@ export class WorldView {
     solidDepth.filterNode = solidShadowFilter;
     // Both cameras share the sun projection. Disjoint layers draw each caster once.
     solidDepth.camera.layers.enable(MEADOW_DETAIL_LAYER);
+    if (renderer?.backend?.isWebGPUBackend) primeSolidShadow(this.sun, solidDepth, rock, this.rockMaterial);
     this.traceShadows = [leafDepth, solidDepth];
     leafDepth.matrix = solidDepth.matrix = this.sun.shadow.matrix;
     const solidVisibility = new DepthVisibility(this.sun, solidDepth);

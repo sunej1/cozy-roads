@@ -1,7 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { StaticDrawUsage, BoxGeometry, Color, DirectionalLight, Frustum, Group, InstancedMesh, Matrix4, PerspectiveCamera, PlaneGeometry, Vector3 } from 'three/webgpu';
-import { CASTER_LAYER, primeTreeShadow, shadowReceivers, updateTreeCasters, visibleCrowns } from '../src/tree-casters.js';
+import { CASTER_LAYER, primeSolidShadow, primeTreeShadow, shadowReceivers, updateTreeCasters, visibleCrowns } from '../src/tree-casters.js';
 
 const right = new Vector3(1, 0, 0), up = new Vector3(0, 1, 0);
 
@@ -124,6 +124,25 @@ test('the first canopy pass primes a clipped shadow caster once and keeps its pi
   batch.onAfterShadow();
   assert.equal(batch.visible, false);
   assert.equal(batch.parent, light.target);
+});
+
+test('untinted boulders warm only on the first solid shadow pass', () => {
+  const light = new DirectionalLight(), solid = light.shadow.clone();
+  const eye = new PerspectiveCamera();
+  eye.layers.enable(1);
+  eye.layers.enable(2);
+  const stone = new InstancedMesh(new BoxGeometry(), undefined, 1);
+  primeSolidShadow(light, solid, stone.geometry, stone.material);
+  const [batch] = light.target.children;
+  assert.equal(batch.instanceColor, null);
+  assert.equal(batch.geometry, stone.geometry);
+  assert.equal(batch.material, stone.material);
+  assert.ok(batch.visible && batch.castShadow && !batch.frustumCulled);
+  assert.ok(solid.camera.layers.test(batch.layers));
+  assert.ok(!eye.layers.test(batch.layers) && !light.shadow.camera.layers.test(batch.layers));
+  assert.ok(!batch.layers.isEnabled(CASTER_LAYER));
+  batch.onAfterShadow();
+  assert.ok(!batch.visible && batch.parent === light.target);
 });
 
 test('trees outside the driver view can shade the road without submitting the entire forest', () => {

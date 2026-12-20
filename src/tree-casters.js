@@ -192,7 +192,22 @@ function treeShadowBatch(geometry, material, capacity) {
 // a pipeline makes Three compile it again at the next forest boundary.
 export function primeTreeShadow(light, geometry, material) {
   if (material.map) casterMaterials.set(material, opacityCaster(material));
-  const batch = treeShadowBatch(geometry, casterMaterials.get(material) ?? material, 1);
+  primeShadow(light, geometry, casterMaterials.get(material) ?? material, CASTER_LAYER);
+}
+
+// Stream boulders have no per-instance tint. They need a different
+// shadow pipeline from the tinted stones scattered along the verges.
+// A dedicated layer keeps this draw out of the ordinary preview shadow
+// pass, even when the player starts before the traced preview finishes.
+export function primeSolidShadow(light, shadow, geometry, material) {
+  const layer = 7;
+  shadow.camera.layers.enable(layer);
+  primeShadow(light, geometry, material, layer);
+}
+
+function primeShadow(light, geometry, material, layer) {
+  const batch = treeShadowBatch(geometry, material, 1);
+  batch.layers.set(layer);
   batch.position.y = -4 * light.shadow.camera.far;
   batch.onAfterShadow = () => { batch.visible = false; };
   light.target.add(batch);
