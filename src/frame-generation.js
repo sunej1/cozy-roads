@@ -1,4 +1,4 @@
-import { RenderPipeline, RenderTarget } from 'three/webgpu';
+import { NoToneMapping, RenderPipeline, RenderTarget } from 'three/webgpu';
 import { Fn, mix, screenUV, smoothstep, texture, vec2, vec4 } from 'three/tsl';
 
 // Interpolate display colours after exposure and antialiasing. The motion
@@ -86,7 +86,7 @@ export function frameSequence(blit, interpolate, clock = globalThis) {
   };
 }
 
-export function makeFrameGenerator(renderer, velocity) {
+export function makeFrameGenerator(renderer, velocity, clock) {
   let back = new RenderTarget(1, 1, { depthBuffer: false });
   let front = back.clone();
   const current = texture(front.texture), previous = texture(back.texture);
@@ -94,10 +94,23 @@ export function makeFrameGenerator(renderer, velocity) {
   const real = new RenderPipeline(renderer, vec4(endpoint.sample(screenUV).rgb, 1));
   const between = new RenderPipeline(renderer, midpoint(previous, current, velocity));
   real.outputColorTransform = between.outputColorTransform = false;
+  // A cut presents immediately inside the traced draw. Later frames
+  // present on animation callbacks after the scene tone mapper changes.
+  // The textures already contain display colours. Keep the mapper fixed
+  // here so Three does not rebuild the same presentation pipeline twice.
+  function present(pipeline) {
+    const mapping = renderer.toneMapping;
+    renderer.toneMapping = NoToneMapping;
+    try {
+      pipeline.render();
+    } finally {
+      renderer.toneMapping = mapping;
+    }
+  }
   const sequence = frameSequence(older => {
     endpoint.value = older ? back.texture : front.texture;
-    real.render();
-  }, () => between.render());
+    present(real);
+  }, () => present(between), clock);
   return {
     reset: sequence.reset,
     get generatedLastSecond() { return sequence.generatedLastSecond; },

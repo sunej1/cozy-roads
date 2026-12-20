@@ -1,6 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { frameSequence } from '../src/frame-generation.js';
+import { AgXToneMapping, NeutralToneMapping, SRGBColorSpace, Texture } from 'three/webgpu';
+import { frameSequence, makeFrameGenerator } from '../src/frame-generation.js';
 
 function playback() {
   const shown = [], callbacks = new Map();
@@ -12,7 +13,7 @@ function playback() {
   };
   const sequence = frameSequence(older => shown.push(frame - Number(older)), () => shown.push(frame - 0.5), clock);
   return {
-    sequence, shown,
+    sequence, shown, clock,
     tick(ms = 16) {
       time += ms;
       for (const [key, fn] of [...callbacks]) {
@@ -22,6 +23,39 @@ function playback() {
     capture() { frame++; sequence.capture(); },
   };
 }
+
+test('a camera cut reuses the display pipeline across traced and animation callbacks', () => {
+  const { clock, tick } = playback();
+  const shown = [];
+  const renderer = {
+    domElement: { width: 12, height: 8 }, xr: { enabled: false },
+    toneMapping: AgXToneMapping, outputColorSpace: SRGBColorSpace,
+    getRenderTarget() { return this.target; },
+    setRenderTarget(target) { this.target = target; },
+    render({ material }) { shown.push([material, material.version]); },
+  };
+  const generator = makeFrameGenerator(renderer, new Texture(), clock);
+  for (let cut = 0; cut < 2; cut++) {
+    generator.reset();
+    renderer.toneMapping = AgXToneMapping;
+    generator.capture(() => assert.equal(renderer.toneMapping, AgXToneMapping));
+    generator.capture(() => {});
+    assert.equal(renderer.toneMapping, AgXToneMapping);
+    renderer.toneMapping = NeutralToneMapping;
+    tick(); // midpoint
+    tick(); // real endpoint
+    assert.equal(renderer.toneMapping, NeutralToneMapping);
+    assert.equal(renderer.outputColorSpace, SRGBColorSpace);
+  }
+  assert.equal(shown.length, 6);
+  const [real, midpoint] = shown;
+  assert.notEqual(real[0], midpoint[0]);
+  for (const [i, [material, version]] of shown.entries()) {
+    const expected = i % 3 === 1 ? midpoint : real;
+    assert.equal(material, expected[0]);
+    assert.equal(version, expected[1]);
+  }
+});
 
 test('real frames keep advancing while an endpoint is pending', () => {
   const { sequence, shown, capture, tick } = playback();
