@@ -642,9 +642,13 @@ function advance(seconds) {
     previousPose.wheelTurn = wheelTurn;
     const powder = landscape.winter.value ? height(car.s,car.x) - landscape.surfaceHeight(car.s,car.x) : 0;
     if (drive(car, STEP, input, automatic, world, height, VEHICLES[selectedVehicle], powder) === 'deep-water') {
-      Object.assign(previousPose, car);
+      // A rescue is a camera cut. Never interpolate the shoreline into the road.
+      traceLighting?.resetHistory();
+      if (useCinematic) cinematic.resetHistory();
+      Object.assign(previousPose, car, { wheelTurn });
       poseScene(1);
       recoveryMessageUntil = performance.now() + 3000;
+      nextUi = 0;
     }
     wheelTurn += car.speed * STEP / VEHICLES[selectedVehicle].radius;
     accumulator -= STEP;
