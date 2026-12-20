@@ -198,10 +198,32 @@ export function primeTreeShadow(light, geometry, material) {
   light.target.add(batch);
 }
 
+// Rigid fir cards overlap heavily in the sun camera. Draw the nearest
+// first so depth can reject covered fragments before sampling the atlas.
+// Driving translates the light without rotating it, so reuse this order.
+const sunlight = new Vector3();
+function firOrder(source, record, right, up) {
+  const { array, version } = source.instanceMatrix;
+  sunlight.crossVectors(right, up);
+  const cached = record.order;
+  if (cached?.version === version && cached.indices.length === source.count && cached.direction.equals(sunlight)) {
+    return cached.indices;
+  }
+  const depth = i => {
+    const root = 16 * i + 12;
+    return array[root] * sunlight.x + array[root + 1] * sunlight.y + array[root + 2] * sunlight.z;
+  };
+  const indices = Array.from({ length: source.count }, (_, i) => i);
+  indices.sort((a, b) => depth(b) - depth(a));
+  record.order = { version, indices, direction: sunlight.clone() };
+  return indices;
+}
+
 const previousCaster = new Matrix4();
 
 export function updateTreeCasters(source, target, right, up, radius, reachesView) {
-  let batch = batches.get(source);
+  let record = batches.get(source);
+  let batch = record?.batch;
   if (!source.visible || !source.castShadow || !source.count) {
     if (batch) batch.visible = false;
     return;
@@ -209,7 +231,8 @@ export function updateTreeCasters(source, target, right, up, radius, reachesView
   if (!batch) {
     batch = treeShadowBatch(source.geometry, source.material, source.instanceMatrix.count);
     source.parent.add(batch); // The owning chunk disposes both meshes together.
-    batches.set(source, batch);
+    record = { batch };
+    batches.set(source, record);
   }
 
   batch.geometry = source.geometry;
@@ -217,9 +240,10 @@ export function updateTreeCasters(source, target, right, up, radius, reachesView
   const geometry = source.geometry;
   if (!geometry.boundingSphere) geometry.computeBoundingSphere();
   const swaying = !!geometry.userData.crownCenters;
+  const order = !swaying && source.count > 1 ? firOrder(source, record, right, up) : null;
   let count = 0, first = Infinity, end = 0;
   for (let i = 0; i < source.count; i++) {
-    source.getMatrixAt(i, matrix);
+    source.getMatrixAt(order ? order[i] : i, matrix);
     treeBounds(geometry, swaying);
     const bound = sphere.radius;
     const extent = radius + bound;

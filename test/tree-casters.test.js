@@ -183,6 +183,30 @@ test('shadow batches keep unchanged transforms and merge edits across skipped dr
   assert.equal(transforms.array[44], 9);
 });
 
+test('rigid shadow casters draw nearest to the sun camera first without reordering the driving view', () => {
+  const mesh = new InstancedMesh(new BoxGeometry(), undefined, 4);
+  mesh.castShadow = true;
+  new Group().add(mesh);
+  const move = (i, z) => mesh.setMatrixAt(i, new Matrix4().makeTranslation(0, 0, z));
+  [3, 8, -2, 6].forEach((z, i) => move(i, z));
+  const positions = batch => Array.from({ length: batch.count }, (_, i) => batch.instanceMatrix.array[16 * i + 14]);
+  const cull = (axis = right) => updateTreeCasters(mesh, new Vector3(), axis, up, 56);
+  const batch = cull();
+  assert.deepEqual(positions(batch), [8, 6, 3, -2]);
+  const version = batch.instanceMatrix.version;
+  cull();
+  assert.equal(batch.instanceMatrix.version, version);
+  assert.deepEqual(positions(cull(right.clone().negate())), [-2, 3, 6, 8]);
+  assert.deepEqual(positions(mesh), [3, 8, -2, 6]);
+  mesh.count = 3;
+  assert.deepEqual(positions(cull()), [8, 3, -2]);
+  move(2, 12);
+  mesh.instanceMatrix.needsUpdate = true;
+  assert.deepEqual(positions(cull()), [12, 8, 3]);
+  mesh.geometry.userData.crownCenters = [];
+  assert.deepEqual(positions(cull()), [3, 8, 12]);
+});
+
 test('wind and scaled crowns are retained at the sun camera boundary', () => {
   const geometry = new BoxGeometry(2, 2, 2);
   geometry.userData.crownCenters = [];
