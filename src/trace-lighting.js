@@ -505,7 +505,16 @@ export function resolveLightingStops(filtered, surface, motion, shift, viewZ, dr
         const subset = panel.select(group.z, group.x);
         const leaf = flags.bitAnd(LEAF).notEqual(0).select(group.y, group.y.bitNot());
         const finish = panel.select(flags.bitAnd(ROUGH).notEqual(0), metal).select(group.w, group.w.bitNot());
-        remaining.assign(remaining.bitAnd(subset).bitAnd(leaf).bitAnd(finish));
+        // Only the corner toward the receiver can be inside the 2.5-cell
+        // radius. Each other corner is at least 2 cells away on one axis
+        // and 1.5 on the other. Keep all clamped duplicates at the border.
+        const inner = anchor.greaterThanEqual(vec2(2)).all().and(anchor.lessThan(size.sub(2)).all());
+        const quadrant = p.sub(anchor);
+        const nearCorner = quadrant.x.greaterThan(0).select(uint(16), uint(1))
+          .mul(quadrant.y.greaterThan(0).select(uint(1 << 20), uint(1)));
+        const corners = uint((1 << 0) | (1 << 4) | (1 << 20) | (1 << 24));
+        const footprint = inner.select(corners.bitNot().bitOr(nearCorner), uint(0x1ffffff));
+        remaining.assign(remaining.bitAnd(subset).bitAnd(leaf).bitAnd(finish).bitAnd(footprint));
       }
       // Visit set bits from low to high to preserve the order of additions.
       Loop(25, ({ i: index }) => {
@@ -1037,7 +1046,8 @@ export function makeTraceLighting(renderer, scene, camera, landscape, requestFra
   // Restore that gradient and the visible side at scene resolution.
   const bladeDetail = (face, alpha, meta, z, point) => {
     const detail = float(0).toVar();
-    If(drivingCombined.and(face.z.lessThan(0)).and(alpha.lessThan(0))
+    // Both the height and underside correction fade fully by 30 m.
+    If(drivingCombined.and(face.z.lessThan(0)).and(alpha.lessThan(0)).and(z.greaterThan(-30))
       .and(meta.z.greaterThan(0)).and(meta.w.equal(0)), () => {
       const normal = point && decodeNormal(face.xy);
       const eye = point && viewToWorld.mul(vec4(point, 0)).xyz.normalize();
@@ -1385,7 +1395,8 @@ export function makeTraceLighting(renderer, scene, camera, landscape, requestFra
       // occluder can darken the whole tuft again. Only relax negative
       // exposure on the actual track, preserving contact at the tires.
       If(turf.and(drivingCombined).and(motion.w.equal(0)).and(motion.z.greaterThan(0))
-        .and(landscape.tracks.active.greaterThan(0).or(daylightPetals.greaterThan(0))).and(view.z.greaterThan(-14)), () => {
+        .and(landscape.night.lessThan(1)).and(view.z.greaterThan(-14))
+        .and(landscape.tracks.active.greaterThan(0).or(daylightPetals.greaterThan(0))), () => {
         const position = viewToWorld.mul(vec4(view, 1));
         const pressure = landscape.tracks.plantPressure(position.xz);
         const blade = bladeLayer(unpackResponse(vec3(surface.zw, pigment.a.abs())).layer);
@@ -1405,7 +1416,8 @@ export function makeTraceLighting(renderer, scene, camera, landscape, requestFra
         });
       });
       result.assign(applyLightingStops(base.rgb, estimate, landscape.traceMotion));
-      If(drivingCombined.and(barkReceiver(surface, pigment.a, motion)), () => {
+      // The bark prior starts at four metres. Closer pixels keep the traced value.
+      If(drivingCombined.and(barkReceiver(surface, pigment.a, motion)).and(view.z.lessThan(-4)), () => {
         const position = viewToWorld.mul(vec4(view, 1)).xyz;
         const sky = landscape.canopy.ambientAt(position.xz);
         const { indirect } = unpackDiffuse(pigment.rgb, base.rgb, bool(false));
