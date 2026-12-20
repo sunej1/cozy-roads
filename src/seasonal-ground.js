@@ -810,6 +810,24 @@ export class SeasonalGround {
     leaf.tilt += h * (leaf.spin * 0.46 + 3.3 * flutter);
   }
 
+  // Sparse groves can leave no visible litter for hundreds of metres.
+  // Keep one detached user of the pipeline until the season changes.
+  warmLitter() {
+    if (!this.litterPrimer) {
+      const mesh = this.litterPrimer = this.litterMesh(1);
+      mesh.setColorAt(0, new THREE.Color());
+      mesh.receiveShadow = true;
+      mesh.frustumCulled = false;
+      // A degenerate triangle exercises the real layout without shading
+      // any pixels, even if a reflection camera sees the origin.
+      mesh.geometry.setIndex([0, 0, 0]);
+      mesh.onAfterRender = () => { mesh.userData.ready = true; };
+    }
+    if (this.litterPrimer.userData.ready) return null;
+    this.scene.add(this.litterPrimer);
+    return this.litterPrimer;
+  }
+
   ensureFlightBatch(count) {
     if (!this.distantMesh || count > this.distantMesh.instanceMatrix.count) {
       if (this.distantMesh) { this.scene.remove(this.distantMesh); this.distantMesh.dispose(); }
@@ -905,6 +923,12 @@ export class SeasonalGround {
       mesh.dispose();
     }
     this.cells.clear();
+    if (this.litterPrimer) {
+      this.litterPrimer.removeFromParent();
+      this.litterPrimer.geometry.dispose();
+      this.litterPrimer.dispose();
+      this.litterPrimer = null;
+    }
     if (this.distantMesh) {
       this.scene.remove(this.distantMesh);
       this.distantMesh.dispose();

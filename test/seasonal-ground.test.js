@@ -33,6 +33,29 @@ test('a tumbling leaf turns about its own axes on sloped ground', () => {
   }
 });
 
+test('autumn ground shading survives gaps between patches and releases its warmup mesh on clear', () => {
+  const scene = new THREE.Scene(), ground = new SeasonalGround(scene, world, () => 1);
+  const primer = ground.warmLitter();
+  assert.equal(primer.parent, scene);
+  assert.equal(primer.material, ground.material);
+  assert.ok(primer.instanceColor && primer.receiveShadow && !primer.frustumCulled);
+  assert.deepEqual([...primer.geometry.index.array], [0, 0, 0]);
+  assert.notEqual(primer.geometry, ground.geometry);
+  // A cancelled preview can leave the shader uncompiled.
+  primer.removeFromParent();
+  assert.equal(ground.warmLitter(), primer);
+  primer.onAfterRender();
+  primer.removeFromParent();
+  assert.equal(ground.warmLitter(), null);
+  let disposed = 0;
+  for (const resource of [primer, primer.geometry]) resource.addEventListener('dispose', () => disposed++);
+  ground.clear();
+  ground.clear();
+  assert.equal(disposed, 2);
+  assert.notEqual(ground.warmLitter(), primer);
+  ground.clear();
+});
+
 test('one full gust fits the warmed flight batch and later gusts can still grow it', () => {
   const ground = new SeasonalGround(new THREE.Scene(), world, () => 1);
   ground.distantCrowns.length = 249;
