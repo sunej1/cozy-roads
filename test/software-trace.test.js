@@ -77,7 +77,7 @@ test('overlapping boxes collapse to four ordered leaves with distinct material a
 });
 
 test('short ray intervals include both ends across cell boundaries and skip distant leaves', () => {
-  // X spans the boundary at 4 m. The 5 m segment around each midpoint
+  // X spans metre boundaries. The 5 m segment around each midpoint
   // reaches into the next cell on either side. Include off-grid geometry.
   const faces = [], positions = [];
   for (let i = -267; i <= 267; i++) {
@@ -89,16 +89,34 @@ test('short ray intervals include both ends across cell boundaries and skip dist
   const tree = packTraceBVH(new Float32Array(faces), Infinity, addresses, true);
   const ranges = new Float32Array(SHORT_RAY_FLOATS);
   shortRayRanges(tree, ranges);
-  for (let x = 0; x < 32; x++) {
-    const i = 2 * (x + 32 * (16 + 32 * 16));
+  for (let x = 0; x < 128; x++) {
+    const i = 2 * (x + 128 * 64);
     const start = ranges[i] * 4, stop = ranges[i+1] * 4;
     assert.ok(stop > start && stop - start < tree.length);
     assert.ok(tree[start + 7] > 0);
     for (let j = 0; j < positions.length; j++) {
-      if (Math.abs(positions[j] - (x*4 - 62)) > 4.5) continue;
+      if (Math.abs(positions[j] - (x - 63.5)) > 3) continue;
       assert.ok(addresses[j] >= start + 8 && addresses[j] + 12 <= stop);
     }
     assert.equal(ranges[x*2+1], 0);
+  }
+});
+
+test('short rays through a stacked column retain both high and low faces', () => {
+  const faces = [];
+  for (const y of [-61, -14, 9, 58]) {
+    for (const x of [-56, 0, 56]) {
+      faces.push(x, y, -1, x, y+1, -1, x, y, 1, 1, 1, 1);
+    }
+  }
+  const addresses = new Uint32Array(faces.length / 12);
+  const tree = packTraceBVH(new Float32Array(faces), Infinity, addresses, true);
+  const ranges = new Float32Array(SHORT_RAY_FLOATS);
+  shortRayRanges(tree, ranges);
+  const cell = 2 * (64 + 128 * 64);
+  for (const index of [1, 4, 7, 10]) {
+    assert.ok(addresses[index] >= 4 * ranges[cell] + 8);
+    assert.ok(addresses[index] + 12 <= 4 * ranges[cell+1]);
   }
 });
 
@@ -110,7 +128,7 @@ test('a dense short ray keeps the full traversal budget', () => {
   const tree = packTraceBVH(faces, Infinity, undefined, true);
   const ranges = new Float32Array(SHORT_RAY_FLOATS);
   shortRayRanges(tree, ranges);
-  const i = 2 * (16 + 32 * (16 + 32 * 16));
+  const i = 2 * (64 + 128 * 64);
   assert.equal(ranges[i], 0);
   assert.equal(ranges[i+1], tree.length / 4);
 });
@@ -124,12 +142,12 @@ test('dense intervals end at the last column without spilling into the next row'
   const tree = packTraceBVH(new Float32Array(faces), Infinity, undefined, true);
   const ranges = new Float32Array(SHORT_RAY_FLOATS);
   shortRayRanges(tree, ranges);
-  const dense = 2 * (31 + 32 * (16 + 32 * 31));
+  const dense = 2 * (127 + 128 * 126);
   assert.equal(ranges[dense], 0);
   assert.equal(ranges[dense+1], tree.length / 4);
   assert.ok(ranges[dense+2] > 0);
   assert.ok(ranges[dense+3] > ranges[dense+2]);
-  assert.equal(ranges[dense+2*16+1], 0);
+  assert.equal(ranges[dense+2*64+1], 0);
 });
 
 test('long vehicle panels split along their centres and visit the exterior first', () => {

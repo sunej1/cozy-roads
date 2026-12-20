@@ -9,38 +9,35 @@ const LEAF_SIZE = 4;
 // Every point of a five-metre segment is within 2.5 m of its midpoint.
 // Bound the DFS interval by the first and last leaf that could touch a
 // segment in each midpoint cell. Retain the original order, including ties.
-const GRID = 32, STEP = 128 / GRID;
-export const SHORT_RAY_FLOATS = 2 * GRID ** 3;
+// Short rays mostly hit the ground or nearby objects. Index the full
+// vertical column so each metre of horizontal travel gets its own cell.
+// Stacked geometry can only widen the candidate interval.
+const GRID = 128;
+export const SHORT_RAY_FLOATS = 2 * GRID * GRID;
 // The destination is the zero-filled suffix of a fresh material buffer.
 export function shortRayRanges(mesh, ranges) {
   // Count interior box overlaps with two updates per row.
   // A decrement just beyond the last column cancels the increment
   // before the next row. The sentinel also closes the final row.
-  const interior = new Int32Array(GRID ** 3 + 1);
-  const low = v => Math.max(0, Math.floor((v + 64 - 2.51) / STEP));
-  const high = v => Math.min(GRID - 1, Math.floor((v + 64 + 2.51) / STEP));
+  const interior = new Int32Array(GRID * GRID + 1);
+  const low = v => Math.max(0, Math.floor(v + 64 - 2.51));
+  const high = v => Math.min(GRID - 1, Math.floor(v + 64 + 2.51));
   for (let p = 0; p < mesh.length;) {
     const x0 = low(mesh[p]), x1 = high(mesh[p+4]);
-    const y0 = low(mesh[p+1]), y1 = high(mesh[p+5]);
     const z0 = low(mesh[p+2]), z1 = high(mesh[p+6]);
     const leaf = mesh[p+7], escape = mesh[p+3];
-    if (x0 <= x1 && y0 <= y1) {
+    if (x0 <= x1) {
       const width = x1 - x0 + 1;
       for (let z = z0; z <= z1; z++) {
-        const start = x0 + GRID * (y0 + GRID * z);
-        const stop = x0 + GRID * (y1 + GRID * z);
+        const start = x0 + GRID * z;
         if (leaf) {
-          for (let row = 2 * start; row <= 2 * stop; row += 2 * GRID) {
-            for (let i = row; i < row + 2 * width; i += 2) {
-              if (!ranges[i+1]) ranges[i] = p / 4;
-              ranges[i+1] = escape;
-            }
+          for (let i = 2 * start; i < 2 * (start + width); i += 2) {
+            if (!ranges[i+1]) ranges[i] = p / 4;
+            ranges[i+1] = escape;
           }
         } else {
-          for (let row = start; row <= stop; row += GRID) {
-            interior[row]++;
-            interior[row + width]--;
-          }
+          interior[start]++;
+          interior[start + width]--;
         }
       }
     }
@@ -49,7 +46,7 @@ export function shortRayRanges(mesh, ranges) {
   // A visited interior can expose up to four children. Preserve the
   // original 1024-iteration cutoff wherever exhaustion is possible.
   let count = 0;
-  for (let i = 0; i < GRID ** 3; i++) {
+  for (let i = 0; i < GRID * GRID; i++) {
     count += interior[i];
     if (count < 256) continue;
     ranges[2*i] = 0;
@@ -256,8 +253,8 @@ export function makeSoftwareTrace(useBuffer = false, shortRays = false) {
           // while the entire segment stays inside the 2.5 m search box.
           // Both ranges must contain every possible hit, in DFS order.
           const interval = point => {
-            const cell = point.div(STEP).clamp(0, GRID - 1).toIVec3().toVar();
-            const i = cell.x.add(cell.y.mul(GRID), cell.z.mul(GRID * GRID)).toVar();
+            const cell = point.xz.clamp(0, GRID - 1).toIVec2().toVar();
+            const i = cell.x.add(cell.y.mul(GRID)).toVar();
             const pair = load(ranges.add(i.shiftRight(1))).toVar();
             return i.bitAnd(1).equal(0).select(pair.xy, pair.zw).toVar();
           };
