@@ -1,6 +1,6 @@
 import * as THREE from 'three/webgpu';
 import { grassMaterial, grassTuft, flowerMaterial, bladeMaterial, bladeRange, meadowCenter, meadowRange } from './forest.js';
-import { noise, randomFor, ROAD_EDGE, smooth } from './route.js';
+import { LANE_CENTER, noise, randomFor, ROAD_EDGE, smooth } from './route.js';
 import { wildflower } from './wildflowers.js';
 import { gravelWidth } from './terrain.js';
 import { woodsFloor } from './aspen-woods.js';
@@ -317,6 +317,43 @@ export class Meadow {
         .map(([geometry, material]) => meadowPrimer(geometry, material, MEADOW_DETAIL_LAYER));
     }
     return this.submitPrimers(this.grassPrimers, behind);
+  }
+
+  // A deep-water recovery can expose dozens of roadside batches at once.
+  // Three prepares their buffers and bindings before checking the instance
+  // count. Submit a few hidden batches with zero instances as we approach
+  // water, then restore the exact scene state even if rendering fails.
+  warmReturn() {
+    const { x, y: z } = meadowCenter.value;
+    const lane = this.world.centerX(-z) + LANE_CENTER;
+    if (Math.abs(x - lane) < CELL || this.height(-z, x) > this.world.waterLevel(-z, x) + 1.5) return;
+    const staged = [];
+    const reach2 = (bladeRange.value.y + 4) ** 2;
+    cells: for (const { blades } of this.cells.values()) {
+      if (!blades) continue;
+      for (const group of blades) {
+        if (group.visible || !group.frustumCulled || group.userData.prepared) continue;
+        const center = group.boundingSphere.center;
+        // The return camera looks along the road from just behind the car.
+        if (center.z > z + 5 || (center.x - lane) ** 2 + (center.z - z) ** 2 >= reach2) continue;
+        staged.push([group, group.geometry, group.count]);
+        group.userData.prepared = true;
+        group.geometry = this.leafLevels[2];
+        group.frustumCulled = false;
+        group.count = 0;
+        group.visible = true;
+        if (staged.length === 3) break cells;
+      }
+    }
+    if (!staged.length) return;
+    return () => {
+      for (const [group, geometry, count] of staged) {
+        group.visible = false;
+        group.count = count;
+        group.frustumCulled = true;
+        group.geometry = geometry;
+      }
+    };
   }
 
   // The mirror has one colour attachment and excludes individual blades.

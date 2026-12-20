@@ -1471,7 +1471,7 @@ export function makeTraceLighting(renderer, scene, camera, landscape, requestFra
     // Starting immediately can supersede the preview before its first draw.
     const clearGrass = !grassReady && temporal && useCinematic && !landscape.winter.value
       ? landscape.meadow.warmGrass(camera) : null;
-    let clearLake;
+    let clearLake, clearReturn;
     const culling = shrub?.frustumCulled;
     if (shrub) shrub.frustumCulled = false;
     try {
@@ -1494,6 +1494,7 @@ export function makeTraceLighting(renderer, scene, camera, landscape, requestFra
         await beauty.compileAsync(renderer);
         if (invalidated()) return false;
       }
+      if (driving && !landscape.winter.value) clearReturn = landscape.meadow.warmReturn();
       beauty.updateBefore({ renderer });
       if (shrub) shrubReady = true;
       if (clearGrass) grassReady = true;
@@ -1502,6 +1503,7 @@ export function makeTraceLighting(renderer, scene, camera, landscape, requestFra
         lakeSeason = landscape.season;
       }
     } finally {
+      clearReturn?.();
       clearLake?.();
       clearGrass?.();
       litter?.removeFromParent();

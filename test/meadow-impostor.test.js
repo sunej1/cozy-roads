@@ -48,6 +48,37 @@ test('grass warmup stays behind a turned camera and reuses all three detached ba
   blades.dispose();
 });
 
+test('shoreline preparation submits only hidden blades and restores their counts and culling', () => {
+  let water = 0;
+  const world = { seed: 17, centerX: () => 0, turnoutWidth: () => 0, section: () => ({ x: 0 }), waterLevel: () => water };
+  const levels = [new PlaneGeometry(), new PlaneGeometry(), new PlaneGeometry()];
+  const meadow = new Meadow(new Scene(), world, () => 40, levels, new Vector3(34, 42, 0));
+  const shore = { x: 34, s: 0 };
+  meadow.update(shore, false, true);
+  assert.equal(meadow.warmReturn(), undefined, 'dry terrain');
+  water = 40;
+  const groups = [...meadow.cells.values()].flatMap(cell => cell.blades ?? []);
+  const state = group => [group.geometry.id, group.count, group.visible, group.frustumCulled, group.instanceMatrix.version];
+  const before = groups.map(state);
+  const seen = new Set();
+  for (let pass = 0; pass < 2; pass++) {
+    const restore = meadow.warmReturn();
+    const staged = groups.filter(group => !group.frustumCulled);
+    assert.equal(staged.length, 3);
+    for (const group of staged) {
+      assert.equal(before[groups.indexOf(group)][2], false);
+      assert.ok(!seen.has(group) && group.visible && group.count === 0);
+      seen.add(group);
+    }
+    restore();
+    assert.deepEqual(groups.map(state), before);
+  }
+  meadow.update({ x: 2.2, s: 0 }, false, true);
+  assert.equal(meadow.warmReturn(), undefined, 'back on the road');
+  assert.ok([...seen].some(group => group.visible && group.count > 0));
+  for (const geometry of levels) geometry.dispose();
+});
+
 test('near and distant flower shapes fit the root bound with wind and tire pressure', () => {
   const maxScale = 1.2 * 1.12;
   const maxWind = Math.hypot(0.84, 0.12, 0.54) * 1.005 * 0.26 * maxScale;
