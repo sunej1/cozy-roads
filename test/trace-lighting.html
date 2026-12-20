@@ -6,9 +6,10 @@
 <script type="module">
 import { taau } from 'three/addons/tsl/display/TAAUNode.js';
 import { temporalResolve } from '../src/temporal-resolve.js';
-import { UnsignedIntType, RGBAIntegerFormat, DirectionalLight, DoubleSide, OrthographicCamera, PMREMGenerator, REVISION, DepthTexture, RenderPipeline, Mesh, MeshStandardNodeMaterial, Color, Vector4, Data3DTexture, RGFormat, RepeatWrapping, PlaneGeometry, DataUtils, LinearFilter, DataTexture, RedFormat, FloatType, Vector2, PerspectiveCamera, Vector3, WebGLCoordinateSystem, Matrix4, Scene, HalfFloatType, NearestFilter, NodeMaterial, QuadMesh, RenderTarget, WebGPURenderer } from 'three/webgpu';
+import { CanvasTexture, UnsignedIntType, RGBAIntegerFormat, DirectionalLight, DoubleSide, OrthographicCamera, PMREMGenerator, REVISION, DepthTexture, RenderPipeline, Mesh, MeshStandardNodeMaterial, Color, Vector4, Data3DTexture, RGFormat, RepeatWrapping, PlaneGeometry, DataUtils, LinearFilter, DataTexture, RedFormat, FloatType, Vector2, PerspectiveCamera, Vector3, WebGLCoordinateSystem, Matrix4, Scene, HalfFloatType, NearestFilter, NodeMaterial, QuadMesh, RenderTarget, WebGPURenderer } from 'three/webgpu';
 import { SeasonalGround, powderGradients, powderNoise } from '../src/seasonal-ground.js';
 import { rtt, context, pass, mx_noise_float, getViewPosition, cameraPosition, positionWorld, bool, float, Fn, int, ivec2, Loop, screenUV, texture, uniform, vec2, vec3, vec4 } from 'three/tsl';
+import { primeTreeShadow } from '../src/tree-casters.js';
 import { pressedBladeNormal, treeColor } from '../src/forest.js';
 import { accumulateSky } from '../src/sky-radiance.js';
 import { plateLight, addPlateLight } from '../src/plate-light.js';
@@ -2319,7 +2320,15 @@ async function checkTreeOpacity(renderer) {
   const ground = new Mesh(geometry, new MeshStandardNodeMaterial());
   ground.receiveShadow = true;
   // 90/255 clears the fir cutoff, but its square does not.
-  const map = new DataTexture(new Uint8Array([255,255,255,20, 255,255,255,90, 255,255,255,255]), 3, 1);
+  const canvas = document.createElement('canvas');
+  canvas.width = canvas.height = 3;
+  const ctx = canvas.getContext('2d');
+  const data = ctx.createImageData(3, 3);
+  // Asymmetric rows catch an upside-down shadow atlas on either backend.
+  [255,20,90, 20,90,255, 90,255,20].forEach((alpha, i) => data.data.set([255,255,255,alpha], 4*i));
+  ctx.putImageData(data, 0, 0);
+  const map = new CanvasTexture(canvas);
+  map.minFilter = map.magFilter = NearestFilter;
   map.needsUpdate = true;
   const leaf = new MeshStandardNodeMaterial({map, side:DoubleSide, alphaTest:0.23});
   leaf.colorNode = treeColor(texture(map));
@@ -2340,6 +2349,19 @@ async function checkTreeOpacity(renderer) {
       throw new Error('Tree shadow map opacity mismatch ' + [open,needle,solid]);
     }
     log('Tree shadow opacity applied once ' + [open,needle,solid]);
+    if (renderer.backend.isWebGPUBackend) {
+      primeTreeShadow(light, geometry, leaf);
+      const [primed] = light.target.children;
+      tree.material = primed.material;
+      renderer.render(scene, camera);
+      const masked = await renderer.readRenderTargetPixelsAsync(target, 0, 0, 48, 16);
+      if (tree.material === leaf || masked.some((v, i) => bytes[i] !== v)) {
+        throw new Error('Single-channel tree opacity changed shadow coverage');
+      }
+      primed.dispose();
+      tree.material.dispose();
+      log('Tree alpha mask matched the original shadow on all three rows');
+    }
   } finally {
     renderer.setRenderTarget(previous);
     renderer.shadowMap.enabled = enabled;

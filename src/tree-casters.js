@@ -1,4 +1,6 @@
-import { InstancedMesh, Matrix4, Sphere, Vector3 } from 'three/webgpu';
+import { DataTexture, InstancedMesh, Matrix4, NodeMaterial, RedFormat, Sphere, Vector3 } from 'three/webgpu';
+import { texture, vec4 } from 'three/tsl';
+import { imagePixels } from './trace-scene.js';
 
 // The visible forest extends hundreds of metres beyond the sun camera.
 // First cull in the sun's plane, then test where each shadow can land.
@@ -150,6 +152,32 @@ export function shadowReceivers(camera, light, direction, waterY) {
   };
 }
 
+// The depth pass only tests coverage. Reuse the decoded tree atlas from
+// the ray tracer, with the same row orientation, mipmaps and filtering.
+const casterMaterials = new WeakMap();
+function opacityCaster(source) {
+  const map = source.map;
+  const { width, height } = map.image;
+  const pixels = imagePixels(map.image);
+  const alpha = new Uint8Array(width * height);
+  for (let y = 0; y < height; y++) {
+    const row = (map.flipY ? height - 1 - y : y) * width;
+    for (let x = 0; x < width; x++) alpha[row + x] = pixels[(y * width + x) * 4 + 3];
+  }
+  const mask = new DataTexture(alpha, width, height, RedFormat);
+  for (const key of ['minFilter', 'magFilter', 'wrapS', 'wrapT', 'generateMipmaps', 'anisotropy']) mask[key] = map[key];
+  mask.needsUpdate = true;
+
+  const caster = new NodeMaterial();
+  caster.side = source.side;
+  caster.alphaTest = source.alphaTest;
+  caster.maskNode = source.maskNode;
+  caster.positionNode = source.positionNode;
+  caster.colorNode = vec4(0, 0, 0, texture(mask).r);
+  caster.addEventListener('dispose', () => mask.dispose());
+  return caster;
+}
+
 function treeShadowBatch(geometry, material, capacity) {
   const batch = new InstancedMesh(geometry, material, capacity);
   batch.layers.set(CASTER_LAYER);
@@ -163,7 +191,8 @@ function treeShadowBatch(geometry, material, capacity) {
 // pass. Keep the hidden mesh with the light. Disposing the last user of
 // a pipeline makes Three compile it again at the next forest boundary.
 export function primeTreeShadow(light, geometry, material) {
-  const batch = treeShadowBatch(geometry, material, 1);
+  if (material.map) casterMaterials.set(material, opacityCaster(material));
+  const batch = treeShadowBatch(geometry, casterMaterials.get(material) ?? material, 1);
   batch.position.y = -4 * light.shadow.camera.far;
   batch.onAfterShadow = () => { batch.visible = false; };
   light.target.add(batch);
@@ -184,7 +213,7 @@ export function updateTreeCasters(source, target, right, up, radius, reachesView
   }
 
   batch.geometry = source.geometry;
-  batch.material = source.material;
+  batch.material = casterMaterials.get(source.material) ?? source.material;
   const geometry = source.geometry;
   if (!geometry.boundingSphere) geometry.computeBoundingSphere();
   const swaying = !!geometry.userData.crownCenters;
