@@ -6,7 +6,7 @@
 <script type="module">
 import { taau } from 'three/addons/tsl/display/TAAUNode.js';
 import { temporalResolve } from '../src/temporal-resolve.js';
-import { CanvasTexture, UnsignedIntType, RGBAIntegerFormat, DirectionalLight, DoubleSide, OrthographicCamera, PMREMGenerator, REVISION, DepthTexture, RenderPipeline, Mesh, MeshStandardNodeMaterial, Color, Vector4, Data3DTexture, RGFormat, RepeatWrapping, PlaneGeometry, DataUtils, LinearFilter, DataTexture, RedFormat, FloatType, Vector2, PerspectiveCamera, Vector3, WebGLCoordinateSystem, Matrix4, Scene, HalfFloatType, NearestFilter, NodeMaterial, QuadMesh, RenderTarget, WebGPURenderer } from 'three/webgpu';
+import { CanvasTexture, UnsignedIntType, RGBAIntegerFormat, DirectionalLight, DoubleSide, OrthographicCamera, PMREMGenerator, REVISION, DepthTexture, RenderPipeline, Mesh, InstancedMesh, MeshStandardNodeMaterial, Color, Vector4, Data3DTexture, RGFormat, RepeatWrapping, PlaneGeometry, DataUtils, LinearFilter, DataTexture, RedFormat, FloatType, Vector2, PerspectiveCamera, Vector3, WebGLCoordinateSystem, Matrix4, Scene, HalfFloatType, NearestFilter, NodeMaterial, QuadMesh, RenderTarget, WebGPURenderer } from 'three/webgpu';
 import { SeasonalGround, powderGradients, powderNoise } from '../src/seasonal-ground.js';
 import { velocity, rtt, context, pass, mx_noise_float, getViewPosition, cameraPosition, positionWorld, bool, float, Fn, int, ivec2, Loop, screenUV, texture, uniform, vec2, vec3, vec4 } from 'three/tsl';
 import { primeTreeShadow } from '../src/tree-casters.js';
@@ -191,15 +191,19 @@ async function checkSpatialHistory(renderer) {
   }
 }
 
-async function checkRootedMotion(renderer) {
+async function checkSceneVelocity(renderer) {
   const scene = new Scene();
   const camera = new OrthographicCamera(-1, 1, 1, -1, 0.1, 10);
   camera.position.z = 2;
   const material = new NodeMaterial();
-  material.userData.rootedMotion = true;
+  material.userData.cameraOnlyMotion = true;
   material.fragmentNode = vec4(sceneVelocity, 0, 1);
-  const mesh = new Mesh(new PlaneGeometry(4, 4), material);
-  scene.add(mesh);
+  const mesh = new InstancedMesh(new PlaneGeometry(4, 4), material, 1);
+  mesh.setMatrixAt(0, new Matrix4().makeTranslation(0.5, 0, 0));
+  const moving = new Mesh(mesh.geometry, new NodeMaterial());
+  moving.material.fragmentNode = vec4(sceneVelocity, 0, 1);
+  moving.visible = false;
+  scene.add(mesh, moving);
   const target = new RenderTarget(8, 8, { type: HalfFloatType });
   const draw = async (x, y) => {
     // Three advances camera history once per animation frame, not per render.
@@ -218,11 +222,18 @@ async function checkRootedMotion(renderer) {
     camera.position.set(0.25, -0.125, 2);
     await draw(-0.25, 0.125);
     await draw(0, 0);
-    log('Rooted motion followed camera translation and ignored projection jitter');
+    mesh.visible = false;
+    moving.visible = true;
+    await draw(0, 0);
+    moving.position.x = 0.125;
+    await draw(0.125, 0);
+    log('Scene motion tracked fixed instances and moving meshes without projection jitter');
   } finally {
     velocity.setProjectionMatrix(null);
     renderer.setRenderTarget(null);
     target.dispose();
+    mesh.dispose();
+    moving.material.dispose();
     mesh.geometry.dispose();
     material.dispose();
   }
@@ -3245,7 +3256,7 @@ try {
       if (renderer.backend.isWebGPUBackend) {
         if (REVISION === '187') await checkStagedSky(renderer);
         await checkResolveHistory(renderer);
-        await checkRootedMotion(renderer);
+        await checkSceneVelocity(renderer);
         await checkSpatialUpscaling(renderer);
         await checkSpatialHistory(renderer);
         await checkSpatialSequence(renderer);

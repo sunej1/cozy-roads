@@ -555,13 +555,13 @@ export function traceOffset(frame, target) {
   return target.set(((frame * 3) % 8 - 3.5) / 8, ((frame + 2) % 8 - 3.5) / 8);
 }
 
-// Rooted plants stay in fixed batches and reproject the current drawn shape.
+// Fixed scenery and rooted plants reproject the current drawn shape.
 // Share the world position already used for lighting instead of interpolating
 // two more positions and transforming each through the same model matrix.
 export const sceneVelocity = Fn((_, builder) => {
-  if (!builder.material.userData.rootedMotion) return velocity;
+  if (!builder.material.userData.cameraOnlyMotion) return velocity;
   // Keep Three's camera history and unjittered projection up to date
-  // even when a plant is the first visible object in the camera pass.
+  // even when fixed scenery is the first object in the camera pass.
   builder.addNode(velocity);
   builder.addSequentialNode(velocity);
   const p = vec4(positionWorld, 1);
