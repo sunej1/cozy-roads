@@ -328,22 +328,47 @@ export class Meadow {
     const lane = this.world.centerX(-z) + LANE_CENTER;
     if (Math.abs(x - lane) < CELL || this.height(-z, x) > this.world.waterLevel(-z, x) + 1.5) return;
     const staged = [];
+    const prepare = (group, geometry) => {
+      if (group.visible || !group.frustumCulled || group.userData.prepared) return false;
+      staged.push([group, group.geometry, group.count]);
+      group.userData.prepared = true;
+      group.geometry = geometry;
+      group.frustumCulled = false;
+      group.count = 0;
+      group.visible = true;
+      return true;
+    };
     const reach2 = (bladeRange.value.y + 4) ** 2;
-    cells: for (const { blades } of this.cells.values()) {
-      if (!blades) continue;
-      for (const group of blades) {
-        if (group.visible || !group.frustumCulled || group.userData.prepared) continue;
-        const center = group.boundingSphere.center;
-        // The return camera looks along the road from just behind the car.
-        if (center.z > z + 5 || (center.x - lane) ** 2 + (center.z - z) ** 2 >= reach2) continue;
-        staged.push([group, group.geometry, group.count]);
-        group.userData.prepared = true;
-        group.geometry = this.leafLevels[2];
-        group.frustumCulled = false;
-        group.count = 0;
-        group.visible = true;
-        if (staged.length === 3) break cells;
+    let blades = 0, patches = 0, pending;
+    for (const cell of this.cells.values()) {
+      // The return camera looks along the road from just behind the car.
+      if (!cell.planted || cell.cs * CELL < -z - CELL) continue;
+      const dx = Math.max(cell.cx * CELL - lane, lane - (cell.cx + 1) * CELL, 0);
+      const ds = Math.max(cell.cs * CELL + z, -z - (cell.cs + 1) * CELL, 0);
+      const d2 = dx * dx + ds * ds;
+      if (d2 >= meadowRange.value.y ** 2) continue;
+      if (patches < 2 && prepare(cell.mesh, cell.mesh.geometry)) patches++;
+      if (this.showFlowers && patches < 2) {
+        for (const flower of cell.flowers) {
+          if (prepare(flower, flower.userData.flower.far) && ++patches === 2) break;
+        }
       }
+      if (d2 >= reach2 || !this.leafLevels.length) continue;
+      if (!cell.blades) {
+        pending ??= cell;
+      } else if (blades < 3) {
+        for (const group of cell.blades) {
+          const center = group.boundingSphere.center;
+          if (center.z > z + 5 || (center.x - lane) ** 2 + (center.z - z) ** 2 >= reach2) continue;
+          if (prepare(group, this.leafLevels[2]) && ++blades === 3) break;
+        }
+      }
+    }
+    // Split at most one existing patch into blade batches for the next
+    // pass. Normal distance culling decides when they become visible.
+    if (pending) {
+      pending.blades = this.leafGroups(pending);
+      for (const group of pending.blades) group.visible = false;
     }
     if (!staged.length) return;
     return () => {

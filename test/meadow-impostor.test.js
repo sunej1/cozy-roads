@@ -79,6 +79,52 @@ test('shoreline preparation submits only hidden blades and restores their counts
   for (const geometry of levels) geometry.dispose();
 });
 
+test('return preparation leaves plants unchanged and spreads work over multiple frames', () => {
+  const world = { seed: 17, centerX: () => 0, turnoutWidth: () => 0, section: () => ({ x: 0 }), waterLevel: () => 40 };
+  const levels = [new PlaneGeometry(), new PlaneGeometry(), new PlaneGeometry()];
+  const make = () => new Meadow(new Scene(), world, () => 40, levels, new Vector3(50, 42, 0));
+  const meadow = make(), reference = make();
+  const shore = { x: 50, s: 0 }, road = { x: 2.2, s: 0 };
+  for (const field of [meadow, reference]) field.update(shore, false, true);
+  const cells = [...meadow.cells.values()];
+  const patches = cells.flatMap(cell => [cell.mesh, ...cell.flowers]);
+  const state = mesh => [mesh.visible, mesh.frustumCulled, mesh.count, mesh.geometry.id];
+  const original = patches.map(state);
+  const prepared = new Set();
+  let created = 0;
+  for (let i = 0; i < 50; i++) {
+    const missing = cells.filter(cell => !cell.blades);
+    const restore = meadow.warmReturn();
+    const added = missing.filter(cell => cell.blades);
+    assert.ok(added.length <= 1);
+    created += added.length;
+    const staged = patches.filter(mesh => !mesh.frustumCulled);
+    assert.ok(staged.length <= 2);
+    for (const mesh of staged) {
+      assert.equal(original[patches.indexOf(mesh)][0], false);
+      assert.ok(!prepared.has(mesh) && mesh.visible && mesh.count === 0);
+      prepared.add(mesh);
+    }
+    restore?.();
+    assert.deepEqual(patches.map(state), original);
+    assert.ok(added.every(cell => cell.blades.every(mesh => !mesh.visible)));
+  }
+  assert.ok(created > 0);
+  assert.ok([...prepared].some(mesh => mesh.material === grassMaterial));
+  assert.ok([...prepared].some(mesh => mesh.material === flowerMaterial));
+  for (const field of [meadow, reference]) field.update(road, false, true);
+  for (const [key, cell] of reference.cells) {
+    const actual = meadow.cells.get(key);
+    const visible = c => [c.mesh, ...c.flowers, ...(c.blades ?? [])].filter(group => group.visible);
+    const batches = visible(actual);
+    assert.deepEqual(batches.map(state), visible(cell).map(state));
+    for (const [i, mesh] of visible(cell).entries()) {
+      assert.deepEqual(batches[i].instanceMatrix.array, mesh.instanceMatrix.array);
+    }
+  }
+  for (const geometry of levels) geometry.dispose();
+});
+
 test('near and distant flower shapes fit the root bound with wind and tire pressure', () => {
   const maxScale = 1.2 * 1.12;
   const maxWind = Math.hypot(0.84, 0.12, 0.54) * 1.005 * 0.26 * maxScale;
