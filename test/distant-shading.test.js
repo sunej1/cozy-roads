@@ -44,6 +44,30 @@ test('only lakes warm reflection materials and culling is restored after the dra
   assert.ok(lake.frustumCulled && rock.frustumCulled && !scanned.frustumCulled);
 });
 
+test('lake warmup prepares stream water without drawing a surface or retaining a chunk', () => {
+  const scene = new Scene(), camera = new PerspectiveCamera(), lake = new Mesh(new BoxGeometry());
+  const water = { material: lake.material, lowMaterial: new Mesh().material, anchor: { position: new Vector3() } };
+  const landscape = {
+    water, waterStrips: new Map([[0, lake]]), chunks: new Map(), treeImpostors: { fir: new Mesh() },
+  };
+  const restore = warmLake(scene, camera, landscape);
+  const primer = scene.children.find(mesh => mesh.material === water.lowMaterial);
+  assert.ok(camera.layers.test(primer.layers) && !primer.frustumCulled);
+  assert.deepEqual([...primer.geometry.index.array], [0, 0, 0]);
+  for (const [name, attribute] of Object.entries(lake.geometry.attributes)) {
+    const vertex = primer.geometry.getAttribute(name);
+    assert.equal(vertex.itemSize, attribute.itemSize);
+    assert.equal(vertex.count, 1);
+    assert.notEqual(vertex.array.buffer, attribute.array.buffer);
+  }
+  restore();
+  assert.equal(primer.parent, null);
+  const again = warmLake(scene, camera, landscape);
+  assert.equal(primer.parent, scene);
+  again();
+  assert.equal(scene.children.length, 0);
+});
+
 test('the lake prepares grass and seasonal flowers only behind the reflected eye', () => {
   const scene = new Scene(), camera = new PerspectiveCamera(), lake = new Mesh();
   const meadow = new Meadow(scene, { seed: 42 }, () => 0);

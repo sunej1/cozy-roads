@@ -1,6 +1,6 @@
 import { visibleFlowers } from './meadow.js';
 import { visibleCrowns } from './tree-casters.js';
-import { Box3, Color, Sphere, Frustum, InstancedMesh, BackSide, DepthTexture, HalfFloatType, Matrix4, Mesh, MeshBasicNodeMaterial, Quaternion, RenderTarget,
+import { Box3, BufferAttribute, BufferGeometry, Color, Sphere, Frustum, InstancedMesh, BackSide, DepthTexture, HalfFloatType, Matrix4, Mesh, MeshBasicNodeMaterial, Quaternion, RenderTarget,
   RendererUtils, Vector3, Vector4 } from 'three/webgpu';
 import { cameraPosition, cameraViewMatrix, float, perspectiveDepthToViewZ, positionWorld, texture,
   uniform, vec2, vec4, viewZToPerspectiveDepth } from 'three/tsl';
@@ -9,6 +9,20 @@ import { terrainMask, terrainScreen } from './terrain-screen.js';
 const reflected = 3, distant = 4, replay = 5;
 const overscan = 1.12;
 const minDistance = 512, maxTravel = 5;
+
+// A lake can fill the whole loaded area before a stream enters both
+// views. Prepare the stream shader for the main and mirrored passes
+// with the same vertex layout, but no rasterizable surface.
+function streamPrimer(surface, material) {
+  const geometry = new BufferGeometry();
+  for (const [name, attribute] of Object.entries(surface.attributes)) {
+    geometry.setAttribute(name, new BufferAttribute(new Float32Array(attribute.itemSize), attribute.itemSize));
+  }
+  geometry.setIndex([0, 0, 0]);
+  const mesh = new Mesh(geometry, material);
+  mesh.frustumCulled = false;
+  return mesh;
+}
 
 // A lake can enter the view minutes after launch. Its first reflection
 // needs single-target versions of the rock and fir shaders, even if the
@@ -39,6 +53,11 @@ export function warmLake(scene, camera, landscape, vehicle) {
   fir.layers.set(reflected);
   fir.frustumCulled = false;
   scene.add(fir);
+  const water = landscape.water;
+  if (water.lowMaterial) {
+    water.streamPrimer ??= streamPrimer(lake.geometry, water.lowMaterial);
+    scene.add(water.streamPrimer);
+  }
   const clearMeadow = !landscape.winter?.value && landscape.meadow?.warmReflection(behind, reflected);
   const changed = [lake, outcrop, scan].filter(mesh => mesh?.frustumCulled);
   // On high ground the reflected frustum misses the entire vehicle.
@@ -51,6 +70,7 @@ export function warmLake(scene, camera, landscape, vehicle) {
   return () => {
     for (const mesh of changed) mesh.frustumCulled = true;
     scene.remove(fir);
+    if (water.streamPrimer) scene.remove(water.streamPrimer);
     if (clearMeadow) clearMeadow();
   };
 }
