@@ -273,10 +273,12 @@ test('cached terrain blocks only complete foreground ridges and retains an open 
     }
   }
   const update = () => mask.update(chunks, camera, 1631, 1061);
+  // A flat, continuous foreground still hides the lower part of the
+  // cached image. Leave the horizon and everything above it exposed.
+  build(false, Infinity);
+  assert.ok(update());
+  assert.ok(top(center) > -0.15 && top(center) < 0);
   build();
-  const screen = terrainScreen();
-  screen.update(chunks, camera.position);
-  assert.ok(screen.highRidge());
   assert.ok(update());
   assert.ok(top(center) > 0.4);
   assert.ok(mask.valid(chunks, new Vector3(3, -4, 0)));
@@ -293,8 +295,8 @@ test('cached terrain blocks only complete foreground ridges and retains an open 
   assert.ok(update());
   assert.ok(top(points.count / 4 - 1) < 0);
   chunks.delete('3:0');
-  screen.update(chunks, camera.position);
-  assert.ok(!screen.highRidge());
+  assert.ok(update());
+  assert.ok(top(center) < 0);
   chunks.delete('0:0');
   assert.ok(!mask.valid(chunks, camera.position));
   assert.ok(!update());

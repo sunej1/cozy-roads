@@ -200,7 +200,9 @@ export function distantShading(renderer, scene, camera, landscape) {
       renderer.setRenderTarget(target);
       // This depth mask is for the cached backdrop only. Lake mirrors
       // and the live camera must always see the original geometry.
-      masked = renderer.backend?.isWebGPUBackend && screen.highRidge() &&
+      // Even a low bank hides much of the bottom of the overscan.
+      // The mask checks continuous terrain and clearance for every slice.
+      masked = renderer.backend?.isWebGPUBackend &&
         mask.update(landscape.chunks, source, target.width, target.height);
       mask.mesh.visible = !!masked;
       try {

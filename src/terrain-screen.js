@@ -171,18 +171,7 @@ export function terrainScreen() {
     for (let i = first; i <= last; i++) if (top >= skyline[side+i]) return false;
     return true;
   }
-  // Only build a tighter mask if a mountain covers a substantial
-  // part of the forward horizon. This is a cost estimate. The mask
-  // still checks the full terrain rows before excluding any pixel.
-  function highRidge() {
-    const side = Math.floor(slopeScale);
-    let high = 0;
-    for (let i = half - side; i < half + side; i++) {
-      if (skyline[i] > 0.5 && ++high >= side / 4) return true;
-    }
-    return false;
-  }
-  return { update, hidden, highRidge };
+  return { update, hidden };
 }
 
 // The far lake reads only screenUV.flipX() plus distortion and three
