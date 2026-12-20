@@ -196,7 +196,7 @@ export function followPlane(mirror, clock) {
   const lastEye = new THREE.Vector3(), lastRotation = new THREE.Quaternion();
   const capture = mirror.updateBefore.bind(mirror);
   const footprint = lakeFootprint();
-  let strips, capturedArea;
+  let strips, capturedArea, waterScreen;
   let capturedAt = -Infinity, motionKey, lastKey, reuse = 0;
   mirror.updateBefore = frame => {
     const { camera, renderer } = frame;
@@ -208,7 +208,7 @@ export function followPlane(mirror, clock) {
         camera.quaternion.angleTo(lastRotation) < 0.034;
     // A full capture already contains every possible sample.
     const demand = strips && (!reusable || capturedArea) &&
-      footprint(camera, strips, frame.material, reusable && mirrorClip.value, mirrorView.value);
+      footprint(camera, strips, frame.material, reusable && mirrorClip.value, mirrorView.value, waterScreen?.(camera));
     if (demand && demand.isEmpty() && mirror.hasOutput && !mirror.forceUpdate) {
       // Capture again when the first water pixel comes back into view.
       lastKey = undefined;
@@ -240,7 +240,7 @@ export function followPlane(mirror, clock) {
     lastKey = key;
     reuse = 0;
   };
-  const setMotion = (key, water) => { motionKey = key; strips = water; };
+  const setMotion = (key, water, screen) => { motionKey = key; strips = water; waterScreen = screen; };
   return { mirrorView, mirrorClip, setMotion };
 }
 

@@ -11,6 +11,7 @@ import { TERRAIN_COLUMNS, TERRAIN_STEP } from './terrain.js';
 const bins = 512, radius = 768, half = bins / 2;
 const slopeScale = half / 3;
 const rows = CHUNK_LENGTH / TERRAIN_STEP + 1;
+const bankStep = 32, bankRange = 384;
 
 // During reprojection the eye moves at most 5 m. Keep the mask at
 // least 110 m behind its blockers, away from the nearest terrain allowed
@@ -118,17 +119,24 @@ export function terrainMask() {
     mesh.scale.setScalar(depth);
     return true;
   }
-  return { mesh, valid, update };
+  // The same connected strip must still cover the eye and every
+  // foreground row used to reject lake samples during reprojection.
+  function coversBank(eye) {
+    return strip.length > 0 && (strip.at(-1).id + 1) * CHUNK_LENGTH + eye.z >= bankRange;
+  }
+  return { mesh, valid, update, coversBank };
 }
 
 export function terrainScreen() {
   const skyline = new Float32Array(bins * 2);
+  const banks = new Float32Array(bins * bankRange / bankStep);
   let x, y, z;
   function update(chunks, eye) {
     x = eye.x;
     y = eye.y;
     z = eye.z;
     skyline.fill(-Infinity);
+    banks.fill(-Infinity);
     for (const { tile, band } of chunks.values()) {
       if (band !== 0) continue;
       const p = tile.position, stride = p.length / rows;
@@ -139,6 +147,7 @@ export function terrainScreen() {
         const dz = p[start + 2] - z, d = Math.abs(dz);
         if (d < 24 || d > radius) continue;
         const side = dz > 0 ? bins : 0;
+        const bank = dz < 0 && d <= bankRange ? (Math.ceil(d / bankStep) - 1) * bins : -1;
         const scale = slopeScale / d;
         const left = half + (p[start] - x) * scale;
         let bin = Math.max(0, Math.ceil(left));
@@ -150,6 +159,7 @@ export function terrainScreen() {
             low = Math.min(low, height);
             while (bin < bins && bin + 1 <= right) {
               skyline[side + bin] = Math.max(skyline[side + bin], low);
+              if (bank >= 0) banks[bank + bin] = Math.max(banks[bank + bin], low);
               bin++;
               low = height;
             }
@@ -158,17 +168,31 @@ export function terrainScreen() {
       }
     }
   }
-  function hidden(box) {
+  function hidden(box, water = false) {
     const { min, max } = box;
     const side = min.z > z ? bins : 0;
     const near = side ? min.z - z : z - max.z;
-    if (near <= radius) return false;
+    if (water) {
+      // Only forward lake rays inside the continuous terrain strip.
+      if (side || near <= bankStep + 1 || min.x < x - near || max.x > x + near) return false;
+    } else if (near <= radius) return false;
     const far = side ? max.z - z : z - min.z;
     const first = Math.floor(half + slopeScale * (min.x - x) / (min.x < x ? near : far));
     const last = Math.floor(half + slopeScale * (max.x - x) / (max.x > x ? near : far));
     if (first < 0 || last >= bins) return false;
     const top = (max.y - y) / (max.y > y ? near : far);
-    for (let i = first; i <= last; i++) if (top >= skyline[side+i]) return false;
+    if (water) {
+      // A different bank can block each direction. Only use whole
+      // 32 m intervals at least one metre ahead of the closest water.
+      const steps = Math.floor(Math.min(near - 1, bankRange) / bankStep);
+      for (let i = first; i <= last; i++) {
+        let k = steps;
+        while (k && top >= banks[(k - 1) * bins + i]) k--;
+        if (!k) return false;
+      }
+    } else {
+      for (let i = first; i <= last; i++) if (top >= skyline[side+i]) return false;
+    }
     return true;
   }
   return { update, hidden };
@@ -204,9 +228,9 @@ export function lakeFootprint() {
     chunks.set(g, boxes);
     return boxes;
   }
-  function include(box, still = false) {
+  function include(box, still = false, screen = null) {
     projected.copy(box).expandByScalar(0.25);
-    if (!frustum.intersectsBox(projected)) return true;
+    if (!frustum.intersectsBox(projected) || screen?.hidden(projected, true)) return true;
     const { min, max } = projected, m = clip.elements;
     const depth = m[3] * (m[3] > 0 ? min.x : max.x) + m[7] * (m[7] > 0 ? min.y : max.y)
       + m[11] * (m[11] > 0 ? min.z : max.z) + m[15];
@@ -240,7 +264,7 @@ export function lakeFootprint() {
     bounds.union(projected);
     return true;
   }
-  return (camera, strips, material, lastProjection, lastView) => {
+  return (camera, strips, material, lastProjection, lastView, screen) => {
     let matched = false;
     clip.multiplyMatrices(camera.projectionMatrix, camera.matrixWorldInverse);
     const p = camera.projectionMatrix.elements;
@@ -267,9 +291,15 @@ export function lakeFootprint() {
       if (!geometry.index || !mesh.matrixWorld.equals(identity)) return null;
       matched = true;
       if (!geometry.boundingBox) geometry.computeBoundingBox();
-      if (!include(geometry.boundingBox)) {
-        for (const part of pieces(geometry)) if (!include(part.box, part.still)) return null;
-      }
+      const box = geometry.boundingBox;
+      // A bank can hide just one end of a long inlet. Test its pieces
+      // separately even when the whole strip uses distant reflections.
+      const bank = screen && camera.position.z - box.min.z > bankStep &&
+        camera.position.z - box.max.z < bankRange;
+      if (bank) {
+        if (!frustum.intersectsBox(projected.copy(box).expandByScalar(0.25))) continue;
+      } else if (include(box)) continue;
+      for (const part of pieces(geometry)) if (!include(part.box, part.still, bank ? screen : null)) return null;
     }
     // An empty box proves that the sphere test admitted a strip with
     // no visible water. Null still requests the full mirror when uncertain.

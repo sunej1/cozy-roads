@@ -1847,7 +1847,7 @@ export function makeTraceLighting(renderer, scene, camera, landscape, requestFra
         }
         // Puddle cameras can sample lake strips outside the driver's view.
         const cropLake = driving && mode === 'hybrid' && !landscape.puddles.material.visible;
-        landscape.water.setMotion(driving ? next : null, cropLake ? landscape.waterStrips : null);
+        landscape.water.setMotion(driving ? next : null, cropLake ? landscape.waterStrips : null, background?.waterScreen);
         landscape.puddles.setMotion(driving ? next : null);
         if (!await draw(useCinematic, next !== previousMode, generate, upscaling, model.root)) {
           generator?.reset();

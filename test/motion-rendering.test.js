@@ -139,6 +139,62 @@ test('still lake bounds contain wave rays and blur taps after a turn', () => {
   assert.equal(lakeFootprint()(camera, [lake], lake.material), null);
 });
 
+test('water behind a continuous bank can skip a reflection without hiding the near shore', () => {
+  const screen = terrainScreen(), camera = new PerspectiveCamera(59, 1.54, 0.25, 16800);
+  camera.coordinateSystem = WebGPUCoordinateSystem;
+  camera.updateProjectionMatrix();
+  camera.updateMatrixWorld();
+  const lake = new Mesh(), footprint = lakeFootprint();
+  const area = () => footprint(camera, [lake], lake.material, null, null, screen);
+  const bank = gap => {
+    const position = [];
+    for (let i = 0; i <= CHUNK_LENGTH; i += TERRAIN_STEP) {
+      position.push(-200, 3, -128-i, 0, gap ? -20 : 3, -128-i, 200, 3, -128-i);
+    }
+    screen.update([{ tile: { position }, band: 0 }], camera.position);
+  };
+  const patch = (x, z) => [x-4, -2, z, x+4, -2, z, x, -2, z-4];
+  const draw = (a, b) => {
+    lake.geometry.setAttribute('position', new Float32BufferAttribute([...a, ...b], 3));
+    lake.geometry.setIndex([...Array(6).fill([0,1,2]).flat(), 3,4,5]);
+  };
+  const far = patch(0, -240), near = patch(38, -110);
+  draw(far, near);
+  bank(false);
+  const shore = area().clone();
+  assert.ok(!shore.isEmpty() && shore.max.x < 0.5);
+  bank(true);
+  assert.ok(area().max.x > 0.5, 'a notch exposes the distant patch');
+  bank(false);
+  const distant = new Mesh(undefined, lake.material);
+  distant.geometry.setAttribute('position', new Float32BufferAttribute(far, 3));
+  distant.geometry.setIndex([0, 1, 2]);
+  const visible = () => footprint(camera, [distant], lake.material, null, null, screen);
+  assert.ok(visible().isEmpty());
+  assert.ok(!footprint(camera, [distant], lake.material).isEmpty());
+  screen.update([], camera.position);
+  assert.ok(!visible().isEmpty(), 'the previous bank must not survive a camera cut');
+});
+
+test('lake occlusion waits for clearance beyond a bank and follows the current eye', () => {
+  const screen = terrainScreen(), eye = new Vector3();
+  const position = [];
+  for (let d = 0; d <= CHUNK_LENGTH; d += TERRAIN_STEP) {
+    const y = d === 64 ? 3 : -20;
+    position.push(-200, y, -d, 200, y, -d);
+  }
+  const chunks = [{ band: 0, tile: { position } }];
+  const box = new Box3(new Vector3(-1, -1, -68), new Vector3(1, 0, -64.75));
+  screen.update(chunks, eye);
+  assert.equal(screen.hidden(box, true), false, 'a row just in front is insufficient');
+  box.translate(new Vector3(0, 0, -0.5));
+  assert.ok(screen.hidden(box, true));
+  screen.update(chunks, eye.set(0, 0, 0.1));
+  assert.equal(screen.hidden(box, true), false, 'the blocker now belongs to the next interval');
+  screen.update(chunks, eye.set(0, 0, -100));
+  assert.equal(screen.hidden(box, true), false, 'backward views keep the mirror');
+});
+
 test('empty water bounds skip reflection refreshes until the first visible frame', () => {
   const camera = new PerspectiveCamera(60, 1.5, 0.25, 16800);
   camera.coordinateSystem = WebGPUCoordinateSystem;
@@ -297,6 +353,7 @@ test('cached terrain blocks only complete foreground ridges and retains an open 
   build();
   assert.ok(update());
   assert.ok(top(center) > 0.4);
+  assert.ok(mask.coversBank(camera.position));
   assert.ok(mask.valid(chunks, new Vector3(3, -4, 0)));
   assert.ok(!mask.valid(chunks, new Vector3(0, -19.8, 0)));
   chunks.get('1:0').chunk.visible = false;
@@ -312,6 +369,7 @@ test('cached terrain blocks only complete foreground ridges and retains an open 
   assert.ok(top(points.count / 4 - 1) < 0);
   chunks.delete('3:0');
   assert.ok(update());
+  assert.ok(!mask.coversBank(new Vector3(0, 0, -3)));
   assert.ok(top(center) < 0);
   chunks.delete('0:0');
   assert.ok(!mask.valid(chunks, camera.position));

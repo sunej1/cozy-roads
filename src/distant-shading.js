@@ -285,6 +285,9 @@ export function distantShading(renderer, scene, camera, landscape) {
     }
   }
   return {
+    waterScreen(eye) {
+      return eye === camera && masked && mask.coversBank(camera.position) ? screen : null;
+    },
     begin(width, height, key, context) {
       const time = landscape.clouds.clock.value;
       const { horizon, sky, skyLight, sun } = landscape;
