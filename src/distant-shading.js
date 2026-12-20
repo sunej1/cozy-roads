@@ -13,7 +13,7 @@ const minDistance = 512, maxTravel = 5;
 // needs single-target versions of the rock and fir shaders, even if the
 // main view has already drawn those materials with motion and normals.
 // Submit one existing lake and rock batch of each kind during warmup.
-// The GPU still clips their geometry. The temporary fir is mirror-only.
+// The GPU still clips their geometry. The fir is mirror-only.
 export function warmLake(scene, camera, landscape, vehicle) {
   const lake = [...landscape.waterStrips.values()].find(m => m?.visible && m.material === landscape.water.material);
   if (!lake) return;
@@ -23,14 +23,17 @@ export function warmLake(scene, camera, landscape, vehicle) {
     scan ??= scanned.find(m => m.visible && m.count);
     if (outcrop && scan) break;
   }
-  const { geometry, material } = landscape.treeImpostors.fir;
-  const fir = new InstancedMesh(geometry, material, 1);
+  // Disposing the last instance evicts the reflection pipeline before
+  // the first real fir reaches the lake. Keep one per fir atlas.
+  const atlas = landscape.treeImpostors.fir;
+  const fir = atlas.reflectionPrimer ??= new InstancedMesh(atlas.geometry, atlas.material, 1);
   const behind = camera.getWorldDirection(new Vector3()).multiplyScalar(-200).add(camera.position);
   // Reflect the point too, so it stays behind the virtual camera even
   // if the real camera is looking straight down into the lake.
   behind.y = 2 * landscape.water.anchor.position.y - behind.y;
   fir.setMatrixAt(0, new Matrix4().makeTranslation(behind.x, behind.y, behind.z));
-  fir.setColorAt(0, new Color());
+  fir.instanceMatrix.needsUpdate = true;
+  if (!fir.instanceColor) fir.setColorAt(0, new Color());
   fir.receiveShadow = true;
   fir.layers.set(reflected);
   fir.frustumCulled = false;
@@ -46,7 +49,6 @@ export function warmLake(scene, camera, landscape, vehicle) {
   return () => {
     for (const mesh of changed) mesh.frustumCulled = true;
     scene.remove(fir);
-    fir.dispose();
   };
 }
 

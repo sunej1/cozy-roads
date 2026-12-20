@@ -42,6 +42,38 @@ test('only lakes warm reflection materials and culling is restored after the dra
   assert.ok(lake.frustumCulled && rock.frustumCulled && !scanned.frustumCulled);
 });
 
+test('lake warmup keeps one detached fir pipeline user and moves it behind the next camera', () => {
+  const scene = new Scene(), camera = new PerspectiveCamera(), lake = new Mesh();
+  const landscape = {
+    waterStrips: new Map([[0, lake]]),
+    water: { material: lake.material, anchor: { position: new Vector3() } },
+    chunks: new Map(),
+    treeImpostors: { fir: new Mesh() },
+  };
+  const finish = warmLake(scene, camera, landscape);
+  const [fir] = scene.children;
+  const version = fir.instanceMatrix.version;
+  let disposed = false;
+  fir.addEventListener('dispose', () => { disposed = true; });
+  finish();
+  assert.equal(disposed, false);
+  assert.equal(fir.parent, null);
+
+  camera.position.set(15, 30, 10);
+  camera.lookAt(16, 30, 10);
+  const finishAgain = warmLake(scene, camera, landscape);
+  assert.equal(scene.children.length, 1);
+  assert.equal(scene.children[0], fir);
+  assert.ok(fir.instanceMatrix.version > version);
+  const matrix = new Matrix4();
+  fir.getMatrixAt(0, matrix);
+  const behind = new Vector3().setFromMatrixPosition(matrix);
+  assert.ok(behind.distanceTo(new Vector3(-185, -30, 10)) < 1e-4);
+  finishAgain();
+  assert.equal(fir.parent, null);
+  assert.equal(disposed, false);
+});
+
 test('fir batches retain every instance when a single tree or billboard can be seen', () => {
   const camera = new PerspectiveCamera(60, 1, 0.25, 16800);
   const view = new Frustum().setFromProjectionMatrix(camera.projectionMatrix);
