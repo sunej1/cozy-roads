@@ -110,6 +110,49 @@ export class Snowpack {
   }
 }
 
+// Tile connectivity and tread coordinates never change during deformation.
+const tileUV = new Float32Array((CELLS + 1) ** 2 * 2);
+const tileIndices = new Uint16Array(CELLS * CELLS * 6);
+for (let j = 0; j <= CELLS; j++) for (let i = 0; i <= CELLS; i++) {
+  const n = j * (CELLS + 1) + i;
+  tileUV[2*n] = i / CELLS;
+  tileUV[2*n+1] = j / CELLS;
+  if (i < CELLS && j < CELLS) {
+    const b = n + CELLS + 1;
+    tileIndices.set([n, b, n + 1, b, b + 1, n + 1], (j*CELLS + i)*6);
+  }
+}
+
+// Match Three's area-weighted normals, including triangle order and the
+// float32 rounding after each face. The snow grid always has packed XYZ
+// attributes. Updating these in place avoids accessor calls on every stamp.
+function updateSnowNormals(g) {
+  const pos = g.attributes.position.array;
+  const normal = g.attributes.normal;
+  const sum = normal.array;
+  sum.fill(0);
+  for (let k = 0; k < tileIndices.length; k += 3) {
+    const a = 3 * tileIndices[k], b = 3 * tileIndices[k+1], c = 3 * tileIndices[k+2];
+    const ux = pos[c] - pos[b], uy = pos[c+1] - pos[b+1], uz = pos[c+2] - pos[b+2];
+    const vx = pos[a] - pos[b], vy = pos[a+1] - pos[b+1], vz = pos[a+2] - pos[b+2];
+    const x = uy*vz - uz*vy, y = uz*vx - ux*vz, z = ux*vy - uy*vx;
+    for (let v = k; v < k + 3; v++) {
+      const i = 3 * tileIndices[v];
+      sum[i] += x;
+      sum[i+1] += y;
+      sum[i+2] += z;
+    }
+  }
+  for (let i = 0; i < sum.length; i += 3) {
+    const x = sum[i], y = sum[i+1], z = sum[i+2];
+    const inv = 1 / (Math.sqrt(x*x + y*y + z*z) || 1);
+    sum[i] *= inv;
+    sum[i+1] *= inv;
+    sum[i+2] *= inv;
+  }
+  normal.needsUpdate = true;
+}
+
 export class SnowSurface {
   constructor(scene, world, height) {
     this.scene = scene;
@@ -180,9 +223,7 @@ export class SnowSurface {
       pos = new Float32Array(count * 3),
       shades = new Float32Array(count * 3);
     const base = new Float32Array(count),
-      depth = new Float32Array(count),
-      uv = new Float32Array(count * 2),
-      indices = [];
+      depth = new Float32Array(count);
     for (let j = 0; j <= CELLS; j++) {
       const z = (cz * CELLS + j) * STEP,
         row = this.world.section(-z),
@@ -190,25 +231,20 @@ export class SnowSurface {
       for (let i = 0; i <= CELLS; i++) {
         const n = j * (CELLS + 1) + i,
           x = (cx * CELLS + i) * STEP;
-        uv[n * 2] = i / CELLS;
-        uv[n * 2 + 1] = j / CELLS;
         pos[3 * n] = x;
         pos[3 * n + 2] = z;
         base[n] = this.height(-z, x, x - row.x);
         depth[n] = this.depth(x, z, base[n], row, nextCenter);
         shades[3 * n] = depth[n];
         shades[3 * n + 1] = noise(x / 3, z / 4);
-        if (i < CELLS && j < CELLS) {
-          const b = n + CELLS + 1;
-          indices.push(n, b, n + 1, b, b + 1, n + 1);
-        }
       }
     }
     const g = new THREE.BufferGeometry();
     g.setAttribute('position', new THREE.BufferAttribute(pos, 3));
-    g.setAttribute('uv', new THREE.BufferAttribute(uv, 2));
+    g.setAttribute('uv', new THREE.BufferAttribute(tileUV, 2));
+    g.setAttribute('normal', new THREE.BufferAttribute(new Float32Array(count*3), 3));
     g.setAttribute('snowCover', new THREE.BufferAttribute(shades, 3));
-    g.setIndex(indices);
+    g.setIndex(new THREE.BufferAttribute(tileIndices, 1));
     const mesh = new THREE.Mesh(g, this.material);
     mesh.receiveShadow = true;
     this.scene.add(mesh);
@@ -251,7 +287,7 @@ export class SnowSurface {
     if (pixels) mesh.material.map.needsUpdate = true;
     pos.needsUpdate = true;
     shade.needsUpdate = true;
-    g.computeVertexNormals();
+    updateSnowNormals(g);
     g.computeBoundingSphere();
   }
 

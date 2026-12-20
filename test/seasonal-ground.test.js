@@ -390,6 +390,20 @@ test('the body wake lifts centerline leaves behind the bumper in either directio
   }
 });
 
+test('stamping packed snow keeps the same normals as the indexed terrain triangles', () => {
+  const snow = new SnowSurface(new THREE.Scene(), world, (s, x) => 10 + 0.08*s + 0.1*Math.sin(x));
+  const tile = snow.tile(-2, 3);
+  const g = tile.mesh.geometry;
+  for (let step = 0; step < 5; step++) {
+    if (step) snow.pack.stamp(-8 - 0.4*step, 24 + 0.3*step, -0.8, 0.6, 0.38);
+    snow.refresh(tile);
+    const normals = g.attributes.normal.array.slice();
+    g.computeVertexNormals();
+    assert.deepEqual(normals, g.attributes.normal.array);
+  }
+  snow.release(tile.mesh);
+});
+
 test('snow tiles read displaced vertices on both edges and the shared corner at negative coordinates', () => {
   const slope = { ...world, centerX: s => s * 0.125, section: s => ({ x: s * 0.125 }) };
   const snow = new SnowSurface(new THREE.Scene(), slope, (s, x, lateral) => {
