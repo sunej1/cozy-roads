@@ -10,18 +10,15 @@ const reflected = 3, distant = 4, replay = 5;
 const overscan = 1.12;
 const minDistance = 512, maxTravel = 5;
 
-// A lake can fill the whole loaded area before a stream enters both
-// views. Prepare the stream shader for the main and mirrored passes
-// with the same vertex layout, but no rasterizable surface.
-function streamPrimer(surface, material) {
+// Match the original vertex layout with a single collapsed triangle.
+// A detached primer keeps the pipeline alive across chunk disposal.
+function primerGeometry(surface) {
   const geometry = new BufferGeometry();
   for (const [name, attribute] of Object.entries(surface.attributes)) {
     geometry.setAttribute(name, new BufferAttribute(new Float32Array(attribute.itemSize), attribute.itemSize));
   }
   geometry.setIndex([0, 0, 0]);
-  const mesh = new Mesh(geometry, material);
-  mesh.frustumCulled = false;
-  return mesh;
+  return geometry;
 }
 
 // A lake can enter the view minutes after launch. Its first reflection
@@ -55,9 +52,18 @@ export function warmLake(scene, camera, landscape, vehicle) {
   scene.add(fir);
   const water = landscape.water;
   if (water.lowMaterial) {
-    water.streamPrimer ??= streamPrimer(lake.geometry, water.lowMaterial);
+    water.streamPrimer ??= new Mesh(primerGeometry(lake.geometry), water.lowMaterial);
+    water.streamPrimer.frustumCulled = false;
     scene.add(water.streamPrimer);
   }
+  if (!water.outcropPrimer && outcrop?.instanceColor) {
+    const chip = new InstancedMesh(primerGeometry(outcrop.geometry), outcrop.material, 1);
+    chip.setColorAt(0, new Color());
+    chip.frustumCulled = false;
+    chip.receiveShadow = true;
+    water.outcropPrimer = chip;
+  }
+  if (water.outcropPrimer) scene.add(water.outcropPrimer);
   const clearMeadow = !landscape.winter?.value && landscape.meadow?.warmReflection(behind, reflected);
   const changed = [lake, outcrop, scan].filter(mesh => mesh?.frustumCulled);
   // On high ground the reflected frustum misses the entire vehicle.
@@ -71,6 +77,7 @@ export function warmLake(scene, camera, landscape, vehicle) {
     for (const mesh of changed) mesh.frustumCulled = true;
     scene.remove(fir);
     if (water.streamPrimer) scene.remove(water.streamPrimer);
+    if (water.outcropPrimer) scene.remove(water.outcropPrimer);
     if (clearMeadow) clearMeadow();
   };
 }

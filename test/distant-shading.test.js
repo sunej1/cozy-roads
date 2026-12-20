@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { BoxGeometry, Frustum, InstancedMesh, Matrix4, Mesh, PerspectiveCamera, Scene, Sphere, Vector3 } from 'three/webgpu';
+import { BoxGeometry, Color, Frustum, InstancedMesh, Matrix4, Mesh, PerspectiveCamera, Scene, Sphere, Vector3 } from 'three/webgpu';
 import { Meadow } from '../src/meadow.js';
 import { grassMaterial, flowerMaterial } from '../src/forest.js';
 import { makeHiddenFirTest, leadBackdrop, makeBackdropTest, warmLake } from '../src/distant-shading.js';
@@ -61,6 +61,29 @@ test('lake warmup prepares stream water without drawing a surface or retaining a
     assert.notEqual(vertex.array.buffer, attribute.array.buffer);
   }
   restore();
+  assert.equal(primer.parent, null);
+  const again = warmLake(scene, camera, landscape);
+  assert.equal(primer.parent, scene);
+  again();
+  assert.equal(scene.children.length, 0);
+});
+
+test('outcrop shader remains available when its original hillside is unloaded', () => {
+  const scene = new Scene(), camera = new PerspectiveCamera(), lake = new Mesh();
+  const mesh = new InstancedMesh(new BoxGeometry(), undefined, 4);
+  mesh.setColorAt(0, new Color());
+  const water = { material: lake.material, anchor: { position: new Vector3() } };
+  const landscape = {
+    water, waterStrips: new Map([[0, lake]]), treeImpostors: { fir: new Mesh() },
+    chunks: new Map([[0, { outcrops: new Map([[0, { mesh }]]), scanned: [] }]]),
+  };
+  const restore = warmLake(scene, camera, landscape);
+  const primer = scene.children.find(child => child.material === mesh.material);
+  assert.ok(primer.instanceColor && !primer.frustumCulled && primer.receiveShadow);
+  assert.deepEqual([...primer.geometry.index.array], [0, 0, 0]);
+  restore();
+  landscape.chunks.clear();
+  mesh.dispose();
   assert.equal(primer.parent, null);
   const again = warmLake(scene, camera, landscape);
   assert.equal(primer.parent, scene);
