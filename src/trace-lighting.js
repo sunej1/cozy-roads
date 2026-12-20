@@ -555,7 +555,7 @@ export function traceOffset(frame, target) {
   return target.set(((frame * 3) % 8 - 3.5) / 8, ((frame + 2) % 8 - 3.5) / 8);
 }
 
-export function makeTraceLighting(renderer, scene, camera, landscape, requestFrame, invalidated = () => false) {
+export function makeTraceLighting(renderer, scene, camera, landscape, requestFrame, invalidated = () => false, precompile = false) {
   const method = uniform(0, 'int'); // 0 software, 1 voxel, 2 combined
   const drivingCombined = method.equal(2).and(landscape.traceMotion.greaterThan(0));
   const mesh = makeSoftwareTrace(renderer.backend.isWebGPUBackend, true), voxels = makeVoxelTrace(true, drivingCombined, renderer.backend);
@@ -1454,6 +1454,14 @@ export function makeTraceLighting(renderer, scene, camera, landscape, requestFra
       if (driving && landscape.traceEnabled.value && landscape.weather.beam.value) renderer.compute(beams.build);
       if (driving) background.begin(Math.floor(renderer.domElement.width * sceneScale),
         Math.floor(renderer.domElement.height * sceneScale), climateKey() + '/' + landscape.haze.value, horizonContext);
+      // Compile traced material variants in parallel only on the first
+      // slow preview. Input or a finished bake can supersede it.
+      const prepare = precompile && warm;
+      precompile = false;
+      if (prepare) {
+        await beauty.compileAsync(renderer);
+        if (invalidated()) return false;
+      }
       beauty.updateBefore({ renderer });
       if (shrub) shrubReady = true;
       if (clearGrass) grassReady = true;
