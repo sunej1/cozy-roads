@@ -2273,6 +2273,21 @@ async function checkFogBounce(renderer) {
       if (Math.abs(ramp[i] - expectedRed) > 1) throw new Error('Driving fog ramp ' + [i, ramp[i]]);
     }
     log('Driving fog integrated the same linear ramp across all pixels');
+
+    // Fog above must scatter even with distance haze disabled. Now check
+    // that the same dry path responds to the haze switch in both directions.
+    weather.fog.value = 0;
+    landscape.haze = uniform(0);
+    material.fragmentNode = traceAir(landscape, vec3(0,0,-25), uniform(new Matrix4()), vec3(12,0,0),
+      () => float(0), float(0), v => v, vec3(0), probe, () => float(0), null, null, int(6));
+    material.needsUpdate = true;
+    for (const haze of [0, 1, 0]) {
+      landscape.haze.value = haze;
+      quad.render(renderer);
+      const [r,g,b,a] = await renderer.readRenderTargetPixelsAsync(target, 0, 0, 4, 4);
+      if (g || b || a !== 255 || (r > 0) !== Boolean(haze)) throw new Error('Dry haze ' + [haze,r,g,b,a]);
+    }
+    log('Clear air and sunlit haze preserved transmission through a live switch');
     // A sloping density field has an exact midpoint integral. Looking
     // up through a thinning bank must transmit more than a level ray.
     material.fragmentNode = Fn(() => {

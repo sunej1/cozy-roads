@@ -302,7 +302,10 @@ export function traceAir(landscape, view, viewToWorld, sunRGB, sunOcclusion, rot
       const ambient = skyRGB.mul(mix(vec3(0.81), vec3(0.116, 0.195, 0.38), landscape.night));
       extra.assign(ambient.mul(rainThrough.oneMinus()));
     });
-    If(landscape.traceEnabled.greaterThan(0).and(weather.rain.lessThan(1).or(weather.fog.greaterThan(0))), () => {
+    // With haze and fog disabled there are no scattering particles.
+    // Rain and lamp transmission are evaluated separately.
+    const haze = weather.rain.lessThan(1).and(landscape.haze.greaterThan(0));
+    If(landscape.traceEnabled.greaterThan(0).and(haze.or(weather.fog.greaterThan(0))), () => {
       const near = float(0).toVar();
       Loop({ start: int(0), end: steps, type: 'int' }, ({ i }) => {
         const far = float(i).add(1).div(float(steps)).pow2().mul(SCATTER_RANGE).min(reach).toVar();
