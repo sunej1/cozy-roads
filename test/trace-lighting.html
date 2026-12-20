@@ -8,7 +8,7 @@ import { taau } from 'three/addons/tsl/display/TAAUNode.js';
 import { temporalResolve } from '../src/temporal-resolve.js';
 import { CanvasTexture, UnsignedIntType, RGBAIntegerFormat, DirectionalLight, DoubleSide, OrthographicCamera, PMREMGenerator, REVISION, DepthTexture, RenderPipeline, Mesh, MeshStandardNodeMaterial, Color, Vector4, Data3DTexture, RGFormat, RepeatWrapping, PlaneGeometry, DataUtils, LinearFilter, DataTexture, RedFormat, FloatType, Vector2, PerspectiveCamera, Vector3, WebGLCoordinateSystem, Matrix4, Scene, HalfFloatType, NearestFilter, NodeMaterial, QuadMesh, RenderTarget, WebGPURenderer } from 'three/webgpu';
 import { SeasonalGround, powderGradients, powderNoise } from '../src/seasonal-ground.js';
-import { rtt, context, pass, mx_noise_float, getViewPosition, cameraPosition, positionWorld, bool, float, Fn, int, ivec2, Loop, screenUV, texture, uniform, vec2, vec3, vec4 } from 'three/tsl';
+import { velocity, rtt, context, pass, mx_noise_float, getViewPosition, cameraPosition, positionWorld, bool, float, Fn, int, ivec2, Loop, screenUV, texture, uniform, vec2, vec3, vec4 } from 'three/tsl';
 import { primeTreeShadow } from '../src/tree-casters.js';
 import { pressedBladeNormal, treeColor } from '../src/forest.js';
 import { accumulateSky } from '../src/sky-radiance.js';
@@ -36,7 +36,7 @@ import { makeTracePass } from '../src/trace-pass.js';
 import { connectSun, filteredWave, mirrorProjection, waterCoverage, waveNormal } from '../src/trace-water.js';
 import { cameraResponse, makeExposure } from '../src/exposure.js';
 import { makeSoftwareTrace, packTraceBVH, shortRayRanges, SHORT_RAY_FLOATS } from '../src/software-trace.js';
-import { applyLightingStops, canopyConeShare, filterLightingStops, raySurfaceGuide, lightingSupport, resolveLightingStops, groundSkyShare, lightingStops, pavementNormal, sceneQuery, traceFacing } from '../src/trace-lighting.js';
+import { sceneVelocity, applyLightingStops, canopyConeShare, filterLightingStops, raySurfaceGuide, lightingSupport, resolveLightingStops, groundSkyShare, lightingStops, pavementNormal, sceneQuery, traceFacing } from '../src/trace-lighting.js';
 import { CAR_TRACE_SCALE } from '../src/trace-scene.js';
 import { mistColumns, Weather } from '../src/weather.js';
 import { frontEmission, headlightBounce } from '../src/trace-lamps.js';
@@ -188,6 +188,43 @@ async function checkSpatialHistory(renderer) {
   } finally {
     renderer.setRenderTarget(null);
     for (const resource of [material, source, vectors, history, target]) resource.dispose();
+  }
+}
+
+async function checkRootedMotion(renderer) {
+  const scene = new Scene();
+  const camera = new OrthographicCamera(-1, 1, 1, -1, 0.1, 10);
+  camera.position.z = 2;
+  const material = new NodeMaterial();
+  material.userData.rootedMotion = true;
+  material.fragmentNode = vec4(sceneVelocity, 0, 1);
+  const mesh = new Mesh(new PlaneGeometry(4, 4), material);
+  scene.add(mesh);
+  const target = new RenderTarget(8, 8, { type: HalfFloatType });
+  const draw = async (x, y) => {
+    // Three advances camera history once per animation frame, not per render.
+    await new Promise(requestAnimationFrame);
+    renderer.render(scene, camera);
+    const data = await renderer.readRenderTargetPixelsAsync(target, 0, 0, 8, 8);
+    const [dx, dy, , alpha] = Array.from(data.slice(144, 148), DataUtils.fromHalfFloat);
+    if (alpha !== 1 || dx !== x || dy !== y) throw new Error('Expected motion ' + [x, y] + ', got ' + [dx, dy, alpha]);
+  };
+  try {
+    renderer.setRenderTarget(target);
+    velocity.setProjectionMatrix(camera.projectionMatrix.clone());
+    await draw(0, 0);
+    camera.setViewOffset(8, 8, 0.25, -0.25, 8, 8);
+    await draw(0, 0);
+    camera.position.set(0.25, -0.125, 2);
+    await draw(-0.25, 0.125);
+    await draw(0, 0);
+    log('Rooted motion followed camera translation and ignored projection jitter');
+  } finally {
+    velocity.setProjectionMatrix(null);
+    renderer.setRenderTarget(null);
+    target.dispose();
+    mesh.geometry.dispose();
+    material.dispose();
   }
 }
 
@@ -3208,6 +3245,7 @@ try {
       if (renderer.backend.isWebGPUBackend) {
         if (REVISION === '187') await checkStagedSky(renderer);
         await checkResolveHistory(renderer);
+        await checkRootedMotion(renderer);
         await checkSpatialUpscaling(renderer);
         await checkSpatialHistory(renderer);
         await checkSpatialSequence(renderer);

@@ -24,7 +24,7 @@ import { daylight } from './climate.js';
 import { traceFunction } from './trace-function.js';
 import { fxaa } from 'three/addons/tsl/display/FXAANode.js';
 import { UnsignedIntType, RGBAIntegerFormat, FloatType, AdditiveBlending, AgXToneMapping, Color, HalfFloatType, LinearMipmapLinearFilter, Matrix4, NearestFilter, NodeUpdateType, RenderPipeline, RenderTarget, Vector2, Vector3, Vector4 } from 'three/webgpu';
-import { packHalf2x16, unpackHalf2x16, Break, countTrailingZeros, floatBitsToUint, uintBitsToFloat, uint, uvec4, F_Schlick, Fn, If, Loop, attribute, bool, clearcoat, clearcoatNormalView, clearcoatRoughness, context, diffuseColor, float, getViewPosition, int, metalness, mix, mrt, normalGeometry, normalWorld, normalWorldGeometry, output, pass, positionGeometry, positionView, positionViewDirection, positionWorld,
+import { packHalf2x16, unpackHalf2x16, Break, countTrailingZeros, floatBitsToUint, uintBitsToFloat, uint, uvec4, F_Schlick, Fn, If, Loop, attribute, bool, cameraViewMatrix, clearcoat, clearcoatNormalView, clearcoatRoughness, context, diffuseColor, float, getViewPosition, int, metalness, mix, mrt, normalGeometry, normalWorld, normalWorldGeometry, output, pass, positionGeometry, positionView, positionViewDirection, positionWorld,
   reflect, roughness, rtt, screenSize, screenUV, smoothstep, texture, uniform, vec2, vec3, vec4, velocity } from 'three/tsl';
 import { bakeTraceScene } from './trace-radiance.js';
 import { makeSoftwareTrace } from './software-trace.js';
@@ -555,6 +555,21 @@ export function traceOffset(frame, target) {
   return target.set(((frame * 3) % 8 - 3.5) / 8, ((frame + 2) % 8 - 3.5) / 8);
 }
 
+// Rooted plants stay in fixed batches and reproject the current drawn shape.
+// Share the world position already used for lighting instead of interpolating
+// two more positions and transforming each through the same model matrix.
+export const sceneVelocity = Fn((_, builder) => {
+  if (!builder.material.userData.rootedMotion) return velocity;
+  // Keep Three's camera history and unjittered projection up to date
+  // even when a plant is the first visible object in the camera pass.
+  builder.addNode(velocity);
+  builder.addSequentialNode(velocity);
+  const p = vec4(positionWorld, 1);
+  const current = velocity.currentProjectionMatrix.mul(cameraViewMatrix).mul(p).toVar();
+  const previous = velocity.previousProjectionMatrix.mul(velocity.previousCameraViewMatrix).mul(p).toVar();
+  return current.xy.div(current.w).sub(previous.xy.div(previous.w));
+}, 'vec2')();
+
 export function makeTraceLighting(renderer, scene, camera, landscape, requestFrame, invalidated = () => false, precompile = false) {
   const method = uniform(0, 'int'); // 0 software, 1 voxel, 2 combined
   const drivingCombined = method.equal(2).and(landscape.traceMotion.greaterThan(0));
@@ -803,7 +818,7 @@ export function makeTraceLighting(renderer, scene, camera, landscape, requestFra
     output: withoutProbe, surface: vec4(encodeNormal(traceNormal()), materialResponse.xy),
     pigment: vec4(materialLight(), materialResponse.z),
   };
-  targets[temporal ? 'velocity' : 'weather'] = vec4(temporal ? velocity : vec2(0), transmissionFlag(), layer());
+  targets[temporal ? 'velocity' : 'weather'] = vec4(temporal ? sceneVelocity : vec2(0), transmissionFlag(), layer());
   beauty.setMRT(mrt(targets));
   const motion = beauty.getTextureNode(temporal ? 'velocity' : 'weather');
   const base = beauty.getTextureNode(), surface = beauty.getTextureNode('surface');

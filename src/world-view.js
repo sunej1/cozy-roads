@@ -678,6 +678,9 @@ export class WorldView {
     aspenMaterial.leafCoverage = bark.select(0, 1);
     const backlight = dot(positionWorld.sub(cameraPosition).normalize(), this.sunDirection).max(0).pow(3);
     for (const material of [grassMaterial, grassImpostor.material, bladeMaterial, flowerMaterial, aspenMaterial, ...broadleafSpecies.map(species => this.treeImpostors[species].material)]) {
+      // These batches stay planted. rootedPosition reuses the drawn shape
+      // across frames, even when the wind or wheel pressure changes.
+      material.userData.rootedMotion = true;
       material.leafCoverage ??= float(1);
       const glow = diffuseColor.rgb.mul(backlight.mul(sunlight, 0.53).add(0.19).mul(this.airTint));
       // Traced views transmit the light arriving on the other side of the
