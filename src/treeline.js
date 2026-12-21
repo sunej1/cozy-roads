@@ -66,6 +66,8 @@ export class Treeline {
         mesh.setMatrixAt(count, dummy.matrix);
         mesh.setColorAt(count++, tint.setRGB(0.62 + grove * 0.3, 0.76 + grove * 0.22, 0.67 + grove * 0.28));
       }
+    // setDetail changes instance heights, leaving the batch at the origin.
+    mesh.matrixAutoUpdate = false;
     mesh.count = count;
     mesh.receiveShadow = true;
     mesh.computeBoundingSphere();

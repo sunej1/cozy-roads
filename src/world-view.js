@@ -846,6 +846,11 @@ export class WorldView {
     trees.castShadow = rocks.castShadow = shrubs.castShadow = true;
     trees.receiveShadow = rocks.receiveShadow = shrubs.receiveShadow = true;
     chunk.add(trees, ...broadleaves, rocks, nearStones, ...scanned, shrubs);
+    // Chunk vertices and instance transforms are already in world space.
+    // LOD swaps and wind never move the enclosing objects. Keep parent
+    // updates enabled, but avoid composing an identity for each draw pass.
+    chunk.matrixAutoUpdate = false;
+    for (const mesh of chunk.children) mesh.matrixAutoUpdate = false;
     this.chunks.set(id + ':' + band, { id, band, tile, chunk, groundMesh, outcrops: new Map(), road, lines, pools, posts, rails, detail, trees, broadleaves, rocks, nearStones, scanned, shrubs, treeCount: trees.count });
     this.scene.add(chunk);
     this.terrainRevision++;
@@ -898,6 +903,7 @@ export class WorldView {
         surface.setIndex(new THREE.BufferAttribute(data.index, 1));
         surface.computeVertexNormals();
         mesh = new THREE.Mesh(surface, data.hasLake && !this.low ? this.water.material : this.water.lowMaterial);
+        mesh.matrixAutoUpdate = false;
         mesh.userData.hasLake = data.hasLake;
         if (data.boulders.length) {
           const stones = new THREE.InstancedMesh(rock, this.rockMaterial, data.boulders.length);
@@ -908,6 +914,7 @@ export class WorldView {
             dummy.updateMatrix();
             stones.setMatrixAt(i, dummy.matrix);
           }
+          stones.matrixAutoUpdate = false;
           stones.castShadow = stones.receiveShadow = true;
           mesh.add(stones);
         }

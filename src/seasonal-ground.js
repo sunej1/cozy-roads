@@ -236,6 +236,7 @@ export class SeasonalGround {
     const slip = new Float32Array(count);
     geometry.setAttribute('leafMobility', new THREE.InstancedBufferAttribute(slip, 1));
     const mesh = new THREE.InstancedMesh(geometry, this.material, count);
+    mesh.matrixAutoUpdate = false; // Each leaf moves through its own instance matrix.
     // Views of the existing matrix buffer leave room for previous-frame transforms in the velocity pass.
     mesh.userData.leafUp = new THREE.InterleavedBufferAttribute(mesh.instanceMatrix, 3, 4);
     mesh.userData.leafForward = new THREE.InterleavedBufferAttribute(mesh.instanceMatrix, 3, 8);

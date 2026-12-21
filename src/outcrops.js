@@ -89,6 +89,7 @@ export function cliffOutcrops(world, tile, id, band, column, material) {
   }
   if (!matrices.length) return null;
   const mesh = new THREE.InstancedMesh(chip, material, matrices.length);
+  mesh.matrixAutoUpdate = false;
   const tint = new THREE.Color();
   matrices.forEach((matrix, i) => {
     mesh.setMatrixAt(i, matrix);

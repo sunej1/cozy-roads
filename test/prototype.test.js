@@ -1337,6 +1337,32 @@ test('the route climbs sustained mountain passes, crests between peaks and desce
   }
 });
 
+test('static scenery keeps its world placement across repeated passes and parent updates', async () => {
+  const { BoxGeometry, Matrix4 } = await import('three/webgpu');
+  const world = createWorld(275), scene = new Scene();
+  const view = {
+    scene, world, chunks: new Map(), terrainRevision: 0, waterStrips: new Map(),
+    water: {}, puddles: {}, rockModels: [], conifer: new BoxGeometry(),
+  };
+  WorldView.prototype.build.call(view, 2, 0, buildTerrain(world, 2));
+  WorldView.prototype.updateWater.call(view, 2, 2, 2);
+  const { chunk } = view.chunks.get('2:0'), river = view.waterStrips.get(2);
+  const objects = [chunk, ...chunk.children, river, ...river.children];
+  scene.matrixAutoUpdate = false;
+  scene.updateMatrixWorld();
+  const identity = new Matrix4();
+  for (const mesh of objects) {
+    assert.equal(mesh.matrixAutoUpdate, false);
+    assert.deepEqual(new Matrix4().compose(mesh.position, mesh.quaternion, mesh.scale), identity);
+    assert.deepEqual(mesh.matrixWorld, identity);
+  }
+  scene.position.set(11, 2, -4);
+  scene.updateMatrix();
+  scene.updateMatrixWorld();
+  scene.updateMatrixWorld();
+  for (const mesh of objects) assert.deepEqual(mesh.matrixWorld, scene.matrixWorld);
+});
+
 test('each nearby boulder has independent view and shadow bounds without duplicating its proxy', async () => {
   const { BoxGeometry, MeshBasicMaterial, Matrix4, Vector3 } = await import('three/webgpu');
   const world = createWorld(DEFAULT_SEED), material = new MeshBasicMaterial();
