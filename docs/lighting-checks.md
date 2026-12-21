@@ -54,3 +54,19 @@ Use seed `83472`, start `0`, spring at night, dry weather, Wayfarer, Cinematic, 
 Record at least 21 seconds. Immediately before tick 1920, the car should be off road near station 177.69 m, world X 131.17 m, heading 0.5091 radians and speed 14.45 m/s. Compare poses at 12-tick intervals through the turn. Small changes in steering duration can miss the dense part of the meadow even when both drives have the same speed and surface label.
 
 Inspect the stretch between ticks 1920 and 2040 separately. Log flower indices submitted in the main scene, GPU time spent reconstructing lighting, and the slowest 30 browser display intervals. Compare the same camera path across builds. Repeat with the session warmed up before attributing a change in sustained FPS to a shader.
+
+## Deep-water recovery check
+
+Use the Wayfarer. For winter dusk follow the sustained summer night inputs, starting with a left turn at tick 294. For the other five drives follow the dense spring meadow inputs, starting with a right turn at tick 294. Keep dry weather, Cinematic, Combined, FSR 1 Stabilized and frame generation off. Continue holding the throttle after the camera returns to the road. The positions below bracket the jump at 12-tick sampling intervals, measured before each physics step.
+
+| Season and light | Seed | Start (m) | Tick before | Tick after | World X before → after (m) |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| Summer dawn | 275 | 6570 | 864 | 876 | 4.86 → −28.57 |
+| Autumn day and night | 1001 | −6150 | 1272 | 1284 | 66.73 → 14.20 |
+| Summer day | 275 | 6330 | 2304 | 2316 | 35.55 → −9.86 |
+| Winter dusk | 50501 | 2950 | 2808 | 2820 | 116.98 → 204.20 |
+| Autumn dawn | 83472 | 6250 | 4176 | 4188 | −133.54 → −94.74 |
+
+Test autumn day and night separately. At tick 1272 both should have station −6026.39 m and speed 13.45 m/s. The input sequence puts the car at the same crossing with different lighting costs.
+
+Timestamp the position samples on the same clock as frame delivery. Separate the last frame in the water, the first roadside frame and the next two frames. Check for a gap overlapping the jump and measure the slowest 30 consecutive intervals across the approach and return. Include the jump in the route totals. Inspect real-time footage for missing geometry, stale reflections or shoreline history on the road. The HUD can show the recovery message for three seconds, so use the change in position to locate the cut.
