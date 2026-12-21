@@ -56,12 +56,7 @@ function trimCollapsed(group, radius, count = group.instanceMatrix.count) {
 // Planting transforms never change. The main camera can draw a compact
 // copy while the lake retains the whole patch and its original IDs.
 const plantViews = new WeakMap();
-// At either detail level a flower fits within 0.84 m of its root. The
-// largest neighbouring stem scales by 1.20 × 1.12. Track pressure only
-// shortens the growth axis and adds up to 0.28 m sideways. Wind adds
-// at most 0.36 m, leaving over 0.2 m of clearance.
-const flowerBound = new THREE.Sphere(new THREE.Vector3(), 2);
-const bladeBound = new THREE.Sphere();
+const bound = new THREE.Sphere();
 export function visibleMeadow(batch, view, layer) {
   if (!batch.visible || !batch.count || !view.intersectsObject(batch)) return;
   const blade = batch.material === bladeMaterial;
@@ -83,7 +78,6 @@ export function visibleMeadow(batch, view, layer) {
   const cx = Math.fround(meadowCenter.value.x), cz = Math.fround(meadowCenter.value.y);
   const range = blade ? bladeRange.value : meadowRange.value;
   const reach2 = (range.y + 0.01) ** 2;
-  const bound = blade ? bladeBound : flowerBound;
   let n = 0, first = Infinity, end = 0;
   for (let i = 0; i < batch.count; i++) {
     const m = i * 16;
@@ -91,16 +85,28 @@ export function visibleMeadow(batch, view, layer) {
     const d2 = (root.x - cx) ** 2 + (root.z - cz) ** 2;
     if (d2 > reach2) continue;
     if (blade) {
+      const fade = 1 - smooth(range.x, range.y, Math.sqrt(d2));
       // Local XZ radius < 0.82 m, Y in [-0.05, 0.65]. The first
       // and third matrix columns include the slope of the root plane.
       // Allow 0.22 m of sideways flattening plus a full gust. All
       // displacements fade together, including wind and track bend.
-      const fade = 1 - smooth(range.x, range.y, Math.sqrt(d2));
       const height = src[m + 5];
       const side = 0.82 * Math.sqrt(src[m] ** 2 + src[m + 2] ** 2) + 0.22 + 0.27 * height;
       const up = 0.82 * Math.sqrt(src[m + 1] ** 2 + src[m + 9] ** 2) + 0.39 * height;
       root.y += 0.3 * height * fade;
       bound.radius = Math.sqrt(side * side + up * up) * fade + 0.03;
+    } else {
+      // Both detail levels fit within 0.47 m of the middle of the stem.
+      // The sphere includes the root, so distance and shade can only
+      // contract the plant into it. Full pressure shortens the stem and
+      // adds at most 0.28 m sideways plus 22% of the usual gust.
+      const x = src[m + 4], y = src[m + 5], z = src[m + 6];
+      const scale = Math.sqrt(x * x + y * y + z * z);
+      root.x += x * 0.42;
+      root.y += y * 0.42;
+      root.z += z * 0.42;
+      const wind = 0.27 * scale;
+      bound.radius = 0.47 * scale + Math.max(wind, 0.28 + wind * 0.22) + 0.03;
     }
     if (!view.intersectsSphere(bound)) continue;
     if (ids[n] !== i) {

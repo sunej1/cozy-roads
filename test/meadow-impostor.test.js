@@ -163,20 +163,54 @@ test('return preparation leaves plants unchanged and spreads work over multiple 
   for (const geometry of levels) geometry.dispose();
 });
 
-test('near and distant flower shapes fit the root bound with wind and tire pressure', () => {
-  const maxScale = 1.2 * 1.12;
-  const maxWind = Math.hypot(0.84, 0.12, 0.54) * 1.005 * 0.26 * maxScale;
-  for (const kind of ['lupine', 'arnica', 'everlasting']) {
-    for (const far of [false, true]) {
-      const shape = wildflower(kind, far);
-      const p = shape.attributes.position;
-      for (let i = 0; i < p.count; i++) {
-        const point = new Vector3().fromBufferAttribute(p, i);
-        const reach = point.length() * maxScale + Math.max(0, point.y) * Math.hypot(0.22, 0.24) + maxWind;
-        assert.ok(reach < 1.9, kind + ' can cross the tested 1.9 m clearance');
+test('wind and track deformation stay inside the visible flower bounds at both detail levels', () => {
+  const center = meadowCenter.value.clone(), range = meadowRange.value.clone();
+  meadowCenter.value.set(0, 0);
+  meadowRange.value.set(8, 16);
+  try {
+    for (const kind of ['lupine', 'arnica', 'everlasting']) {
+      for (const far of [false, true]) {
+        const shape = wildflower(kind, far);
+        const batch = new InstancedMesh(shape, flowerMaterial, 1);
+        const scene = new Scene();
+        scene.add(batch);
+        const p = shape.attributes.position;
+        const point = new Vector3();
+        for (const scale of [0.92 * 0.86 ** 2, 1.20 * 1.12]) {
+          const gust = Math.hypot(1, 0.12) * 1.005 * 0.26 * scale;
+          for (const [x, fade] of [[0, 1], [12, 0.5], [16, 0]]) {
+            const transform = new Matrix4().makeRotationZ(0.045).multiply(new Matrix4().makeRotationX(-0.07));
+            transform.scale(new Vector3(scale, scale, scale)).setPosition(x, 0, 0);
+            batch.setMatrixAt(0, transform);
+            let bound;
+            visibleMeadow(batch, {
+              intersectsObject: () => true,
+              intersectsSphere: sphere => { bound = sphere.clone(); return true; },
+            }, 5);
+            assert.ok(bound.radius < 1.06);
+            // With uniform planting scale the local distance is invariant to
+            // rotation. Bound sideways pressure and wind in any direction.
+            // Intermediate pressure and canopy shade interpolate these extremes.
+            assert.ok(bound.containsPoint(new Vector3(x, 0, 0)));
+            for (let i = 0; i < p.count; i++) {
+              for (const pressure of [0, 1]) {
+                point.fromBufferAttribute(p, i);
+                const tip = Math.max(0, point.y) * pressure;
+                point.y -= 0.97 * tip;
+                point.multiplyScalar(fade).applyMatrix4(transform);
+                const offset = tip * Math.hypot(0.22, 0.24) + gust * (1 - 0.78 * pressure);
+                assert.ok(point.distanceTo(bound.center) + offset * fade <= bound.radius, kind);
+              }
+            }
+          }
+        }
+        batch.dispose();
+        shape.dispose();
       }
-      shape.dispose();
     }
+  } finally {
+    meadowCenter.value.copy(center);
+    meadowRange.value.copy(range);
   }
 });
 
@@ -241,7 +275,7 @@ test('flower culling keeps bent edge stems and leaves the full patch available f
   const scene = new Scene(), meadow = new Meadow(scene, { seed: 42 }, () => 0);
   const geometry = new PlaneGeometry();
   const batch = new InstancedMesh(geometry, flowerMaterial, 5);
-  const roots = [-10, -1.9, 5, 20, 4];
+  const roots = [-10, -0.65, 5, 20, 4];
   roots.forEach((x, i) => batch.setMatrixAt(i, new Matrix4().makeTranslation(x, 0, -3)));
   batch.computeBoundingSphere();
   batch.receiveShadow = true;
@@ -257,14 +291,14 @@ test('flower culling keeps bent edge stems and leaves the full patch available f
     }, 5);
     const { copy } = show(0);
     const drawn = () => Array.from({ length: copy.count }, (_, i) => copy.instanceMatrix.array[i * 16 + 12]);
-    assert.deepEqual(drawn(), [Math.fround(-1.9), 5, 4]);
+    assert.deepEqual(drawn(), [Math.fround(-0.65), 5, 4]);
     assert.equal(copy.layers.mask, 1 << 5);
     assert.ok(copy.visible && copy.receiveShadow);
     const version = copy.instanceMatrix.version;
     show(0);
     assert.equal(copy.instanceMatrix.version, version);
     copy.instanceMatrix.clearUpdateRanges();
-    show(6.5);
+    show(5.5);
     assert.deepEqual(copy.instanceMatrix.updateRanges, [{ start: 0, count: 16 }]);
     assert.deepEqual(drawn(), [5]);
     show(9);
@@ -273,7 +307,7 @@ test('flower culling keeps bent edge stems and leaves the full patch available f
     assert.equal(show(-40), undefined);
     assert.ok(!copy.visible);
     show(0);
-    assert.deepEqual(drawn(), [Math.fround(-1.9), 5, 20, 4]);
+    assert.deepEqual(drawn(), [Math.fround(-0.65), 5, 20, 4]);
     assert.equal(batch.count, roots.length);
     assert.deepEqual(batch.instanceMatrix.array, original);
     let released = false;
