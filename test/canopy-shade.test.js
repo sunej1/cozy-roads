@@ -31,6 +31,32 @@ test('a taller crown hides less diffuse sky without changing litter or grass', (
   assert.ok(overlapping > shade && overlapping < shade * 2);
 });
 
+test('clipping a tilted crown preserves every rounded sky level and the cover at its trunk', () => {
+  const field = canopyShade(), map = shadeTexture(field);
+  const matrix = new Matrix4().makeScale(1, 2, 1).setPosition(0.625, 0, 0.625);
+  matrix.elements[4] = 1.25;
+  matrix.elements[6] = -0.625;
+  const trees = { count: 1, instanceMatrix: { array: matrix.elements } };
+  field.update({ x: 0, s: 0 }, [{ id: 0, trees, broadleaves: [] }], 1);
+  const { data, width } = map.image;
+  const radius = 2.4 / 1.25;
+  const area = (8 / 1.25) ** 2 + radius ** 2;
+  const peak = 0.84 * radius ** 2 / area;
+  // The trunk is centered on texel (0, 0). Its crown points to (4, -2).
+  let faint = 0;
+  for (let y = -20; y <= 20; y++) {
+    for (let x = -20; x <= 20; x++) {
+      const index = 2 * ((width / 2 + y) * width + width / 2 + x);
+      const d2 = ((x - 4) ** 2 + (y + 2) ** 2) / area;
+      const value = Math.round(255 * peak * Math.max(0, 1 / (1 + d2) ** 2 - 0.04) / 0.96);
+      if (value === 1) faint++;
+      assert.equal(data[index + 1], value);
+      if (!x && !y) assert.equal(data[index], Math.round(255 * 0.72));
+    }
+  }
+  assert.ok(faint > 0);
+});
+
 test('recentering preserves both masks on exactly the same world texels', () => {
   const field = firField(1);
   const patch = (read, dx, dz) => Array.from({length: 17 * 17}, (_, n) =>

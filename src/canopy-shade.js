@@ -98,31 +98,47 @@ export function canopyShade() {
           const peak = (broadleaf ? 0.62 : 0.84) * r * r / area;
           if (u + extent < 0 || u - extent >= SIZE || v + extent < 0 || v - extent >= SIZE) continue;
           if (reuse && u - extent >= left && u + extent < right && v - extent >= top && v + extent < bottom) continue;
+          // Solve 255 * peak * falloff = 0.5. Beyond that radius even
+          // an empty sky mask rounds the contribution to zero.
+          const reach2 = area * (1 / Math.sqrt(0.04 + 0.5 * 0.96 / (255 * peak)) - 1);
           const first = Math.max(0, Math.ceil(u - extent)), last = Math.min(SIZE - 1, u + extent);
           for (let j = Math.max(0, Math.ceil(v - extent)); j <= Math.min(SIZE - 1, v + extent); j++) {
             // Each shared row exposes only one strip, even on a diagonal shift.
             const shared = reuse && j >= top && j < bottom;
             const lo = shared && !left ? Math.max(first, right) : first;
             const hi = shared && left ? Math.min(last, left - 1) : last;
-            for (let k = lo; k <= hi; k++) {
-              const index = (j * SIZE + k) * 2;
-              const d2 = ((k - cx) ** 2 + (j - cz) ** 2) / area;
-              if (d2 < 4) {
+            if (lo > hi) continue;
+            const vertical = (j - cz) ** 2;
+            if (vertical <= reach2) {
+              const span = Math.sqrt(reach2 - vertical);
+              const end = Math.min(hi, Math.ceil(cx + span));
+              for (let k = Math.max(lo, Math.floor(cx - span)); k <= end; k++) {
+                const index = (j * SIZE + k) * 2 + 1;
+                const d2 = ((k - cx) ** 2 + vertical) / area;
+                if (d2 >= 4) continue;
                 const falloff = (1 / (1 + d2) ** 2 - 0.04) / 0.96;
-                data[index + 1] += Math.round((255 - data[index + 1]) * peak * falloff);
+                data[index] += Math.round((255 - data[index]) * peak * falloff);
               }
-              if (Math.abs(k - u) > radius || Math.abs(j - v) > radius) continue;
-              const dx = (k - u) / radius, dz = (j - v) / radius;
+            }
+            // Ground cover uses the trunk center even for a tilted crown.
+            if (Math.abs(j - v) > radius) continue;
+            const dz = (j - v) / radius;
+            const end = Math.min(hi, u + radius);
+            for (let k = Math.max(lo, Math.ceil(u - radius)); k <= end; k++) {
+              const index = (j * SIZE + k) * 2;
+              const dx = (k - u) / radius;
               let weight;
               if (broadleaf) {
                 // Broken aspen crowns leave dappled openings between branch clusters.
                 const a = 1 - 2.3 * ((dx - lobeX) ** 2 + (dz - lobeZ) ** 2);
                 const b = 0.85 - 2.0 * ((dx + lobeX) ** 2 + (dz + lobeZ) ** 2);
+                if (a <= 0 && b <= 0) continue;
                 const dapple = noise((x / STEP + k) * 0.61, (z / STEP + j) * 0.61);
                 weight = Math.max(0, a, b) * (0.57 + 0.43 * dapple);
               } else {
                 // Keep humus close to the trunk, with irregular edges instead
                 // of a uniform dark ring extending past the lowest branches.
+                if ((dx * dx + dz * dz) * 1.35 >= 1) continue;
                 const grain = noise((x / STEP + k) * 0.7, (z / STEP + j) * 0.7);
                 weight = Math.max(0, 1 - (dx * dx + dz * dz) * (1.35 + grain * 1.6));
               }
