@@ -165,6 +165,21 @@ test('shoreline prefetch keeps the same leaf placement, LOD and gust origin on r
   }
   assert.equal(scene.children.length, 0);
   const prepared = new Map(ground.returnBeds);
+  const tiles = [...prepared.values()].map(b => b.mesh).filter(Boolean);
+  for (const tile of tiles) {
+    const count = tile.count;
+    const restore = ground.warmReturn();
+    assert.deepEqual(scene.children, [tile]);
+    assert.equal(tile.count, 0);
+    assert.equal(tile.frustumCulled, false);
+    assert.equal(tile.geometry, tile.userData.far);
+    restore(true);
+    assert.equal(tile.parent, null);
+    assert.equal(tile.geometry, tile.userData.near);
+    assert.equal(tile.count, count);
+    assert.equal(tile.frustumCulled, true);
+  }
+  assert.equal(ground.warmReturn(), undefined);
   for (const instance of [ground, cold]) {
     instance.windTravel.value = 3;
     instance.leafTime.value = 5;
@@ -390,6 +405,23 @@ test('water recovery prefetch preserves placement, activation order and gust tim
   assert.equal(ground.cells.size, 0);
   assert.equal(ground.distantCrowns.length, 2);
   const staged = new Map(ground.preparedLitter);
+  const meshes = [...staged.values()].map(({ cell }) => cell.mesh);
+  const counts = meshes.map(mesh => mesh.count);
+  // An interrupted draw must restore both meshes and allow another try.
+  for (const rendered of [false, true]) {
+    const restore = ground.warmReturn();
+    for (const mesh of meshes) {
+      assert.equal(mesh.parent, scene);
+      assert.equal(mesh.count, 0);
+      assert.equal(mesh.frustumCulled, false);
+    }
+    assert.equal(ground.cells.size, 0);
+    restore(rendered);
+    assert.equal(scene.children.length, 0);
+    assert.deepEqual(meshes.map(mesh => mesh.count), counts);
+    assert.ok(meshes.every(mesh => mesh.frustumCulled));
+  }
+  assert.equal(ground.warmReturn(), undefined);
   for (const instance of [ground, cold]) {
     instance.windTravel.value = 6;
     instance.leafTime.value = 2;

@@ -530,6 +530,40 @@ export class SeasonalGround {
     }
   }
 
+  // A return to the road may expose dozens of new litter meshes on one
+  // frame. Let Three allocate their instance buffers and bindings a few
+  // at a time, without drawing any leaves or activating their simulation.
+  warmReturn() {
+    if (!this.preparedLitter.size && !this.returnBeds.size) return;
+    const staged = [];
+    const stage = mesh => {
+      if (!mesh || mesh.parent || !mesh.frustumCulled || mesh.userData.uploaded) return false;
+      staged.push([mesh, mesh.count, mesh.geometry]);
+      mesh.count = 0;
+      mesh.frustumCulled = false;
+      if (mesh.userData.far) mesh.geometry = mesh.userData.far;
+      this.scene.add(mesh);
+      return true;
+    };
+    for (const { mesh } of this.returnBeds.values()) {
+      if (stage(mesh)) break;
+    }
+    let remaining = 2;
+    for (const { cell } of this.preparedLitter.values()) {
+      if (stage(cell.mesh) && !--remaining) break;
+    }
+    if (!staged.length) return;
+    return rendered => {
+      for (const [mesh, count, geometry] of staged) {
+        mesh.removeFromParent();
+        mesh.geometry = geometry;
+        mesh.count = count;
+        mesh.frustumCulled = true;
+        if (rendered) mesh.userData.uploaded = true;
+      }
+    };
+  }
+
   clearReturnBeds() {
     for (const { mesh } of this.returnBeds.values()) this.removeBed(mesh);
     this.returnBeds.clear();
