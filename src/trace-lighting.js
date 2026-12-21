@@ -655,7 +655,8 @@ export function makeTraceLighting(renderer, scene, camera, landscape, requestFra
     return mix(vec3(diffuseColor.a), vec3(pane.z, paneGloss(cosine, pane.x), pane.y.oneMinus()), edge);
   }, 'vec3')();
   const lensHeight = uniform(0), plate = uniform(new Vector4());
-  const glossWeight = r => smoothstep(0.55, 0.82, r).oneMinus();
+  const glossEnd = 0.82;
+  const glossWeight = r => smoothstep(0.55, glossEnd, r).oneMinus();
   // At high roughness part of the probe remains in the base colour.
   // Share the cosine visibility rays with that broad reflection. Leave
   // a small tail for directions outside the cosine lobe at grazing angles.
@@ -714,6 +715,12 @@ export function makeTraceLighting(renderer, scene, camera, landscape, requestFra
       mix(smoothstep(0.06, 0.35, cosine.abs()).mul(0.28), float(0.15), smoothstep(0.47, 0.64, r)));
   const withoutProbe = Fn((_, { material }) => {
     if (!physical(material)) return output;
+    // Geometry roughness can only raise the grass minimum. Above the end
+    // of the gloss ramp the entire sky reflection stays in the base pass.
+    if (material.userData.traceBlade && material.roughnessNode?.isConstNode &&
+        material.roughnessNode.value >= glossEnd && !material.clearcoat) {
+      return vec4(output.rgb.max(0), output.a);
+    }
     let probe = specularSky.mul(glossWeight(roughness));
     if (material.clearcoat > 0) probe = probe.mul(coatTransmission()).add(coatSky.mul(clearcoat));
     const edge = traceCoverage(positionWorld.sub(center), landscape).mul(landscape.traceEnabled);
