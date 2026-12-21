@@ -125,6 +125,26 @@ test('the new verge scatter preserves the original lane positions and doubles ed
   assert.ok(leaves.filter(l => Math.abs(l.x) >= 3.4 && Math.abs(l.x) < 4.4).length >= 2 * 62);
 });
 
+test('leaf patches use the road center at each sample station on a bend', () => {
+  const woods = { ...world, section: s => ({ s }), aspenWoodsCenter: () => 16,
+    centerX: s => 0.03 * s * s - 0.6 * s };
+  let samples = 0;
+  const bank = (s, x, offset = x - woods.centerX(s)) => {
+    assert.equal(offset, x - woods.centerX(s));
+    samples++;
+    return 2 + 0.1 * offset;
+  };
+  const ground = new SeasonalGround(new THREE.Scene(), woods, bank);
+  const bed = ground.plantBed(0, 2);
+  const tree = ground.plantWoodsLitter(9, -16, 9 - woods.centerX(16), 1, 2, 1, new THREE.Color(), 57);
+  assert.ok(bed.count > 0 && tree.leaves.length > 0);
+  assert.ok(samples > bed.count);
+  for (const [i, leaf] of tree.leaves.entries()) {
+    const mobility = ground.groundSlip(i, leaf.x, leaf.z);
+    assert.equal(tree.mesh.geometry.attributes.leafMobility.getX(i), Math.fround(mobility));
+  }
+});
+
 test('streamed bed blades follow the bank, share the gust material and thin into the distance', () => {
   const woods = { ...world, section: s => ({s}), aspenWoodsCenter: () => 16 };
   const bank = (s, x) => 1 + x * 0.12 + s * 0.05;

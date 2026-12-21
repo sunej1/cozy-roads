@@ -215,15 +215,15 @@ export class SeasonalGround {
     this.puffs.frustumCulled = false;
   }
 
-  floor(x, z) {
-    const lateral = x - this.world.centerX(-z);
+  floor(x, z, center = this.world.centerX(-z)) {
+    const lateral = x - center;
     if (Math.abs(lateral) < ROAD_EDGE)
       return this.world.roadHeight(-z, lateral) + 0.07;
     return this.height(-z, x, lateral) + 0.015;
   }
 
-  groundSlip(i, x, z) {
-    const verge = Math.abs(x - this.world.centerX(-z)) - ROAD_EDGE;
+  groundSlip(i, x, z, center = this.world.centerX(-z)) {
+    const verge = Math.abs(x - center) - ROAD_EDGE;
     const exposure = smooth(1, 11, verge);
     const rank = (i * 47 + 53) % 101;
     return rank < 66 - 43 * exposure ? 0 : (0.11 + rank * 0.003) * (0.43 + 0.57 * exposure);
@@ -265,13 +265,14 @@ export class SeasonalGround {
         + curl * Math.sin(along / (3 * breadth)) * breadth;
       const px = x + windX * along - windZ * across;
       const pz = z + windZ * along + windX * across;
-      const y = this.floor(px, pz);
+      const center = this.world.centerX(-pz);
+      const y = this.floor(px, pz, center);
       if (this.world.belowWaterMargin(-pz, px, y, 0.03)) continue;
       const leaf = { x: px, y, z: pz, yaw: random() * 2 * Math.PI, scale: 0.65 + random() * 0.65,
         phase: random() * 2 * Math.PI, vx: 0, vy: 0, vz: 0, tilt: 0, spin: 0, airborne: false,
         sliding: false, wake: 0, wakeX: 0, wakeZ: 0, wakeCurl: 0 };
-      this.settle(leaf, y);
-      this.plantBlade(mesh, leaves.length, leaf);
+      this.settle(leaf, y, center);
+      this.plantBlade(mesh, leaves.length, leaf, center);
       mesh.setColorAt(leaves.length, tint.copy(crownTint).multiplyScalar(0.67 + random() * 0.32));
       leaves.push(leaf);
     }
@@ -414,9 +415,9 @@ export class SeasonalGround {
         : road ? ROAD_EDGE * (1 - random() ** 1.65 * 1.26)
         : ROAD_EDGE + 0.45 + Math.abs(Math.abs(lateral) - ROAD_EDGE + (random() - random()) * 7 * breadth);
       const x0 = edge + Math.sign(lateral) * offset;
-      const y0 = this.floor(x0, z0);
+      const y0 = this.floor(x0, z0, edge);
       if (this.world.belowWaterMargin(-z0, x0, y0, 0.06)) continue;
-      const slopeX = (y0 - this.floor(x0 + 0.12, z0)) / 0.12;
+      const slopeX = (y0 - this.floor(x0 + 0.12, z0, edge)) / 0.12;
       const slopeZ = (y0 - this.floor(x0, z0 + 0.12)) / 0.12;
       // Leaves in a small drift share a tangent plane and rest partly on top of one another.
       for (let layer = 0; layer < (road ? 1 : 5); layer++) {
@@ -428,7 +429,7 @@ export class SeasonalGround {
           vx: 0, vy: 0, vz: 0, spin: 0, airborne: false,
           sliding: false, wake: 0, wakeX: 0, wakeZ: 0, wakeCurl: 0 };
         if (verge) leaf.scale *= 1.2;
-        this.plantBlade(mesh, leaves.length, leaf);
+        this.plantBlade(mesh, leaves.length, leaf, layer ? undefined : edge);
         mesh.setColorAt(leaves.length, tint.copy(crownTint).multiplyScalar(0.59 + random() * 0.37));
         leaves.push(leaf);
       }
@@ -450,13 +451,13 @@ export class SeasonalGround {
       // Visit a shuffled half-meter grid so a shorter instance prefix still covers the whole tile.
       const square = (i * 101) % drifts, row = rows[Math.floor(square / DRIFTS_PER_SIDE)];
       const x = cx * BED_SIZE + ((square % DRIFTS_PER_SIDE) + random()) * spacing;
-      const s = row.s + (random() - 0.5) * spacing, offset = x - this.world.centerX(s);
+      const s = row.s + (random() - 0.5) * spacing, road = this.world.centerX(s), offset = x - road;
       const shoulder = Math.abs(offset) - ROAD_EDGE;
       if (random() >= woodsFloor(s, center, offset) * smooth(0.02, 0.8, shoulder)
           || this.world.shoreDistance(row, offset) > -1) continue;
-      const y = this.height(s, x);
+      const y = this.height(s, x, offset);
       if (this.world.belowWaterMargin(s, x, y, 0.07)) continue;
-      blade.slopeX = (y - this.height(s, x + 0.15)) / 0.15;
+      blade.slopeX = (y - this.height(s, x + 0.15, x + 0.15 - road)) / 0.15;
       blade.slopeZ = (y - this.height(s - 0.15, x)) / 0.15;
       if (Math.hypot(blade.slopeX, blade.slopeZ) > 1.25) continue;
       if (!mesh) {
@@ -472,13 +473,15 @@ export class SeasonalGround {
       color.setRGB(1.3 + warmth * 0.55, 0.22 + warmth * 0.78, 0.11 + warmth * 0.16);
       for (let layer = 0; layer < BLADES_PER_DRIFT; layer++) {
         const dx = (random() - 0.5) * 0.53, dz = (random() - 0.5) * 0.53;
-        if (shoulder < 0.5 && Math.abs(x + dx - this.world.centerX(s - dz)) < ROAD_EDGE) continue;
+        const center = this.world.centerX(s - dz);
+        const lateral = x + dx - center;
+        if (shoulder < 0.5 && Math.abs(lateral) < ROAD_EDGE) continue;
         blade.x = x + dx; blade.z = -s + dz;
-        blade.y = this.height(-blade.z, blade.x) + 0.008 + layer * 0.003;
+        blade.y = this.height(-blade.z, blade.x, lateral) + 0.008 + layer * 0.003;
         blade.yaw = random() * 2 * Math.PI;
         blade.tilt = (random() - 0.45) * 0.32;
         blade.scale = 1.22 + random() * 0.85;
-        this.plantBlade(mesh, count, blade);
+        this.plantBlade(mesh, count, blade, center);
         mesh.setColorAt(count++, tint.copy(color).multiplyScalar(0.49 + random() * 0.43));
       }
     }
@@ -728,18 +731,18 @@ export class SeasonalGround {
     cell.active.add(i);
   }
 
-  settle(leaf, y) {
+  settle(leaf, y, center) {
     leaf.wakeCurl = 0;
     leaf.airborne = false;
     leaf.sliding = false;
     leaf.y = y;
     leaf.tilt = 0;
-    leaf.slopeX = (y - this.floor(leaf.x + 0.12, leaf.z)) / 0.12;
+    leaf.slopeX = (y - this.floor(leaf.x + 0.12, leaf.z, center)) / 0.12;
     leaf.slopeZ = (y - this.floor(leaf.x, leaf.z + 0.12)) / 0.12;
   }
 
-  plantBlade(mesh, i, leaf) {
-    mesh.geometry.attributes.leafMobility.setX(i, this.groundSlip(i, leaf.x, leaf.z));
+  plantBlade(mesh, i, leaf, center) {
+    mesh.geometry.attributes.leafMobility.setX(i, this.groundSlip(i, leaf.x, leaf.z, center));
     this.place(mesh, i, leaf);
   }
 
