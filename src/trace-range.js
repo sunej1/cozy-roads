@@ -23,10 +23,15 @@ export function followTraceBounds(lo, hi, center, forecast, eye, dt, moving) {
   for (const axis of axes) {
     const near = Math.max(center[axis], forecast[axis]) - TRACE_RADIUS;
     const far = Math.min(center[axis], forecast[axis]) + TRACE_RADIUS;
-    // Preserve the nearest 14 m, plus the fade width, even during a
-    // sudden reversal or a very early forecast.
-    lo[axis] = Math.min(advance(lo[axis], near), eye[axis] - (14 + fadeWidth));
-    hi[axis] = Math.max(advance(hi[axis], far), eye[axis] + (14 + fadeWidth));
+    // Protect the nearest 14 m during a reversal, but only where the
+    // current bake reaches. A water recovery can put the camera near
+    // its edge. Clamping after advance would reveal the missing strip
+    // all at once on upload instead of at the usual transition speed.
+    const guard = 14 + fadeWidth;
+    const start = Math.max(center[axis] - TRACE_RADIUS, eye[axis] - guard);
+    const end = Math.min(center[axis] + TRACE_RADIUS, eye[axis] + guard);
+    lo[axis] = advance(lo[axis], Math.min(near, start));
+    hi[axis] = advance(hi[axis], Math.max(far, end));
   }
 }
 

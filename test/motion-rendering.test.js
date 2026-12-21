@@ -464,6 +464,25 @@ test('a pending cache retreats on one side and waits for upload to expand on the
   assert.deepEqual(hi, new Vector3(64.5, 62, 46));
 });
 
+test('a camera cut near the edge of a bake waits for data and reveals it gradually', () => {
+  // Mirror the same recovery across the two lateral faces of the cache.
+  for (const sign of [-1, 1]) {
+    const current = new Vector3(sign * 48, 0, 6000), next = new Vector3(sign * 16, 16, 6016);
+    const eye = new Vector3(sign * 12.8, 10.7, 6019.8);
+    const lo = new Vector3(), hi = new Vector3();
+    const reach = () => sign === 1 ? -lo.x : hi.x;
+    followTraceBounds(lo, hi, current, current, eye, NaN, true);
+    for (let i = 0; i < 8; i++) {
+      followTraceBounds(lo, hi, current, next, eye, 1/40, true);
+      assert.equal(reach(), 14);
+    }
+    for (let i = 1; i <= 20; i++) {
+      followTraceBounds(lo, hi, next, next, eye, 1/40, true);
+      assert.equal(reach(), Math.min(46, 14 + 75 * i / 40));
+    }
+  }
+});
+
 test('cache transitions follow elapsed time and protect the camera during a reversal', () => {
   const eye = new Vector3(), next = new Vector3(-64, 0, 64);
   const follow = rate => {
