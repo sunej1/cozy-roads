@@ -71,6 +71,9 @@ const BED_RANGE = 22;
 const DRIFTS_PER_SIDE = 16;
 const BLADES_PER_DRIFT = 10;
 const CROWN_SLOTS = 32;
+const LITTER_BATCH = 568; // 172 road leaves, 60 five-leaf piles and 96 edge leaves.
+const litterSlots = cell => cell.mesh.instanceMatrix.count - CROWN_SLOTS > LITTER_BATCH ? 2 : 1;
+const wildLeafCount = breadth => Math.round(420 * breadth * breadth);
 const GUST_WAVES = 4;
 const AIR_SPEED = 8; // Matches the moving fronts in forest.js, in meters per second.
 const CROWN_RANGE = 115;
@@ -244,9 +247,9 @@ export class SeasonalGround {
 
   // Initialize the motion fields on both kinds of litter so a gust or
   // passing tire can lift a whole drift without changing object shapes.
-  plant(x, z, breadth, crownTint, seed) {
+  plant(x, z, breadth, crownTint, seed, detached = false) {
     const random = randomFor(seed);
-    const count = Math.round(420 * breadth * breadth);
+    const count = wildLeafCount(breadth);
     const mesh = this.litterMesh(count + CROWN_SLOTS);
     const leaves = [];
     const drift = windAngle + (random() - 0.5) * 0.8;
@@ -273,7 +276,7 @@ export class SeasonalGround {
     }
     mesh.count = leaves.length;
     mesh.receiveShadow = true;
-    this.scene.add(mesh);
+    if (!detached) this.scene.add(mesh);
     return { mesh, leaves, x, z };
   }
 
@@ -328,19 +331,20 @@ export class SeasonalGround {
     mesh.dispose();
   }
 
-  plantTreeLitter({ aspens, i, x, z, id, band, species }, detached = false) {
+  plantTreeLitter({ aspens, i, x, z, id, band, species }, capacity) {
+    const detached = capacity !== undefined;
     const m = aspens.instanceMatrix.array, offset = i * 16;
     const inWoods = woodsDensity(-z, this.world.aspenWoodsCenter?.(-z)) > 0.08;
     const lateral = x - this.world.centerX(-z);
     const woods = inWoods && Math.abs(lateral) < WOODS_OUTER_WIDTH;
-    if (detached && !woods) return;
     const breadth = Math.hypot(m[offset], m[offset + 1], m[offset + 2]) * (aspens.geometry.userData.crownRadius ?? 3.5) / 3.5;
+    if (detached && !woods && wildLeafCount(breadth) > capacity) return;
     const crownTint = new THREE.Color();
     aspens.getColorAt(i, crownTint);
     const seed = this.world.seed ^ Math.imul(id + 17, 73856093) ^ Math.imul(band, 19349663) ^ Math.imul(i, 15731) ^ Math.imul(species, 73571);
     const cell = woods
       ? this.plantWoodsLitter(x, z, lateral, breadth, m[offset + 13], m[offset + 5], crownTint, seed, detached)
-      : this.plant(x, z, breadth, crownTint, seed);
+      : this.plant(x, z, breadth, crownTint, seed, detached);
     cell.active = new Set();
     cell.nextDrop = 0;
     if (cell.leaves.length && aspens.geometry.userData.crownCenters?.length) {
@@ -362,23 +366,30 @@ export class SeasonalGround {
   // Generate roadside litter during shallow-water crossings without
   // joining the gust or tire simulation until the camera returns.
   // Activation still follows the original eight-metre grid and tree order.
-  prepareLitter(x, s) {
-    let budget = 2;
+  prepareLitter(x, s, carX) {
+    let reserved = 0;
     for (const [key, { cell }] of this.preparedLitter) {
-      if (Math.hypot(cell.x - x, cell.z + s) < LITTER_RANGE + BED_SIZE) continue;
+      if (Math.hypot(cell.x - x, cell.z + s) < LITTER_RANGE + BED_SIZE) {
+        reserved += litterSlots(cell);
+        continue;
+      }
       this.removeLitter(cell);
       this.preparedLitter.delete(key);
     }
-    // Limit speculative storage to 48 batches of at most 568 resting leaves.
+    // Reserve at most 48 woodland batches, preparing up to two per frame.
+    // A large wild aspen uses two slots and scatters up to 32 m from
+    // its trunk. Stay within the nearest loaded outcrop columns.
+    let budget = Math.min(2, 48 - reserved);
     for (const crown of this.distantCrowns) {
-      if (this.preparedLitter.size >= 48 || !budget) break;
+      if (!budget) break;
       if ((crown.x - x) ** 2 + (crown.z + s) ** 2 > LITTER_RANGE ** 2) continue;
       const tree = crown.key + '/' + crown.species + '/' + crown.i;
       if (this.preparedLitter.has(tree)) continue;
-      const cell = this.plantTreeLitter(crown, true);
+      const slots = Math.abs(crown.x - carX) > CHUNK_LENGTH - 32 ? 1 : budget;
+      const cell = this.plantTreeLitter(crown, slots * LITTER_BATCH);
       if (cell) {
         this.preparedLitter.set(tree, { aspens: crown.aspens, cell });
-        budget--;
+        budget -= litterSlots(cell);
       }
     }
   }
@@ -491,7 +502,7 @@ export class SeasonalGround {
       this.clearReturnBeds();
       return;
     }
-    this.prepareLitter(lane, car.s);
+    this.prepareLitter(lane, car.s, car.x);
     const reach = BED_RANGE + BED_SIZE;
     let next, nearest = reach;
     for (const [key, bed] of this.returnBeds) {

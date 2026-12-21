@@ -412,6 +412,42 @@ test('water recovery prefetch preserves placement, activation order and gust tim
   cold.clear();
 });
 
+test('wild aspen prefetch respects the batch budget and preserves a sloped shoreline', () => {
+  const bank = { ...world, aspenWoodsCenter: () => null, waterLevel: () => 0 };
+  const height = (s, x) => (x - 12) * 0.03 + (s - 15) * 0.02;
+  const chunks = aspenGrove(), batch = chunks.get('0:0').broadleaves[0];
+  batch.geometry.userData.crownCenters = [new THREE.Vector3(0, 6, 0)];
+  batch.setMatrixAt(1, new THREE.Matrix4().makeScale(1.5, 1, 1.5).setPosition(9, 1, -16));
+  const ground = new SeasonalGround(new THREE.Scene(), bank, height);
+  const cold = new SeasonalGround(new THREE.Scene(), bank, height);
+  const car = { x: 54, s: 15 };
+  ground.updateAspens(car, chunks, 1);
+  ground.prepareReturn(car, chunks);
+  assert.deepEqual([...ground.preparedLitter.keys()], ['0:0/0/0']);
+  const { cell } = ground.preparedLitter.get('0:0/0/0');
+  assert.equal(cell.mesh.parent, null);
+  assert.ok(cell.leaves.length > 0 && cell.leaves.length < 420);
+  ground.prepareReturn(car, chunks);
+  const second = ground.preparedLitter.get('0:0/0/1').cell;
+  assert.equal(second.mesh.parent, null);
+  for (const instance of [ground, cold]) {
+    instance.windTravel.value = 5;
+    instance.leafTime.value = 3;
+    instance.updateAspens({ x: 3, s: 15 }, chunks, 2);
+  }
+  assert.equal(ground.cells.get('0:0/0/0'), cell);
+  assert.equal(ground.cells.get('0:0/0/1'), second);
+  assert.deepEqual(second.leaves, cold.cells.get('0:0/0/1').leaves);
+  const other = cold.cells.get('0:0/0/0');
+  assert.deepEqual(cell.leaves, other.leaves);
+  assert.deepEqual(cell.mesh.instanceMatrix.array, other.mesh.instanceMatrix.array);
+  assert.deepEqual(cell.mesh.instanceColor.array, other.mesh.instanceColor.array);
+  assert.equal(cell.mesh.userData.windOrigin, 5);
+  assert.equal(cell.mesh.userData.windTime, 3);
+  ground.clear();
+  cold.clear();
+});
+
 test('obsolete litter is discarded on tree replacement, leaving shallow water and reset', () => {
   const woods = { ...world, section: s => ({ s }), waterLevel: () => 0, aspenWoodsCenter: () => 15 };
   const ground = new SeasonalGround(new THREE.Scene(), woods, () => 1);
