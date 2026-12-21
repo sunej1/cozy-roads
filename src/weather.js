@@ -225,6 +225,7 @@ export class Weather {
       const result = vec4(base).toVar();
       const transmission = this.transmission;
       transmission.assign(1);
+      if (context.clearAir) return result;
       If(this.fog.greaterThan(0), () => {
         const ray = positionWorld.sub(cameraPosition).toVar();
         const length = ray.length().min(FOG_RANGE).toVar();

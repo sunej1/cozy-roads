@@ -877,7 +877,7 @@ export function makeTraceLighting(renderer, scene, camera, landscape, requestFra
   // Cast toward the receiving surface, omitting the chassis that houses each lamp.
   // Rays stop just before the receiver to avoid a road face blocking its own light.
   const beams = temporal ? beamDepths(mesh, landscape.weather, center) : null;
-  const beamQuery = traceFunction(([beam, source, offset]) => {
+  const beamQuery = traceFunction(([beam, source, offset], builder) => {
     const result = float(beam).toVar();
     const local = source.sub(center).toVar();
     const distance = offset.length().toVar();
@@ -898,6 +898,7 @@ export function makeTraceLighting(renderer, scene, camera, landscape, requestFra
       } else exact();
       result.mulAssign(blocker.mul(coverage).oneMinus());
     });
+    if (builder.context.clearAir) return result;
     If(landscape.weather.fog.greaterThan(0).and(result.greaterThan(0.0001)), () => {
       const densityAt = p => landscape.weather.mistAt(p, landscape.clouds.volume).density;
       result.mulAssign(fogTransmission(source, offset, densityAt, landscape.traceMotion.greaterThan(0).and(distance.lessThan(24)).select(int(4), int(8))));
@@ -1005,11 +1006,13 @@ export function makeTraceLighting(renderer, scene, camera, landscape, requestFra
         // Test the actual incident light before the 24-step light path.
         // The camera path and the headlamps remain independent.
         incident = incident.toVar();
-        const direct = float(1).toVar();
-        If(landscape.weather.fog.greaterThan(0).and(incident.rgb.greaterThan(vec3(0)).any()), () => {
-          direct.assign(sunDepth(positionWorld).negate().exp());
-        });
-        incident = incident.mul(direct);
+        if (!builder.context.clearAir) {
+          const direct = float(1).toVar();
+          If(landscape.weather.fog.greaterThan(0).and(incident.rgb.greaterThan(vec3(0)).any()), () => {
+            direct.assign(sunDepth(positionWorld).negate().exp());
+          });
+          incident = incident.mul(direct);
+        }
         if (builder.material.userData.snow) {
           const eye = viewToWorld.mul(vec4(positionViewDirection, 0)).xyz;
           const loose = attribute('snowCover', 'vec3').z.max(0).oneMinus();
@@ -1489,9 +1492,18 @@ export function makeTraceLighting(renderer, scene, camera, landscape, requestFra
   let shrubReady = false, grassReady = false, flowersReady = false;
   let sampleIndex = 0;
   const background = temporal ? distantShading(renderer, scene, camera, landscape) : null;
-  const horizonContext = temporal ? context({ ...beauty.contextNode.getFlowContextData(), distantTerrain: true }) : null;
+  const atmosphere = beauty.contextNode;
+  const clearAir = temporal ? context({ ...atmosphere.getFlowContextData(), clearAir: true }) : null;
+  const horizonContext = temporal ? context({ ...atmosphere.getFlowContextData(), distantTerrain: true }) : null;
   const draw = async (useCinematic, reset, generate, upscaling, vehicle) => {
     if (reset) sampleIndex = 0;
+    // Omit the camera, sunlight and headlight fog marches from clear
+    // WebGPU scene shaders. PassNode caches its merged context by version.
+    const air = clearAir && !landscape.weather.fog.value ? clearAir : atmosphere;
+    if (beauty.contextNode !== air) {
+      beauty.contextNode = air;
+      beauty.needsUpdate = true;
+    }
     filmMist.value = Number(useCinematic && temporal && landscape.traceEnabled.value);
     rayCount.value = driving ? 2 : useCinematic ? 12 : 4;
     airSteps.value = driving ? 6 : 32;
