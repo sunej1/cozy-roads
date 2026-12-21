@@ -214,6 +214,24 @@ test('wind and track deformation stay inside the visible flower bounds at both d
   }
 });
 
+test('sloped planting leaves the growth axis vertical for cards and individual blades', () => {
+  const world = { seed: 17, centerX: () => 0, turnoutWidth: () => 0, section: () => ({ x: 0 }) };
+  const geometry = new PlaneGeometry();
+  const meadow = new Meadow(new Scene(), world, (s, x) => 30 + 0.12 * x + 0.08 * s, [geometry]);
+  const cell = meadow.plant(1, 2, false);
+  cell.blades = meadow.leafGroups(cell);
+  assert.ok(cell.blades.length > 0);
+  for (const mesh of [cell.mesh, ...cell.blades]) {
+    const m = mesh.instanceMatrix.array;
+    for (let i = 0; i < mesh.count * 16; i += 16) {
+      assert.ok(m[i + 1] || m[i + 9]);
+      assert.ok(m[i + 4] === 0 && m[i + 5] > 0 && m[i + 6] === 0);
+    }
+  }
+  meadow.remove(cell);
+  geometry.dispose();
+});
+
 test('blade batches follow the screen edge with stable tints and an untouched source', () => {
   const scene = new Scene(), meadow = new Meadow(scene, { seed: 42 }, () => 0);
   const geometry = new PlaneGeometry();

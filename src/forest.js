@@ -133,14 +133,17 @@ understoryMaterial.positionNode = Fn(() => positionLocal.add(windBend(0.78, 0.12
 export const meadowCenter = uniform(new THREE.Vector2());
 export const meadowRange = uniform(new THREE.Vector2(24, 56));
 export const bladeRange = uniform(new THREE.Vector2(15, 31));
-const meadowGlint = varyingProperty('float', 'vMeadowGlint');
-const bladeBend = varyingProperty('vec4', 'vBladeBend');
+// Meadow tufts rotate around Y. Their X and Z columns follow the slope,
+// but the growth column stays vertical. Carry its length, track pressure,
+// wind glint and blade height in a single interpolated vector.
+const blade = varyingProperty('vec4', 'vBlade');
+export const bladeHeight = blade.w;
 const flatten = axis => vec3(0.22, 0, 0.24).sub(axis.mul(0.97));
 
 // Apply the inverse transpose of the same local deformation as the
 // vertices. Pressure varies across a track, so use each blade's own
 // interpolated pressure and growth axis, including its instance scale.
-export function pressedBladeNormal(normal, bend = bladeBend) {
+export function pressedBladeNormal(normal, bend = vec4(0, blade.x, 0, blade.y)) {
   const axis = bend.xyz;
   const gradient = axis.div(axis.dot(axis).max(0.0001)).toVar();
   const offset = flatten(axis).mul(bend.w).toVar();
@@ -148,7 +151,7 @@ export function pressedBladeNormal(normal, bend = bladeBend) {
   return normal.sub(gradient.mul(normal.dot(offset).div(height))).normalize();
 }
 
-const bladeColor = materialColor.rgb.mul(meadowGlint);
+const bladeColor = materialColor.rgb.mul(blade.z);
 bladeMaterial.colorNode = vec4(bladeColor, materialColor.a);
 // The grass cards have two rows. Derive their tint here to leave room for velocity attributes.
 const cardShade = varying(positionGeometry.y.greaterThan(0).select(1.16, 0.88));
@@ -165,9 +168,11 @@ export function applyMeadowWind(tracks, canopy) {
       const pressure = tracks.plantPressure(sample).toVar();
       const tip = positionGeometry.y.max(0).mul(pressure).toVar();
       const pressed = positionLocal.sub(root).add(flatten(plantUp).mul(tip));
-      if (material !== flowerMaterial) bladeBend.assign(vec4(plantUp, pressure));
       const sway = windBend(0.61, scale.mul(pressure.mul(-0.78).add(1), 0.26), meadowGust()).toVar();
-      if (material !== flowerMaterial) meadowGlint.assign(sway.x.mul(0.94).add(1).mul(pressure.mul(-0.38).add(1)));
+      if (material !== flowerMaterial) {
+        const glint = sway.x.mul(0.94).add(1).mul(pressure.mul(-0.38).add(1));
+        blade.assign(vec4(plantUp.y, pressure, glint, positionGeometry.y));
+      }
       return rootedPosition(root.add(pressed.mul(scale), sway));
     })();
   }

@@ -1,5 +1,5 @@
 import { mistColumns } from './weather.js';
-import { pressedBladeNormal } from './forest.js';
+import { bladeHeight, pressedBladeNormal } from './forest.js';
 import { captureVehicle } from './trace-vehicle.js';
 import { followTraceBounds, reflectionCoverage, traceCoverage, viewCoverage } from './trace-range.js';
 import { beamDepths } from './beam-depth.js';
@@ -25,7 +25,7 @@ import { traceFunction } from './trace-function.js';
 import { fxaa } from 'three/addons/tsl/display/FXAANode.js';
 import { UnsignedIntType, RGBAIntegerFormat, FloatType, AdditiveBlending, AgXToneMapping, Color, HalfFloatType, LinearMipmapLinearFilter, Matrix4, NearestFilter, NodeUpdateType, RenderPipeline, RenderTarget, Vector2, Vector3, Vector4 } from 'three/webgpu';
 import { packHalf2x16, unpackHalf2x16, Break, countTrailingZeros, floatBitsToUint, uintBitsToFloat, uint, uvec4, F_Schlick, Fn, If, Loop, attribute, bool, cameraViewMatrix, clearcoat, clearcoatNormalView, clearcoatRoughness, context, diffuseColor, float, getViewPosition, int, metalness, mix, mrt, normalGeometry, normalWorld, normalWorldGeometry, output, pass, positionGeometry, positionView, positionViewDirection, positionWorld,
-  reflect, roughness, rtt, screenSize, screenUV, smoothstep, texture, uniform, vec2, vec3, vec4, velocity } from 'three/tsl';
+  reflect, roughness, rtt, screenSize, screenUV, smoothstep, texture, uniform, varying, vec2, vec3, vec4, velocity } from 'three/tsl';
 import { bakeTraceScene } from './trace-radiance.js';
 import { makeSoftwareTrace } from './software-trace.js';
 import { makeVoxelTrace, MOVING_TRACE_STEP } from './voxel-trace.js';
@@ -593,6 +593,13 @@ export const sceneVelocity = Fn((_, builder) => {
   return current.xy.div(current.w).sub(previous.xy.div(previous.w));
 }, 'vec2')();
 
+// Three's perspective lighting already interpolates the unnormalized
+// vector to the eye. Reuse its named varying for the headlights instead
+// of also interpolating view position. Orthographic rays are parallel.
+export function receiverViewPosition(camera) {
+  return camera.isPerspectiveCamera ? varying(positionView.negate(), 'v_positionViewDirection').negate() : positionView;
+}
+
 export function makeTraceLighting(renderer, scene, camera, landscape, requestFrame, invalidated = () => false, precompile = false) {
   const method = uniform(0, 'int'); // 0 software, 1 voxel, 2 combined
   const drivingCombined = method.equal(2).and(landscape.traceMotion.greaterThan(0));
@@ -791,7 +798,7 @@ export function makeTraceLighting(renderer, scene, camera, landscape, requestFra
       }
       const fir = landscape.treeImpostors.fir;
       if (material === fir.material || material === fir.meshMaterial) code = drivingCombined.select(CONIFER_LAYER, code);
-      if (material.userData.traceBlade) code = drivingCombined.select(bladeHeightCode(positionGeometry.y), code);
+      if (material.userData.traceBlade) code = drivingCombined.select(bladeHeightCode(bladeHeight), code);
       if (material.clearcoat > 0) {
         sunlight = sunlight.mul(coatTransmission()).add(coat.sub(priorCoat).mul(clearcoat));
         code = coatCode(clearcoat, clearcoatRoughness);
@@ -958,6 +965,7 @@ export function makeTraceLighting(renderer, scene, camera, landscape, requestFra
   const columns = temporal ? mistColumns(landscape.weather, landscape.clouds.volume, viewToWorld, projection, clip) : null;
   const filmMist = uniform(0);
   beauty.contextNode = context({
+    positionView: receiverViewPosition(camera),
     mistColumns: columns, filmMist, traceMotion: landscape.traceMotion,
     traceWater: waterLighting(landscape, mesh, sunRGB, skyRGB, sunOcclusion, drivingCombined),
     traceBeam: (beam, origin, offset) => beamQuery(beam, origin, offset),
