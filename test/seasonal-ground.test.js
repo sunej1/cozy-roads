@@ -157,11 +157,16 @@ test('shoreline prefetch keeps the same leaf placement, LOD and gust origin on r
   const cold = new SeasonalGround(new THREE.Scene(), woods, bank);
   const car = { x: 48, s: 60 };
   ground.prepareReturn({ x: 2, s: 60 }, chunks);
+  ground.continueReturn(car, chunks);
   assert.equal(ground.returnBeds.size, 0);
-  for (let i = 0; i < 50; i++) {
+  for (let i = 0; i < 25; i++) {
     const before = ground.returnBeds.size;
     ground.prepareReturn(car, chunks);
-    assert.ok(ground.returnBeds.size <= before + 1);
+    const after = ground.returnBeds.size;
+    assert.ok(after <= before + 1);
+    ground.continueReturn(car, chunks);
+    assert.ok(ground.returnBeds.size <= after + 1);
+    if (i === 0) assert.equal(ground.returnBeds.size, 2);
   }
   assert.equal(scene.children.length, 0);
   const prepared = new Map(ground.returnBeds);
@@ -196,6 +201,9 @@ test('shoreline prefetch keeps the same leaf placement, LOD and gust origin on r
     assert.equal(bed.geometry === bed.userData.near, expected.geometry === expected.userData.near);
     assert.deepEqual(bed.instanceMatrix.array, expected.instanceMatrix.array);
     assert.deepEqual(bed.instanceColor.array, expected.instanceColor.array);
+    for (const field of ['leafGrade', 'leafMobility']) {
+      assert.deepEqual(bed.geometry.attributes[field].array, expected.geometry.attributes[field].array);
+    }
     assert.equal(bed.userData.windOrigin, 3);
     assert.equal(bed.userData.windTime, 5);
   }
@@ -205,6 +213,7 @@ test('shoreline prefetch keeps the same leaf placement, LOD and gust origin on r
   extra.mesh.addEventListener('dispose', () => disposed++);
   ground.prepareReturn({ x: 2, s: 60 }, chunks);
   assert.equal(disposed, 1);
+  ground.continueReturn(car, chunks);
   assert.equal(ground.returnBeds.size, 0);
   ground.clear();
   cold.clear();

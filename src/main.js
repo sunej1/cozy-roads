@@ -710,7 +710,14 @@ async function frame(now) {
   // physics. Keep the animation clock shared by the camera and effects.
   const slot = mode === 'driving' && ui.lighting.value !== 'current' && ui.quality.value === 'cinematic'
     ? traceLighting?.takeFrameSlot() : null;
-  if (slot) await slot;
+  if (slot) {
+    // The last frame can leave a shoreline crossing in progress. Prepare
+    // one more detached leaf patch while the GPU finishes that frame.
+    if (!freecam && landscape.season === 'autumn') {
+      landscape.seasonalGround.continueReturn(car, landscape.chunks);
+    }
+    await slot;
+  }
 
   const delta = previousTime === null ? 0 : now - previousTime;
   previousTime = now;

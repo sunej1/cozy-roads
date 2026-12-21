@@ -491,8 +491,8 @@ export class SeasonalGround {
   }
 
   // A recovery moves the camera across the woods in a single frame.
-  // Prepare at most one detached roadside tile per frame in shallow
-  // water. Stay inside the loaded terrain and rock patches even at
+  // Prepare one detached roadside tile per call in shallow water.
+  // Stay inside the loaded terrain and rock patches even at
   // the lowest detail, where outcrops extend only one chunk away.
   prepareReturn(car, chunks) {
     const lane = this.world.centerX(car.s) + LANE_CENTER;
@@ -504,6 +504,15 @@ export class SeasonalGround {
       return;
     }
     this.prepareLitter(lane, car.s, car.x);
+    this.prepareReturnBed(car, chunks, lane);
+  }
+
+  continueReturn(car, chunks) {
+    if (!this.returnBeds.size) return;
+    this.prepareReturnBed(car, chunks, this.world.centerX(car.s) + LANE_CENTER);
+  }
+
+  prepareReturnBed(car, chunks, lane) {
     const reach = BED_RANGE + BED_SIZE;
     let next, nearest = reach;
     for (const [key, bed] of this.returnBeds) {
