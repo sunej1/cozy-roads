@@ -232,6 +232,31 @@ test('sloped planting leaves the growth axis vertical for cards and individual b
   geometry.dispose();
 });
 
+test('regrouping a trimmed patch keeps each planted transform paired with its tint', () => {
+  const scene = new Scene();
+  const shape = new PlaneGeometry();
+  const meadow = new Meadow(scene, { seed: 42 }, () => 0, [shape]);
+  const mesh = new InstancedMesh(shape, grassMaterial, 5);
+  const roots = [[-3, 34], [-15, 34], [-4, 35], [-15, 36]];
+  roots.forEach(([x, s], i) => {
+    mesh.setMatrixAt(i, new Matrix4().makeRotationY(i * 0.3).setPosition(x, 2 + i, -s));
+    mesh.setColorAt(i, new Color(i / 4, 0.5, 1 - i / 4));
+  });
+  mesh.count = 1;
+  const blades = meadow.leafGroups({ mesh, planted: roots.length, cx: -1, cs: 2 });
+  const expected = [[1], [0, 2], [3]];
+  assert.equal(blades.length, expected.length);
+  for (const [i, group] of blades.entries()) {
+    assert.equal(group.count, expected[i].length);
+    for (const [target, source] of expected[i].entries()) {
+      assert.deepEqual(group.getMatrixAt(target, new Matrix4()), mesh.getMatrixAt(source, new Matrix4()));
+      assert.deepEqual(group.getColorAt(target, new Color()), mesh.getColorAt(source, new Color()));
+    }
+  }
+  meadow.remove({ mesh, flowers: [], blades });
+  shape.dispose();
+});
+
 test('blade batches follow the screen edge with stable tints and an untouched source', () => {
   const scene = new Scene(), meadow = new Meadow(scene, { seed: 42 }, () => 0);
   const geometry = new PlaneGeometry();

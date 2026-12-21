@@ -577,19 +577,19 @@ export class Meadow {
   leafGroups({ mesh, planted, cx, cs }) {
     // Cull the detailed leaves in four-metre blocks along the view frustum.
     const buckets = Array.from({ length: 16 }, () => []);
+    const transforms = mesh.instanceMatrix.array;
     for (let i = 0; i < planted; i++) {
-      mesh.getMatrixAt(i, tuft.matrix);
-      const x = Math.min(3, Math.max(0, Math.floor((tuft.matrix.elements[12] - cx * CELL) / 4)));
-      const s = Math.min(3, Math.max(0, Math.floor((-tuft.matrix.elements[14] - cs * CELL) / 4)));
+      const root = i * 16 + 12;
+      const x = Math.min(3, Math.max(0, Math.floor((transforms[root] - cx * CELL) / 4)));
+      const s = Math.min(3, Math.max(0, Math.floor((-transforms[root + 2] - cs * CELL) / 4)));
       buckets[s * 4 + x].push(i);
     }
     return buckets.filter(indices => indices.length).map(indices => {
       const group = new THREE.InstancedMesh(this.leafLevels[0], bladeMaterial, indices.length);
-      for (const [i, source] of indices.entries()) {
-        mesh.getMatrixAt(source, tuft.matrix);
-        mesh.getColorAt(source, tint);
-        group.setMatrixAt(i, tuft.matrix);
-        group.setColorAt(i, tint);
+      group.instanceColor = new THREE.InstancedBufferAttribute(new Float32Array(indices.length * 3), 3);
+      for (let i = 0; i < indices.length; i++) {
+        group.instanceMatrix.copyAt(i, mesh.instanceMatrix, indices[i]);
+        group.instanceColor.copyAt(i, mesh.instanceColor, indices[i]);
       }
       group.matrixAutoUpdate = false;
       group.layers.set(MEADOW_DETAIL_LAYER);
