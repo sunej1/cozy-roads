@@ -109,7 +109,7 @@ export function createWorld(seed = DEFAULT_SEED, elevations) {
   }
 
   // Tributaries drain toward the nearer lakeshore and taper into springs at the divide.
-  function drainage(s) {
+  function drainage(s, height = -Infinity, margin = 0) {
     const group = Math.floor(s / (4 * REGION_LENGTH));
     const home = lakeIn(group);
     const neighbor = lakeIn(group + (s < home.s ? -1 : 1));
@@ -117,6 +117,16 @@ export function createWorld(seed = DEFAULT_SEED, elevations) {
     const lake = Math.abs(s - home.s) - home.length < Math.abs(s - neighbor.s) - neighbor.length ? home : neighbor;
     const t = (s - lake.s) / lake.length;
     const fromShore = Math.abs(s - lake.s) - lake.length;
+    const toDivide = shoreGap * 0.5 - fromShore;
+    // Both tributaries meet the same ground elevation at their common divide.
+    const head = Math.max(1, shoreGap * 0.5);
+    const pass = mountainPass(s, home, neighbor, shoreGap);
+    const datum = 7 * -Math.expm1(-Math.max(0, fromShore) / 510)
+      + Math.min(36, 0.010 * head) * smooth(0, head, fromShore);
+    const level = datum + (pass ? pass.lift * 0.80 * smooth(0.26, 0.94, pass.weight) : 0);
+    // A dry spring or divide has no water. Its effective level of zero
+    // is also bounded by the nonnegative level of the adjacent stream.
+    if (height > level + margin) return null;
     // The glacial trough bends past a narrow headland before opening into a deep outer sound.
     const mouth = smooth(-0.24, 0.56, t);
     const lakeWidth = lake.fjord
@@ -133,12 +143,6 @@ export function createWorld(seed = DEFAULT_SEED, elevations) {
       weight: 1 - smooth(0, 200, fromShore),
     } : null;
     const openWidth = lakeWidth * Math.sqrt(Math.max(0, 1 - t * t));
-    const toDivide = shoreGap * 0.5 - fromShore;
-    // Both tributaries meet the same ground elevation at their common divide.
-    const head = Math.max(1, shoreGap * 0.5);
-    const pass = mountainPass(s, home, neighbor, shoreGap);
-    const datum = 7 * -Math.expm1(-Math.max(0, fromShore) / 510)
-      + Math.min(36, 0.010 * head) * smooth(0, head, fromShore);
     const divide = 1 - smooth(0, 265, toDivide);
     if (toDivide <= 8) return { lakes, fjord, datum, divide, pass, water: null };
 
@@ -157,7 +161,6 @@ export function createWorld(seed = DEFAULT_SEED, elevations) {
     const catchment = clamp(toDivide / Math.max(1, shoreGap * 0.5), 0, 1);
     const bankWidth = (17 + 4 * Math.sin(s / 94 + lake.phase)) * mix(0.67, 1, Math.sqrt(catchment));
     const width = bankWidth * Math.sqrt(source);
-    const level = datum + (pass ? pass.lift * 0.80 * smooth(0.26, 0.94, pass.weight) : 0);
     const spring = fromSpring < 32 ? { center, width: bankWidth, level,
       cut: smooth(8, springRun, toDivide), fromSpring } : null;
     if (fromSpring <= 0) return { lakes, fjord, divide, datum, pass, spring, water: null };
@@ -299,8 +302,11 @@ export function createWorld(seed = DEFAULT_SEED, elevations) {
 
   // Vegetation already has a ground height. Shore tests need the same
   // drainage relative to the road, without computing the terrain or grade.
-  function shoreSection(s, center = centerX(s)) {
-    const row = drainage(s);
+  // A supplied planting height lets drainage reject high ground before
+  // computing shoreline geometry. Keep the full row at the exact cutoff.
+  function shoreSection(s, center = centerX(s), height, margin) {
+    const row = drainage(s, height, margin);
+    if (!row) return null;
     row.axis = valleyX(s);
     return roadRelative(row, center);
   }

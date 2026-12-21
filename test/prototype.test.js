@@ -68,6 +68,9 @@ test('shore queries used by streamed vegetation match the full terrain section',
       assert.equal(shore.x, full.x);
       assert.deepEqual(shore.water, full.water);
       assert.deepEqual(shore.lakes, full.lakes);
+      const cutoff = (full.water?.level ?? 0) + 2;
+      assert.deepEqual(world.shoreSection(s, full.x, cutoff, 2), shore);
+      if (full.water) assert.equal(world.shoreSection(s, full.x, cutoff + 1e-6, 2), null);
       for (const offset of [-91, 18, 76]) {
         assert.equal(world.shoreDistance(shore, offset), world.shoreDistance(full, offset));
       }
