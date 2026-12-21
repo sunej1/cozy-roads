@@ -373,6 +373,68 @@ test('litter follows the streamed aspen crowns, including their tint and size', 
   assert.equal(scene.children.length, 0);
 });
 
+test('water recovery prefetch preserves placement, activation order and gust timing', () => {
+  const woods = { ...world, section: s => ({ s }), waterLevel: () => 0, aspenWoodsCenter: () => 15 };
+  const chunks = aspenGrove(), batch = chunks.get('0:0').broadleaves[0];
+  batch.geometry.userData.crownCenters = [new THREE.Vector3(0, 6, 0)];
+  batch.setMatrixAt(1, new THREE.Matrix4().makeTranslation(9, 1, -16));
+  const scene = new THREE.Scene(), ground = new SeasonalGround(scene, woods, () => 1);
+  const cold = new SeasonalGround(new THREE.Scene(), woods, () => 1);
+  const car = { x: 54, s: 15 };
+  ground.updateAspens(car, chunks, 1);
+  ground.prepareReturn({ x: 3, s: 15 }, chunks);
+  assert.equal(ground.preparedLitter.size, 0);
+  ground.prepareReturn(car, chunks);
+  assert.equal(ground.preparedLitter.size, 2);
+  assert.equal(scene.children.length, 0);
+  assert.equal(ground.cells.size, 0);
+  assert.equal(ground.distantCrowns.length, 2);
+  const staged = new Map(ground.preparedLitter);
+  for (const instance of [ground, cold]) {
+    instance.windTravel.value = 6;
+    instance.leafTime.value = 2;
+    instance.updateAspens({ x: 3, s: 15 }, chunks, 2);
+  }
+  assert.equal(ground.preparedLitter.size, 0);
+  assert.deepEqual([...ground.cells.keys()], [...cold.cells.keys()]);
+  for (const [key, cell] of ground.cells) {
+    const expected = cold.cells.get(key);
+    assert.equal(cell, staged.get(key).cell);
+    assert.equal(cell.mesh.parent, scene);
+    assert.deepEqual(cell.mesh.instanceMatrix.array, expected.mesh.instanceMatrix.array);
+    assert.deepEqual(cell.mesh.instanceColor.array, expected.mesh.instanceColor.array);
+    assert.deepEqual(cell.crowns, expected.crowns);
+    assert.deepEqual(cell.leaves, expected.leaves);
+    assert.equal(cell.mesh.userData.windOrigin, 6);
+    assert.equal(cell.mesh.userData.windTime, 2);
+  }
+  ground.clear();
+  cold.clear();
+});
+
+test('obsolete litter is discarded on tree replacement, leaving shallow water and reset', () => {
+  const woods = { ...world, section: s => ({ s }), waterLevel: () => 0, aspenWoodsCenter: () => 15 };
+  const ground = new SeasonalGround(new THREE.Scene(), woods, () => 1);
+  const car = { x: 54, s: 15 };
+  let disposed = 0;
+  for (const [i, action] of ['replace', 'reverse', 'reset'].entries()) {
+    const chunks = aspenGrove();
+    chunks.get('0:0').broadleaves[0].geometry.userData.crownCenters = [new THREE.Vector3()];
+    ground.updateAspens(car, chunks, i + 1);
+    ground.prepareReturn(car, chunks);
+    const { cell } = ground.preparedLitter.get('0:0/0/0');
+    cell.mesh.addEventListener('dispose', () => disposed++);
+    if (action === 'replace') {
+      ground.updateAspens({ x: 3, s: 15 }, aspenGrove(), 99);
+      assert.notEqual(ground.cells.get('0:0/0/0').mesh, cell.mesh);
+    } else if (action === 'reverse') {
+      ground.prepareReturn({ x: 3, s: 15 }, chunks);
+    } else ground.clear();
+    assert.equal(ground.preparedLitter.size, 0);
+    assert.equal(disposed, i + 1);
+  }
+});
+
 test('wind-borne strays follow pavement and banks and skip water', () => {
   const bank = (s, x) => 2 + x * 0.05;
   const wet = { ...world, waterLevel: (s, x) => x < -12 ? 10 : -10 };

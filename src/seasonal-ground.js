@@ -125,6 +125,7 @@ export class SeasonalGround {
     this.world = world;
     this.height = height;
     this.cells = new Map();
+    this.preparedLitter = new Map();
     this.geometry = leafGeometry();
     this.beds = new Map();
     this.returnBeds = new Map();
@@ -282,7 +283,6 @@ export class SeasonalGround {
     this.cx = cx; this.cz = cz; this.revision = revision;
     const keep = new Set();
     this.distantCrowns.length = 0;
-    const crownTint = new THREE.Color();
     for (const [key, { broadleaves, id, band }] of chunks) {
       if (car.s < id * CHUNK_LENGTH - CROWN_RANGE || car.s > (id + 1) * CHUNK_LENGTH + CROWN_RANGE) continue;
       for (const [species, aspens] of broadleaves.entries()) {
@@ -292,29 +292,24 @@ export class SeasonalGround {
           const range = Math.hypot(x - car.x, z + car.s);
           if (range > CROWN_RANGE) continue;
           if (range > LITTER_RANGE) {
-            if (aspens.geometry.userData.crownCenters?.length) this.distantCrowns.push({ aspens, i, x, z });
+            if (aspens.geometry.userData.crownCenters?.length)
+              this.distantCrowns.push({ aspens, i, x, z, key, id, band, species });
             continue;
           }
           const tree = key + '/' + species + '/' + i;
           keep.add(tree);
           if (this.cells.has(tree)) continue;
-          const breadth = Math.hypot(m[offset], m[offset + 1], m[offset + 2]) * (aspens.geometry.userData.crownRadius ?? 3.5) / 3.5;
-          aspens.getColorAt(i, crownTint);
-          const seed = this.world.seed ^ Math.imul(id + 17, 73856093) ^ Math.imul(band, 19349663) ^ Math.imul(i, 15731) ^ Math.imul(species, 73571);
-          const inWoods = woodsDensity(-z, this.world.aspenWoodsCenter?.(-z)) > 0.08;
-          const lateral = x - this.world.centerX(-z);
-          const cell = inWoods && Math.abs(lateral) < WOODS_OUTER_WIDTH
-            ? this.plantWoodsLitter(x, z, lateral, breadth, m[offset + 13], m[offset + 5], crownTint, seed)
-            : this.plant(x, z, breadth, crownTint, seed);
-          cell.active = new Set();
-          cell.nextDrop = 0;
-          if (cell.leaves.length && aspens.geometry.userData.crownCenters?.length) {
-            cell.settledCount = cell.leaves.length;
-            cell.breadth = breadth;
-            cell.height = m[offset + 5];
-            cell.crownTint ??= crownTint.clone();
-            const matrix = new THREE.Matrix4().fromArray(m, offset);
-            cell.crowns = aspens.geometry.userData.crownCenters.map(p => p.clone().applyMatrix4(matrix));
+          const ready = this.preparedLitter.get(tree);
+          if (ready) this.preparedLitter.delete(tree);
+          let cell;
+          if (ready?.aspens === aspens) {
+            cell = ready.cell;
+            cell.mesh.userData.windOrigin = this.windTravel.value;
+            cell.mesh.userData.windTime = this.leafTime.value;
+            this.scene.add(cell.mesh);
+          } else {
+            if (ready) this.removeLitter(ready.cell);
+            cell = this.plantTreeLitter({ aspens, i, x, z, id, band, species });
           }
           this.cells.set(tree, cell);
         }
@@ -322,14 +317,73 @@ export class SeasonalGround {
     }
     for (const [key, cell] of this.cells) {
       if (keep.has(key)) continue;
-      this.scene.remove(cell.mesh);
-      cell.mesh.geometry.dispose();
-      cell.mesh.dispose();
+      this.removeLitter(cell);
       this.cells.delete(key);
     }
   }
 
-  plantWoodsLitter(x, z, lateral, breadth, base, height, crownTint, seed) {
+  removeLitter({ mesh }) {
+    mesh.removeFromParent();
+    mesh.geometry.dispose();
+    mesh.dispose();
+  }
+
+  plantTreeLitter({ aspens, i, x, z, id, band, species }, detached = false) {
+    const m = aspens.instanceMatrix.array, offset = i * 16;
+    const inWoods = woodsDensity(-z, this.world.aspenWoodsCenter?.(-z)) > 0.08;
+    const lateral = x - this.world.centerX(-z);
+    const woods = inWoods && Math.abs(lateral) < WOODS_OUTER_WIDTH;
+    if (detached && !woods) return;
+    const breadth = Math.hypot(m[offset], m[offset + 1], m[offset + 2]) * (aspens.geometry.userData.crownRadius ?? 3.5) / 3.5;
+    const crownTint = new THREE.Color();
+    aspens.getColorAt(i, crownTint);
+    const seed = this.world.seed ^ Math.imul(id + 17, 73856093) ^ Math.imul(band, 19349663) ^ Math.imul(i, 15731) ^ Math.imul(species, 73571);
+    const cell = woods
+      ? this.plantWoodsLitter(x, z, lateral, breadth, m[offset + 13], m[offset + 5], crownTint, seed, detached)
+      : this.plant(x, z, breadth, crownTint, seed);
+    cell.active = new Set();
+    cell.nextDrop = 0;
+    if (cell.leaves.length && aspens.geometry.userData.crownCenters?.length) {
+      cell.settledCount = cell.leaves.length;
+      cell.breadth = breadth;
+      cell.height = m[offset + 5];
+      cell.crownTint ??= crownTint;
+      const matrix = new THREE.Matrix4().fromArray(m, offset);
+      cell.crowns = aspens.geometry.userData.crownCenters.map(p => p.clone().applyMatrix4(matrix));
+    }
+    return cell;
+  }
+
+  clearPreparedLitter() {
+    for (const { cell } of this.preparedLitter.values()) this.removeLitter(cell);
+    this.preparedLitter.clear();
+  }
+
+  // Generate roadside litter during shallow-water crossings without
+  // joining the gust or tire simulation until the camera returns.
+  // Activation still follows the original eight-metre grid and tree order.
+  prepareLitter(x, s) {
+    let budget = 2;
+    for (const [key, { cell }] of this.preparedLitter) {
+      if (Math.hypot(cell.x - x, cell.z + s) < LITTER_RANGE + BED_SIZE) continue;
+      this.removeLitter(cell);
+      this.preparedLitter.delete(key);
+    }
+    // Limit speculative storage to 48 batches of at most 568 resting leaves.
+    for (const crown of this.distantCrowns) {
+      if (this.preparedLitter.size >= 48 || !budget) break;
+      if ((crown.x - x) ** 2 + (crown.z + s) ** 2 > LITTER_RANGE ** 2) continue;
+      const tree = crown.key + '/' + crown.species + '/' + crown.i;
+      if (this.preparedLitter.has(tree)) continue;
+      const cell = this.plantTreeLitter(crown, true);
+      if (cell) {
+        this.preparedLitter.set(tree, { aspens: crown.aspens, cell });
+        budget--;
+      }
+    }
+  }
+
+  plantWoodsLitter(x, z, lateral, breadth, base, height, crownTint, seed, detached = false) {
     const random = randomFor(seed), roadside = Math.abs(lateral) < 12;
     const roadCount = roadside ? 172 : 0;
     const pileCount = roadside ? 60 : 48;
@@ -369,7 +423,7 @@ export class SeasonalGround {
     }
     mesh.count = leaves.length;
     mesh.receiveShadow = true;
-    this.scene.add(mesh);
+    if (!detached) this.scene.add(mesh);
     return { x, z, mesh, leaves, base, height, breadth, crownTint: crownTint.clone(), settledCount: leaves.length };
   }
 
@@ -433,9 +487,11 @@ export class SeasonalGround {
     const distance = Math.abs(car.x - lane);
     if (distance < BED_SIZE || distance > CHUNK_LENGTH / 2 ||
         this.height(car.s, car.x) > this.world.waterLevel(car.s, car.x) + 1.5) {
+      if (this.preparedLitter.size) this.clearPreparedLitter();
       this.clearReturnBeds();
       return;
     }
+    this.prepareLitter(lane, car.s);
     const reach = BED_RANGE + BED_SIZE;
     let next, nearest = reach;
     for (const [key, bed] of this.returnBeds) {
@@ -980,12 +1036,9 @@ export class SeasonalGround {
     woodsWind.value.setScalar(0);
     this.leafTime.value = 0;
     this.windTravel.value = 0;
-    for (const { mesh } of this.cells.values()) {
-      this.scene.remove(mesh);
-      mesh.geometry.dispose();
-      mesh.dispose();
-    }
+    for (const cell of this.cells.values()) this.removeLitter(cell);
     this.cells.clear();
+    this.clearPreparedLitter();
     if (this.litterPrimer) {
       this.litterPrimer.removeFromParent();
       this.litterPrimer.geometry.dispose();
