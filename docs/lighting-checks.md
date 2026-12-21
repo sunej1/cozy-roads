@@ -39,3 +39,18 @@ For repeatable steering, use a test harness that holds the throttle from the fir
 Sample station, world X, heading and speed every 12 ticks. Compare overlapping samples across runs. The Wayfarer should return to pavement and then leave it again, finishing with about 0.76 km on the distance display. Check that the final stretch from 22 seconds onward stays off road.
 
 With recording off, collect browser compositor swap timestamps and real frame completions separately. Exclude the first 300 ms and last 100 ms from the 46-second timing window to avoid partial intervals. Report mean FPS, final off-road FPS, the longest gap and the lowest rate over any 30 consecutive intervals. For timestamps in milliseconds the latter is `30000 / max(t[i+30] - t[i])`. Keep startup and recovery hitches in a separate log. Compositor swaps measure browser output, which can differ from panel presentation.
+
+## Dense spring meadow check
+
+Use seed `83472`, start `0`, spring at night, dry weather, Wayfarer, Cinematic, Combined, FSR 1 Stabilized and frame generation off. Begin the drive from rest. Use the same 120 Hz tick convention and continuous throttle as the summer night check. Let rendering run in real time.
+
+| Direction | Press at tick | Release at tick |
+| --- | ---: | ---: |
+| Right | 294 | 347 |
+| Left | 395 | 422 |
+| Left | 793 | 843 |
+| Right | 934 | 963 |
+
+Record at least 21 seconds. Immediately before tick 1920, the car should be off road near station 177.69 m, world X 131.17 m, heading 0.5091 radians and speed 14.45 m/s. Compare poses at 12-tick intervals through the turn. Small changes in steering duration can miss the dense part of the meadow even when both drives have the same speed and surface label.
+
+Inspect the stretch between ticks 1920 and 2040 separately. Log flower indices submitted in the main scene, GPU time spent reconstructing lighting, and the slowest 30 browser display intervals. Compare the same camera path across builds. Repeat with the session warmed up before attributing a change in sustained FPS to a shader.
