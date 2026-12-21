@@ -72,6 +72,19 @@ export function makeTracePass(node, scale = 1, motionSample = null, classify = n
     if (groupRays && classify) return grouped[index] ??= makeKernel(8, 8, classify, dry);
     return direct[index] ??= makeKernel(4, 8, null, dry);
   }
+  // The preview can start compilation while the main scene shaders build.
+  // Keep the fragment path available until the matching kernel is ready.
+  function prepare(renderer, groupRays, dry) {
+    const program = programFor(groupRays, dry);
+    if (program && !program.started) {
+      program.started = true;
+      renderer.initRenderTarget(target);
+      renderer.compileComputeAsync(program.kernel).then(() => { program.ready = true; }, error => {
+        console.warn('Using fragment lighting after compute compilation failed', error);
+      });
+    }
+    return program;
+  }
   const material = new NodeMaterial();
   material.fragmentNode = node;
   material.name = 'Local lighting';
@@ -90,6 +103,7 @@ export function makeTracePass(node, scale = 1, motionSample = null, classify = n
     cleanMotionFrames = 0;
   }
   return {
+    prepare,
     output: texture(target.texture),
     dispose() {
       for (const program of [...direct, ...grouped]) program?.kernel.dispose();
@@ -97,11 +111,11 @@ export function makeTracePass(node, scale = 1, motionSample = null, classify = n
       target.dispose();
     },
     async render(renderer, invalidated, resolution = scale, full = scale === 1, moving = false, groupRays = false, dry = false) {
-      const program = programFor(groupRays, dry);
       renderer.getDrawingBufferSize(size);
       const width = Math.max(1, Math.floor(size.x * resolution));
       const height = Math.max(1, Math.floor(size.y * resolution));
       target.setSize(width, height);
+      const program = prepare(renderer, groupRays, dry);
       const queue = renderer.backend.device?.queue;
       const rows = queue ? Math.max(1, Math.floor((moving ? motionBudget : pixelBudget) / width)) : height;
       const draw = (y, count, clear) => {
@@ -112,14 +126,6 @@ export function makeTracePass(node, scale = 1, motionSample = null, classify = n
           renderer.setClearColor(0, 0);
           renderer.setRenderTarget(target);
           renderer.autoClear = clear;
-          // Let the existing quad draw during asynchronous compilation.
-          if (program && !program.started) {
-            program.started = true;
-            renderer.initRenderTarget(target);
-            renderer.compileComputeAsync(program.kernel).then(() => { program.ready = true; }, error => {
-              console.warn('Using fragment lighting after compute compilation failed', error);
-            });
-          }
           if (program?.ready && moving && !full && clear && count === height && motionBudget === maxMotionPixels) {
             // Sentinel for incompleteRows. Retries and reduced budgets
             // use the banded quad so a failed dispatch cannot repeat.

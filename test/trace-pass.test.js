@@ -23,6 +23,34 @@ test('half resolution keeps negative corrections and finite negative view depth'
   assert.deepEqual(incompleteRows(pixels,5,false), [0,1,2]);
 });
 
+test('preview and driving share pending compute work by weather and ray ordering', async t => {
+  const pass = makeTracePass(null, 1, () => null, () => null);
+  t.after(() => pass.dispose());
+  const pending = new Map();
+  const renderer = {
+    initRenderTarget(target) { assert.equal(target.texture, pass.output.value); },
+    compileComputeAsync(kernel) {
+      assert.ok(!pending.has(kernel));
+      return new Promise(done => pending.set(kernel, done));
+    },
+  };
+  const first = pass.prepare(renderer, true, true);
+  assert.equal(pass.prepare(renderer, true, true), first);
+  assert.equal(pending.size, 1);
+  assert.equal(first.ready, false);
+  const wet = pass.prepare(renderer, true, false);
+  const day = pass.prepare(renderer, false, true);
+  assert.equal(pending.size, 3);
+  pending.get(first.kernel)();
+  await Promise.resolve();
+  assert.equal(pass.prepare(renderer, true, true).ready, true);
+  assert.equal(wet.ready, false);
+  assert.equal(day.ready, false);
+  pending.get(wet.kernel)();
+  pending.get(day.kernel)();
+  await Promise.resolve();
+});
+
 test('motion readback recovers after consecutive clean driving frames', async t => {
   let readyKernel, activeKernel, clears = 0, draws = 0;
   const dispatches = [];

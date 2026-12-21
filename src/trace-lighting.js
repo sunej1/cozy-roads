@@ -1540,6 +1540,10 @@ export function makeTraceLighting(renderer, scene, camera, landscape, requestFra
       else shift.value.set(0, 0);
       cinematic.jitter(sceneScale);
     }
+    // With the headlamps on, leaf and reflective surfaces have more
+    // divergent light paths. Keep the smaller daytime dispatch otherwise.
+    const groupRays = method.value === 2 && landscape.weather.beam.value > 0;
+    const dry = !landscape.weather.fog.value && !landscape.weather.rain.value;
     // The first understory draw can stall Metal for hundreds of milliseconds
     // at a chunk crossing. Submit one active batch on the start screen even
     // if it's behind the camera. The GPU still clips offscreen triangles.
@@ -1576,6 +1580,7 @@ export function makeTraceLighting(renderer, scene, camera, landscape, requestFra
       const prepare = precompile && warm;
       precompile = false;
       if (prepare) {
+        full.prepare(renderer, groupRays, dry);
         await beauty.compileAsync(renderer);
         if (invalidated()) return false;
       }
@@ -1607,10 +1612,6 @@ export function makeTraceLighting(renderer, scene, camera, landscape, requestFra
       }
     }
     if (useCinematic && temporal) {
-      // With the headlamps on, leaf and reflective surfaces have more
-      // divergent light paths. Keep the smaller daytime dispatch otherwise.
-      const groupRays = method.value === 2 && landscape.weather.beam.value > 0;
-      const dry = !landscape.weather.fog.value && !landscape.weather.rain.value;
       if (!await full.render(renderer, invalidated, lightingScale, reconstruct.value === 0, driving, groupRays, dry)) return false;
       const reuse = driving && method.value === 2 && reconstruct.value;
       // Only moving Combined frames run the wider search. Use the exact

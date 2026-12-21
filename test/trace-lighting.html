@@ -1014,7 +1014,9 @@ async function checkRayGroups(renderer) {
     // Alternate weather on both dispatch shapes, then revisit a cached
     // shader. A stale dry shader would suppress the fog when it returns.
     for (const [grouped, dry] of [[true, false], [true, true], [false, true], [false, false], [true, false]]) {
-      await pass.render(renderer, () => false, 1, false, true, grouped, dry);
+      // Start on the 1 x 1 preview target. The first dispatch must bind
+      // the resized driving target, including its partial right edge.
+      pass.prepare(renderer, grouped, dry);
       await pending;
       await pass.render(renderer, () => false, 1, false, true, grouped, dry);
       const target = pass.output.value.renderTarget;
