@@ -170,7 +170,8 @@ export class Meadow {
         plant.rotation.set(lean, yaw, tilt, 'YXZ');
         plant.scale.setScalar(scale);
         plant.updateMatrix();
-        blooms[kind].push(plant.matrix.clone());
+        // Copy the transform before the next stem reuses the planting pose.
+        plant.matrix.toArray(blooms[kind], blooms[kind].length);
       }
     };
     const woodsCenter = this.world.aspenWoodsCenter?.((cs + 0.5) * CELL);
@@ -322,10 +323,10 @@ export class Meadow {
     const flowers = [];
     for (const [kind, matrices] of blooms.entries()) {
       if (!matrices.length) continue;
-      const group = new THREE.InstancedMesh(species[kind].near, flowerMaterial, matrices.length);
+      const group = new THREE.InstancedMesh(species[kind].near, flowerMaterial, matrices.length / 16);
       group.matrixAutoUpdate = false;
       group.userData.flower = species[kind];
-      matrices.forEach((matrix, i) => group.setMatrixAt(i, matrix));
+      group.instanceMatrix.array.set(matrices);
       group.computeBoundingSphere();
       group.receiveShadow = true;
       group.visible = this.showFlowers;
