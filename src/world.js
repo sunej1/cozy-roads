@@ -177,10 +177,21 @@ export function createWorld(seed = DEFAULT_SEED, elevations) {
     } };
   }
 
-  function waterLevel(s, x) {
+  function levelAt(water, s, x) {
+    if (!water) return 0;
     const lateral = x - valleyX(s);
-    const { water } = drainage(s);
-    return water && lateral >= water.left - 10 * water.source && lateral <= water.right + 10 * water.source ? water.level : 0;
+    return lateral >= water.left - 10 * water.source && lateral <= water.right + 10 * water.source ? water.level : 0;
+  }
+
+  function waterLevel(s, x) {
+    return levelAt(drainage(s).water, s, x);
+  }
+
+  // Scattered leaves only need a yes/no test. A leaf above the
+  // entire stream can skip the meanders and bank geometry.
+  function belowWaterMargin(s, x, height, margin) {
+    const row = drainage(s, height, margin);
+    return row !== null && height < levelAt(row.water, s, x) + margin;
   }
 
   // A range separates two drainage basins. Its saddle has room for a sustained
@@ -537,7 +548,7 @@ export function createWorld(seed = DEFAULT_SEED, elevations) {
   }
 
   return {
-    seed, centerX, roadHeight, turnoutWidth, aspenWoodsCenter, section, shoreSection, naturalHeight, sampleTerrain, reliefCoordinates, shoreDistance, waterLevel, terrainHeight, routePose,
+    seed, centerX, roadHeight, turnoutWidth, aspenWoodsCenter, section, shoreSection, naturalHeight, sampleTerrain, reliefCoordinates, shoreDistance, waterLevel, belowWaterMargin, terrainHeight, routePose,
     biomeAt: s => region(Math.floor(s / REGION_LENGTH + 0.5)),
   };
 }

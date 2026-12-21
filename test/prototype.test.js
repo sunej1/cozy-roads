@@ -78,6 +78,28 @@ test('shore queries used by streamed vegetation match the full terrain section',
   }
 });
 
+test('autumn leaf water cutoffs match the full level on banks, streams and dry ground', () => {
+  let wet = 0, dry = 0;
+  for (const seed of [1001, 83472]) {
+    const world = createWorld(seed);
+    for (let s = -8192; s < 8192; s += 83.25) {
+      const row = world.section(s);
+      for (const offset of [0, -120, 120, row.water?.center ?? 0]) {
+        const x = row.x + offset, level = world.waterLevel(s, x);
+        if (level > 0) wet++;
+        else dry++;
+        for (const margin of [0.03, 0.06, 0.07]) {
+          const edge = level + margin;
+          for (const y of [edge - 1e-6, edge, edge + 1e-6, edge + 500]) {
+            assert.equal(world.belowWaterMargin(s, x, y, margin), y < edge);
+          }
+        }
+      }
+    }
+  }
+  assert.ok(wet && dry);
+});
+
 test('the seed fixes the road, all terrain types recur, and lakes close off the roadway', () => {
   assert.equal(parseSeed('?seed=0'), 0);
   assert.equal(parseSeed('?seed=4294967295'), 4294967295);

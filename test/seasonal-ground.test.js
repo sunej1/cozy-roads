@@ -8,6 +8,7 @@ import { SnowSurface } from '../src/snow.js';
 const world = {
   seed: 17, section: () => ({ x: 0, trees: 1 }), centerX: () => 0,
   roadHeight: () => 1, waterLevel: () => -10, shoreDistance: () => -50,
+  belowWaterMargin(s, x, height, margin) { return height < this.waterLevel(s, x) + margin; },
 };
 const wheel = { pivot: new THREE.Object3D(), halfWidth: 0.13 };
 

@@ -266,7 +266,7 @@ export class SeasonalGround {
       const px = x + windX * along - windZ * across;
       const pz = z + windZ * along + windX * across;
       const y = this.floor(px, pz);
-      if (y < this.world.waterLevel(-pz, px) + 0.03) continue;
+      if (this.world.belowWaterMargin(-pz, px, y, 0.03)) continue;
       const leaf = { x: px, y, z: pz, yaw: random() * 2 * Math.PI, scale: 0.65 + random() * 0.65,
         phase: random() * 2 * Math.PI, vx: 0, vy: 0, vz: 0, tilt: 0, spin: 0, airborne: false,
         sliding: false, wake: 0, wakeX: 0, wakeZ: 0, wakeCurl: 0 };
@@ -415,7 +415,7 @@ export class SeasonalGround {
         : ROAD_EDGE + 0.45 + Math.abs(Math.abs(lateral) - ROAD_EDGE + (random() - random()) * 7 * breadth);
       const x0 = edge + Math.sign(lateral) * offset;
       const y0 = this.floor(x0, z0);
-      if (y0 < this.world.waterLevel(-z0, x0) + 0.06) continue;
+      if (this.world.belowWaterMargin(-z0, x0, y0, 0.06)) continue;
       const slopeX = (y0 - this.floor(x0 + 0.12, z0)) / 0.12;
       const slopeZ = (y0 - this.floor(x0, z0 + 0.12)) / 0.12;
       // Leaves in a small drift share a tangent plane and rest partly on top of one another.
@@ -455,7 +455,7 @@ export class SeasonalGround {
       if (random() >= woodsFloor(s, center, offset) * smooth(0.02, 0.8, shoulder)
           || this.world.shoreDistance(row, offset) > -1) continue;
       const y = this.height(s, x);
-      if (y < this.world.waterLevel(s, x) + 0.07) continue;
+      if (this.world.belowWaterMargin(s, x, y, 0.07)) continue;
       blade.slopeX = (y - this.height(s, x + 0.15)) / 0.15;
       blade.slopeZ = (y - this.height(s - 0.15, x)) / 0.15;
       if (Math.hypot(blade.slopeX, blade.slopeZ) > 1.25) continue;
