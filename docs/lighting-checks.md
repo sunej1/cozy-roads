@@ -22,3 +22,20 @@ Record the output size, internal shading resolution and ray grid. Compare drivin
 Measure performance again with recording off. Track frame intervals through the shoulder crossing, the off-road section and the return separately. Include hitches even when the surface label still says pavement. Report generated frames separately from rendered frames.
 
 For a sensitivity check, repeat a short drive with ray centers displaced by just under half a cell. Shift all surface, motion, soil and grass guide lookups with the rays, including the previous frame's reprojection. Hold the volume origin and update timing constant for the paired experiment. Look for spots that move when the sampling pattern changes. This test isolates dependence on ray position. Repeat with normal volume updates and actual frame timing to assess visible flicker.
+
+## Sustained summer night check
+
+Use the summer hillside route above with FSR 1 Stabilized, frame generation off, and dry weather. Repeat four 46-second drives in one browser session with a fresh game load each time. Start timing once the car reaches 10 km/h and the driving resolution is active. Record each drive separately. A cold start can pass while the same route later falls below 30 FPS.
+
+For repeatable steering, use a test harness that holds the throttle from the first driving physics step and applies the following inputs before calling `drive`. Count from tick zero at 120 Hz. Release each direction before the tick in the last column. Keep the normal wall clock for rendering.
+
+| Direction | Press at tick | Release at tick |
+| --- | ---: | ---: |
+| Left | 294 | 339 |
+| Right | 395 | 423 |
+| Right | 793 | 850 |
+| Left | 934 | 965 |
+
+Sample station, world X, heading and speed every 12 ticks. Compare overlapping samples across runs. The Wayfarer should return to pavement and then leave it again, finishing with about 0.76 km on the distance display. Check that the final stretch from 22 seconds onward stays off road.
+
+With recording off, collect browser compositor swap timestamps and real frame completions separately. Exclude the first 300 ms and last 100 ms from the 46-second timing window to avoid partial intervals. Report mean FPS, final off-road FPS, the longest gap and the lowest rate over any 30 consecutive intervals. For timestamps in milliseconds the latter is `30000 / max(t[i+30] - t[i])`. Keep startup and recovery hitches in a separate log. Compositor swaps measure browser output, which can differ from panel presentation.
