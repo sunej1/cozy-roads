@@ -102,6 +102,13 @@ export function leadBackdrop(source, width, turn) {
   source.projectionMatrixInverse.copy(source.projectionMatrix).invert();
 }
 
+// At 20–28 FPS a steady view can reach the time limit after only
+// six to eight frames. Require six frames even after a long stall.
+// A turn or an early refresh still gets the full overscan.
+export function steadyBackdrop(count, expired, turn, rotation) {
+  return count >= (expired ? 6 : 9) && Math.abs(turn) <= 0.003 && rotation <= 0.03;
+}
+
 // Skip about 1/32 of each edge without changing the projection or pixel
 // grid. Partial 32-pixel tiles changed edge colors on the M2. Align both
 // ends independently since the target size can be odd.
@@ -306,8 +313,9 @@ export function distantShading(renderer, scene, camera, landscape) {
       const time = landscape.clouds.clock.value;
       const { horizon, sky, skyLight, sun } = landscape;
       const version = [width, height, key, camera.fov, renderer.domElement.width, renderer.domElement.height].join('/');
+      const expired = Math.abs(time - lastTime) > 0.28;
       const redraw = previous !== version ||
-        (masked && !mask.valid(landscape.chunks, camera.position)) || count >= 10 || Math.abs(time - lastTime) > 0.28 ||
+        (masked && !mask.valid(landscape.chunks, camera.position)) || count >= 10 || expired ||
         camera.position.distanceToSquared(source.position) > maxTravel * maxTravel ||
         !fits(camera, source, clip.value, target.width, target.height, target.scissor);
       screen.update(landscape.chunks, camera.position);
@@ -330,10 +338,9 @@ export function distantShading(renderer, scene, camera, landscape) {
         sun.layers.enable(distant);
         const turn = previous === version
           ? forward.set(0, 0, -1).applyQuaternion(camera.quaternion).applyQuaternion(lastView).x : 0;
-        // Restore all overscan on a turn or an early recapture. A change
-        // in direction still triggers the exact corner check every frame.
-        const calm = renderer.backend?.isWebGPUBackend && previous === version && count >= 9 &&
-          Math.abs(turn) <= 0.003 && camera.quaternion.angleTo(source.quaternion) <= 0.03;
+        // A change in direction still triggers the exact corner check every frame.
+        const calm = renderer.backend?.isWebGPUBackend && previous === version &&
+          steadyBackdrop(count, expired, turn, camera.quaternion.angleTo(source.quaternion));
         capture(width, height, context, turn, calm);
         previous = version;
         lastTime = time;

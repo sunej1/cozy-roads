@@ -3,7 +3,7 @@ import test from 'node:test';
 import { BoxGeometry, Color, Frustum, InstancedMesh, Matrix4, Mesh, PerspectiveCamera, Scene, Sphere, Vector3, Vector4 } from 'three/webgpu';
 import { Meadow } from '../src/meadow.js';
 import { grassMaterial, flowerMaterial } from '../src/forest.js';
-import { makeHiddenFirTest, leadBackdrop, makeBackdropTest, trimBackdrop, warmLake } from '../src/distant-shading.js';
+import { makeHiddenFirTest, leadBackdrop, makeBackdropTest, steadyBackdrop, trimBackdrop, warmLake } from '../src/distant-shading.js';
 
 test('only lakes warm reflection materials and culling is restored after the draw', () => {
   const scene = new Scene(), camera = new PerspectiveCamera();
@@ -251,6 +251,20 @@ test('distant reuse checks the current rotation before the renderer updates came
   assert.ok(!covered());
   camera.rotation.y = Math.PI;
   assert.ok(!covered());
+});
+
+test('a steady backdrop can trim on time expiry at slow frame rates', () => {
+  for (let frames = 6; frames <= 8; frames++) {
+    assert.ok(steadyBackdrop(frames, true, 0.002, 0.02));
+    assert.ok(!steadyBackdrop(frames, false, 0.002, 0.02));
+    for (const sign of [-1, 1]) {
+      assert.ok(!steadyBackdrop(frames, true, sign * 0.004, 0.02));
+      assert.ok(!steadyBackdrop(frames, true, sign * 0.002, 0.04));
+    }
+  }
+  assert.ok(!steadyBackdrop(1, true, 0, 0));
+  assert.ok(!steadyBackdrop(5, true, 0, 0));
+  assert.ok(steadyBackdrop(9, false, 0.003, 0.03));
 });
 
 test('backdrop trimming aligns both ends on odd sizes and skips small targets', () => {
