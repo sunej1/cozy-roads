@@ -32,6 +32,7 @@ import { makeFrontLighting } from '../src/trace-front.js';
 import { fogSunResponse, fogTransmission, reflectionAir, scatteredBeam, scatteredRear, solarDepth, traceAir } from '../src/trace-air.js';
 import { makeSky, makeWater, skyEnvironment } from '../src/landscape.js';
 import { terrainReflections } from '../src/trace-horizon.js';
+import { LANE_CENTER } from '../src/route.js';
 import { glossyLobe, paneOptics, vehicleReflection } from '../src/trace-gloss.js';
 import { PAVEMENT_LAYER, SNOW_LAYER, SMALL_PROP_LAYER, CONIFER_LAYER, TERRAIN_LAYER, BARK_LAYER, barkReceiver, barkLighting, terrainLayer, bladeHeightCode, bladeStops, petalLighting, pressedFlowerCorrection, coatCode, packDiffuse, unpackDiffuse, packResponse, unpackResponse, railFoldCode, railOcclusion, remainingSkyLoss } from '../src/trace-material.js';
 import { makeTracePass } from '../src/trace-pass.js';
@@ -1714,6 +1715,47 @@ async function checkHorizon(renderer) {
       throw new Error('Incremental reflection capture left terrain clipped');
     }
     log('Offscreen terrain, opposite sky, moving probe, cube seam and parallax passed');
+    // Make the current and return views disagree. The live probe must
+    // keep showing the ridge until a complete, recent capture is used.
+    view.world = { centerX: () => -LANE_CENTER, roadHeight: () => 0, waterLevel: () => 0 };
+    const shore = new Vector3(60, 0, 118), road = new Vector3(0, 2.1, 118);
+    probe.update(renderer, shore, 'day', true);
+    direction.value.set(1, 0, 0);
+    const checkRidge = async (position, visible) => {
+      origin.value.copy(position);
+      quad.render(renderer);
+      const [r,g] = await renderer.readRenderTargetPixelsAsync(target, 0, 0, 4, 4);
+      if (visible ? r < 254 : r !== 0 || Math.abs(g-122) > 1) throw new Error('Water recovery reflection ' + [r,g]);
+    };
+    await checkRidge(shore, true);
+    geometry.translate(0, 0, -118);
+    const capture = (position, vehicle, expected, climate = 'day') => {
+      const render = renderer.render;
+      let calls = 0;
+      try {
+        renderer.render = function(...args) { calls++; return render.apply(this, args); };
+        probe.update(renderer, position, climate, true, vehicle);
+      } finally {
+        renderer.render = render;
+      }
+      if (calls !== expected) throw new Error('Recovery cube drew ' + calls + ' faces, expected ' + expected);
+    };
+    capture(shore, new Vector3(60, 5, 118), 0);
+    for (let i = 0; i < 6; i++) capture(shore, shore, 1);
+    await checkRidge(shore, true);
+    capture(road, road, 0);
+    await checkRidge(road, false);
+    capture(shore, shore, 6);
+    for (let i = 0; i < 5; i++) capture(shore, shore, 1);
+    capture(road, road, 6);
+    capture(shore, shore, 6);
+    for (let i = 0; i < 6; i++) capture(shore, shore, 1);
+    view.clouds.clock.value += 1.1;
+    capture(road, road, 6);
+    capture(shore, shore, 6);
+    for (let i = 0; i < 6; i++) capture(shore, shore, 1);
+    capture(road, road, 6, 'night');
+    log('Water recovery cube visibility, partial, stale and climate fallbacks passed');
   } finally {
     renderer.setRenderTarget(null);
     target.dispose();

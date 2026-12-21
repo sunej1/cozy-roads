@@ -1774,7 +1774,7 @@ export function makeTraceLighting(renderer, scene, camera, landscape, requestFra
     // Capture it while the first local bake runs. Otherwise a quick start
     // can compile both horizon shaders and draw six faces mid-drive.
     if (landscape.traceEnabled.value || (temporal && !driving && !bakedClimate)) {
-      distant.update(renderer, camera.position, climate, driving);
+      distant.update(renderer, camera.position, climate, driving, model.root.position);
     }
     lensHeight.value = model.lensCenter.y;
     plate.value.copy(model.plate);

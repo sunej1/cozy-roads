@@ -1,6 +1,7 @@
 import { Frustum, Matrix4, CubeCamera, CubeRenderTarget, HalfFloatType, LinearMipmapLinearFilter, Mesh, MeshBasicNodeMaterial,
   RendererUtils, Scene, Vector3 } from 'three/webgpu';
 import { cameraPosition, cubeTexture, mix, normalWorldGeometry, output, positionWorld, uniform, varying, vec3, vec4 } from 'three/tsl';
+import { LANE_CENTER } from './route.js';
 import { atmosphere } from './landscape.js';
 
 // Keep near geometry in the ray hierarchy. A distant reflection can see
@@ -71,6 +72,16 @@ export function terrainReflections(landscape, sunRGB, skyRGB, groundRGB, air) {
 
   const state = {}, eye = uniform(new Vector3());
   let previous, lastCloudTime = -Infinity;
+  let preparingReturn = false, returnTime = -Infinity;
+
+  function publish(key, time) {
+    [target, nextTarget] = [nextTarget, target];
+    probe.value = target.texture;
+    previous = key;
+    lastCloudTime = time;
+    eye.value.copy(camera.position);
+    returnTime = -Infinity;
+  }
   return {
     dispose() { target.dispose(); nextTarget?.dispose(); material.dispose(); dome.material.dispose(); },
     sample(direction, lod, position) {
@@ -87,7 +98,7 @@ export function terrainReflections(landscape, sunRGB, skyRGB, groundRGB, air) {
       // of the local weather field, and nearer ones at the actual ridge.
       return air ? air(position, direction, t.div(invRange.max(1e-6)), rgb, 1) : rgb;
     },
-    update(renderer, position, climate, moving = false) {
+    update(renderer, position, climate, moving = false, vehicle) {
       const { horizon, low, haze, terrainRevision } = landscape;
       // Inverse-range reprojection tracks small translations. Streaming
       // an unrelated tile should not invalidate all six faces mid-drive.
@@ -96,10 +107,34 @@ export function terrainReflections(landscape, sunRGB, skyRGB, groundRGB, air) {
       const time = clouds.clock.value;
       const incremental = moving && (key === previous || previous?.startsWith(key + '/'));
       const spread = incremental && eye.value.distanceToSquared(position) < 32 ** 2;
-      if (!spread) face = 0;
-      if (!face && (key === previous || spread) &&
-          eye.value.distanceToSquared(position) < (moving ? 324 : 4) && Math.abs(time - lastCloudTime) < 2) return;
-      if (!face) camera.position.copy(position);
+      const idle = (key === previous || spread) &&
+        eye.value.distanceToSquared(position) < (moving ? 324 : 4) && Math.abs(time - lastCloudTime) < 2;
+      // A deep-water recovery cuts straight to the road. Reuse only a
+      // finished cube well inside the normal 18 m reprojection radius.
+      const fresh = incremental && time >= returnTime && time - returnTime < 1;
+      if (!spread && fresh && camera.position.distanceToSquared(position) < 9 ** 2) {
+        publish(key, returnTime);
+        return;
+      }
+      // The live reflection always takes priority over speculative work.
+      if (!spread || (preparingReturn && !idle)) {
+        face = 0;
+        preparingReturn = false;
+      }
+      if (!face) {
+        if (idle) {
+          if (!spread || !vehicle || fresh) return;
+          const s = -vehicle.z, world = landscape.world;
+          if (vehicle.y > world.waterLevel(s, vehicle.x) + 0.5) return;
+          const lane = world.centerX(s) + LANE_CENTER;
+          if (Math.abs(vehicle.x - lane) < 28) return;
+          // The car keeps its station on recovery. Its chase camera
+          // trails by six metres, allowing for travel during capture.
+          camera.position.set(lane, world.roadHeight(s) + 2.1, -s);
+          preparingReturn = true;
+        } else camera.position.copy(position);
+        returnTime = -Infinity;
+      }
       // For an incremental capture the face is already known. Reject
       // off-axis pages before attaching them to the reflection scene.
       if (spread) {
@@ -122,8 +157,13 @@ export function terrainReflections(landscape, sunRGB, skyRGB, groundRGB, air) {
           renderer.render(capture, camera.children[face]);
           if (++face < 6) return;
           face = 0;
-          [target, nextTarget] = [nextTarget, target];
-          probe.value = target.texture;
+          // Leave the spare target and its capture position untouched
+          // until the cut or the next ordinary refresh. No third cube.
+          if (preparingReturn) {
+            preparingReturn = false;
+            returnTime = time;
+          } else publish(key, time);
+          return;
         } else {
           camera.renderTarget = target;
           const before = capture.onBeforeRender;
