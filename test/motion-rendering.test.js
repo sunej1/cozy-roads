@@ -350,9 +350,11 @@ test('cached terrain blocks only complete foreground ridges and retains an open 
   build(false, Infinity);
   assert.ok(update());
   assert.ok(top(center) > -0.15 && top(center) < 0);
+  assert.ok(mask.lowerLimit() > -1 && mask.lowerLimit() < top(center));
   build();
   assert.ok(update());
   assert.ok(top(center) > 0.4);
+  assert.equal(mask.lowerLimit(), -0.01);
   assert.ok(mask.coversBank(camera.position));
   assert.ok(mask.valid(chunks, new Vector3(3, -4, 0)));
   assert.ok(!mask.valid(chunks, new Vector3(0, -19.8, 0)));
@@ -364,6 +366,9 @@ test('cached terrain blocks only complete foreground ridges and retains an open 
   assert.ok(update());
   assert.ok(top(center) < 0);
   assert.ok(top(center + 32) > 0.4);
+  // A notch in just one slice must protect the whole lower edge.
+  assert.ok(mask.lowerLimit() < top(center));
+  for (let i = 0; i < points.count / 4; i++) assert.ok(mask.lowerLimit() <= top(i));
   build(false, 384);
   assert.ok(update());
   assert.ok(top(points.count / 4 - 1) < 0);

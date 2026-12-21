@@ -2,8 +2,8 @@ import { visibleMeadow } from './meadow.js';
 import { visibleCrowns } from './tree-casters.js';
 import { Box3, BufferAttribute, BufferGeometry, Color, Sphere, Frustum, InstancedMesh, BackSide, DepthTexture, HalfFloatType, Matrix4, Mesh, MeshBasicNodeMaterial, Quaternion, RenderTarget,
   RendererUtils, Vector3, Vector4 } from 'three/webgpu';
-import { cameraPosition, cameraViewMatrix, float, perspectiveDepthToViewZ, positionWorld, texture,
-  uniform, varying, vec2, vec4, viewZToPerspectiveDepth } from 'three/tsl';
+import { cameraPosition, cameraViewMatrix, float, normalGeometry, perspectiveDepthToViewZ, positionGeometry,
+  positionWorld, texture, uniform, varying, vec2, vec3, vec4, viewZToPerspectiveDepth } from 'three/tsl';
 import { terrainMask, terrainScreen } from './terrain-screen.js';
 
 const reflected = 3, distant = 4, replay = 5;
@@ -217,6 +217,13 @@ export function distantShading(renderer, scene, camera, landscape) {
   material.colorNode = texture(target.texture, uv).rgb;
   material.depthNode = z.sample(uv).r.greaterThanEqual(1).select(1,
     viewZToPerspectiveDepth(depth, float(camera.near), float(camera.far)).clamp(0, 1));
+  // The replay writes fragment depth. Clip the hidden part of its
+  // forward face before sampling the cached depth and colour. The
+  // other five faces have their own vertices and stay unchanged.
+  const lowerEdge = uniform(-0.5);
+  const p = positionGeometry;
+  const y = normalGeometry.z.lessThan(-0.9).select(p.y.max(lowerEdge), p.y);
+  material.positionNode = vec3(p.x, y, p.z);
   material.userData.distant = true;
   const backdrop = new Mesh(landscape.sky.geometry, material);
   backdrop.frustumCulled = false;
@@ -276,6 +283,9 @@ export function distantShading(renderer, scene, camera, landscape) {
       // The mask checks continuous terrain and clearance for every slice.
       masked = renderer.backend?.isWebGPUBackend &&
         mask.update(landscape.chunks, source, target.width, target.height);
+      // The unit sky box's forward face lies at z = -0.5. The mask
+      // already allows for camera travel until the next capture.
+      lowerEdge.value = masked ? mask.lowerLimit() * 0.5 : -0.5;
       mask.mesh.visible = !!masked;
       try {
         renderer.render(scene, source);

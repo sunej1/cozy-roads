@@ -124,7 +124,12 @@ export function terrainMask() {
   function coversBank(eye) {
     return strip.length > 0 && (strip.at(-1).id + 1) * CHUNK_LENGTH + eye.z >= bankRange;
   }
-  return { mesh, valid, update, coversBank };
+  // A single horizontal cut is safe only below every forward slice.
+  // Keep the upper half of the sky box and leave a 0.01 slope margin.
+  function lowerLimit() {
+    return Math.max(-1, Math.min(0, ...heights) - 0.01);
+  }
+  return { mesh, valid, update, coversBank, lowerLimit };
 }
 
 export function terrainScreen() {
