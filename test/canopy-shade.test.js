@@ -97,6 +97,35 @@ test('lateral streaming keeps the shade map until a crown reaches its footprint'
   assert.deepEqual(map.image.data, original);
 });
 
+test('prepared roadside shade stays detached and rejects a changed strip or station', () => {
+  const fir = x => ({
+    id: 0, broadleaves: [],
+    trees: { count: 1, instanceMatrix: { array: new Matrix4().makeTranslation(x, 0, -35).elements } },
+  });
+  const center = fir(0), edge = fir(-110), far = fir(900);
+  for (const [before, after, car] of [
+    [[center, edge, far], [center, edge], { x: 0, s: 30 }],
+    [[center], [center, edge], { x: 0, s: 30 }],
+    [[center, edge], [center], { x: 0, s: 30 }],
+    [[center, edge], [center, edge], { x: 0, s: 60 }],
+    [[center, edge], [center, edge], { x: 30, s: 30 }],
+  ]) {
+    const field = canopyShade(), map = shadeTexture(field);
+    const shore = { x: 60, s: 30 };
+    field.update(shore, before, 1);
+    const old = map.image.data.slice(), version = map.version;
+    field.prepareReturn(32);
+    field.prepareReturn(2);
+    field.update(shore, before, 1);
+    assert.equal(map.version, version);
+    assert.deepEqual(map.image.data, old);
+    field.update(car, after, 2);
+    const fresh = canopyShade();
+    fresh.update(car, after, 2);
+    assert.deepEqual(map.image.data, shadeTexture(fresh).image.data);
+  }
+});
+
 test('newly exposed strips and streamed trees match a fresh field', () => {
   const makeChunk = (id, x, s) => ({
     id, broadleaves: [],

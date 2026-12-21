@@ -58,6 +58,17 @@ export function canopyShade() {
   // and ignore terrain changes that cannot touch it.
   let revision, sources = [];
   const previous = new Uint8Array(data.length);
+  // Use the existing scroll buffer while the live field remains unchanged.
+  // A return from water moves across the road at the same station.
+  let preparedX;
+  function prepareReturn(lane) {
+    const x = Math.round(lane / SNAP) * SNAP - SPAN / 2;
+    const dx = (x - origin.value.x) / STEP;
+    if (!dx || Math.abs(dx) >= SIZE || x === preparedX || revision === undefined) return;
+    scroll(previous, data, sources, x, origin.value.y, dx, 0, true);
+    preparedX = x;
+  }
+
   function update(car, chunks, terrainRevision) {
     const x = Math.round(car.x / SNAP) * SNAP - SPAN / 2,
       z = Math.round(-car.s / SNAP) * SNAP - SPAN / 2;
@@ -67,21 +78,34 @@ export function canopyShade() {
       chunk.id * CHUNK_LENGTH <= -z + 32 && (chunk.id + 1) * CHUNK_LENGTH >= -z - SPAN - 32);
     const overlap = chunk => touches(chunk, Math.max(x, origin.value.x), Math.min(x, origin.value.x) + SPAN,
       Math.max(z, origin.value.y), Math.min(z, origin.value.y) + SPAN);
-    const reuse = revision !== undefined && Math.abs(dx) < SIZE && Math.abs(dz) < SIZE &&
-      (revision === terrainRevision || (sources.every(c => active.includes(c) || !overlap(c)) &&
-        active.every(c => sources.includes(c) || !overlap(c))));
+    const unchanged = intersects => revision === terrainRevision ||
+      (sources.every(c => active.includes(c) || !intersects(c)) &&
+       active.every(c => sources.includes(c) || !intersects(c)));
+    const reuse = revision !== undefined && Math.abs(dx) < SIZE && Math.abs(dz) < SIZE && unchanged(overlap);
+    // The new strip must also be clear of added or removed trees.
+    const ready = preparedX === x && !dz && reuse &&
+      unchanged(chunk => touches(chunk, x, x + SPAN, z, z + SPAN));
+    preparedX = undefined;
     revision = terrainRevision;
     sources = active;
     if (reuse && !dx && !dz) return;
+    origin.value.set(x, z);
+    if (ready) data.set(previous);
+    else {
+      if (reuse) previous.set(data);
+      scroll(data, previous, active, x, z, dx, dz, reuse);
+    }
+    map.needsUpdate = true;
+  }
+
+  function scroll(data, source, active, x, z, dx, dz, reuse) {
     const left = Math.max(0, -dx), right = Math.min(SIZE, SIZE - dx);
     const top = Math.max(0, -dz), bottom = Math.min(SIZE, SIZE - dz);
-    if (reuse) previous.set(data);
-    origin.value.set(x, z);
     data.fill(0);
     if (reuse) {
       for (let j = top; j < bottom; j++) {
         const start = ((j + dz) * SIZE + left + dx) * 2;
-        data.set(previous.subarray(start, start + (right - left) * 2), (j * SIZE + left) * 2);
+        data.set(source.subarray(start, start + (right - left) * 2), (j * SIZE + left) * 2);
       }
     }
     for (const chunk of active) {
@@ -148,8 +172,7 @@ export function canopyShade() {
         }
       }
     }
-    map.needsUpdate = true;
   }
   const ambientAt = point => sample(point).g.oneMinus();
-  return { ambient: field.g.oneMinus(), ambientAt, cover: field.r, coverAt, update };
+  return { ambient: field.g.oneMinus(), ambientAt, cover: field.r, coverAt, update, prepareReturn };
 }

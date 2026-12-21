@@ -716,6 +716,9 @@ async function frame(now) {
     if (!freecam && landscape.season === 'autumn') {
       landscape.seasonalGround.continueReturn(car, landscape.chunks);
     }
+    if (!freecam && surfaceAt(car, world, height) === 'Shallows') {
+      landscape.canopy.prepareReturn(world.centerX(car.s) + LANE_CENTER);
+    }
     await slot;
   }
 
