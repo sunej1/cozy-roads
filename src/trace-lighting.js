@@ -656,12 +656,19 @@ export function makeTraceLighting(renderer, scene, camera, landscape, requestFra
   }, 'vec3')();
   const lensHeight = uniform(0), plate = uniform(new Vector4());
   const glossEnd = 0.82;
+  // Geometry roughness can only raise the material minimum. When the
+  // whole gloss ramp is below it, the base pass keeps the entire probe.
+  const keepsProbe = material => material.roughnessNode?.isConstNode &&
+    material.roughnessNode.value >= glossEnd && !material.clearcoat;
   const glossWeight = r => smoothstep(0.55, glossEnd, r).oneMinus();
   // At high roughness part of the probe remains in the base colour.
   // Share the cosine visibility rays with that broad reflection. Leave
   // a small tail for directions outside the cosine lobe at grazing angles.
   // A thin leaf already gathers a separate hemisphere on the reverse.
-  const broadWeight = (r, leaf) => glossWeight(r).oneMinus().mul(leaf ? leaf.select(0, 0.88) : 0.88);
+  const broadWeight = (r, leaf, material) => {
+    const weight = leaf ? leaf.select(0, 0.88) : float(0.88);
+    return material && keepsProbe(material) ? weight : glossWeight(r).oneMinus().mul(weight);
+  };
   // Remove only the actual environment reflection, leaving analytic lights
   // and emission intact. The ray integral supplies both hits and misses.
   // Combined uses extra glossy samples on the vehicle. Replace the entire
@@ -715,12 +722,6 @@ export function makeTraceLighting(renderer, scene, camera, landscape, requestFra
       mix(smoothstep(0.06, 0.35, cosine.abs()).mul(0.28), float(0.15), smoothstep(0.47, 0.64, r)));
   const withoutProbe = Fn((_, { material }) => {
     if (!physical(material)) return output;
-    // Geometry roughness can only raise the grass minimum. Above the end
-    // of the gloss ramp the entire sky reflection stays in the base pass.
-    if (material.userData.traceBlade && material.roughnessNode?.isConstNode &&
-        material.roughnessNode.value >= glossEnd && !material.clearcoat) {
-      return vec4(output.rgb.max(0), output.a);
-    }
     let probe = specularSky.mul(glossWeight(roughness));
     if (material.clearcoat > 0) probe = probe.mul(coatTransmission()).add(coatSky.mul(clearcoat));
     const edge = traceCoverage(positionWorld.sub(center), landscape).mul(landscape.traceEnabled);
@@ -734,7 +735,7 @@ export function makeTraceLighting(renderer, scene, camera, landscape, requestFra
     if (material.userData.railFold) {
       probe = probe.mul(drivingCombined.select(railSkyShare(normalWorld.y, foldLayer).oneMinus(), 1));
     }
-    let radiance = output.rgb.sub(probe.mul(fog, edge)).max(0);
+    let radiance = (keepsProbe(material) ? output.rgb : output.rgb.sub(probe.mul(fog, edge))).max(0);
     if (material.userData.railFold) {
       const ambient = diffuseSky.add(specularSky.mul(broadWeight(roughness)));
       radiance = radiance.sub(ambient.mul(fog, railOcclusion(foldLayer), edge)).max(0);
@@ -841,7 +842,7 @@ export function makeTraceLighting(renderer, scene, camera, landscape, requestFra
   // a grazing glint on dark paint has a bounded skylight fraction.
   const materialLight = Fn((_, { material }) => {
     if (transparent(material) || !physical(material)) return packDiffuse(diffuseColor.rgb, diffuseSky);
-    const broad = broadWeight(roughness, material.leafCoverage?.greaterThan(0.5));
+    const broad = broadWeight(roughness, material.leafCoverage?.greaterThan(0.5), material);
     const ambient = diffuseSky.add(specularSky.mul(broad));
     const sky = material.clearcoat > 0 ? ambient.mul(coatTransmission()) : ambient;
     if (material.userData.railFold) {

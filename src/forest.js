@@ -19,12 +19,6 @@ export const grassMaterial = new THREE.MeshStandardNodeMaterial({
 export const bladeMaterial = new THREE.MeshStandardNodeMaterial({
   roughness: 0.96, vertexColors: true, side: THREE.DoubleSide,
 });
-// These two materials keep the same dry dielectric response in every
-// season. Wet ground and its varying roughness use a separate material.
-for (const material of [grassMaterial, bladeMaterial]) {
-  material.metalnessNode = float(material.metalness);
-  material.roughnessNode = float(material.roughness);
-}
 // Both sides of a foliage card represent the same outward-facing canopy.
 bladeMaterial.normalNode = grassMaterial.normalNode = coniferMaterial.normalNode = normalViewGeometry;
 export const understoryMaterial = new THREE.MeshStandardNodeMaterial({

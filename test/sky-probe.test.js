@@ -58,7 +58,7 @@ test('sky probe captures only the sky from the driver position and refreshes env
   assert.equal(faces.length,30);
 });
 
-test('rain hides the sun before capturing the sky and preserves the chosen time', () => {
+function weatherView() {
   const texture = new Texture();
   const assets = {
     treeAtlases: Object.fromEntries(['aspen', 'oak', 'maple', 'fir'].map(species =>
@@ -69,7 +69,29 @@ test('rain hides the sun before capturing the sky and preserves the chosen time'
     elevations: new Uint16Array(RELIEF_SIZE ** 2),
     clouds: gunzipSync(readFileSync(new URL('../assets/cloud-field.bin', import.meta.url))),
   };
-  const view = new WorldView(new Scene(), assets, { seed: 1 }, new PerspectiveCamera());
+  return new WorldView(new Scene(), assets, { seed: 1 }, new PerspectiveCamera());
+}
+
+test('fixed vegetation and stone inputs preserve wet surface roughness controls', () => {
+  const view = weatherView();
+  const fixed = [view.rockMaterial, view.seasonalGround.material, view.seasonalGround.flightMaterial,
+    view.meadow.impostor.material, ...Object.values(view.treeImpostors).flatMap(tree => [tree.material, tree.meshMaterial])];
+  const wet = [view.terrainMaterial, view.lowTerrainMaterial, view.roadMaterial, view.markingMaterial];
+  for (const material of [...fixed, ...wet]) {
+    assert.ok(material.metalnessNode.isConstNode);
+    assert.equal(material.metalnessNode.value, material.metalness);
+  }
+  for (const material of fixed) {
+    assert.ok(material.roughnessNode.isConstNode);
+    assert.equal(material.roughnessNode.value, material.roughness);
+  }
+  for (const material of [...wet, view.snow.material]) {
+    assert.ok(material.roughnessNode && !material.roughnessNode.isConstNode);
+  }
+});
+
+test('rain hides the sun before capturing the sky and preserves the chosen time', () => {
+  const view = weatherView();
   const discs = [];
   view.skyProbe.update = () => discs.push(view.sky.solarVisibility.value);
 

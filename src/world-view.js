@@ -671,6 +671,15 @@ export class WorldView {
       return builder.context.traceBeam && builder.material === this.terrainMaterial ? varying(sky) : sky;
     }, 'vec3');
     this.far = atmosphere(scene, this.mountainLight.visibilityAt, aerialSky, this.haze);
+    // These surfaces remain dielectric in all seasons. Specialize only
+    // fixed inputs so wet roads, snow and shorelines retain their gloss.
+    for (const material of [this.terrainMaterial, this.lowTerrainMaterial, this.roadMaterial,
+      this.markingMaterial, this.rockMaterial, grassMaterial, bladeMaterial, grassImpostor.material,
+      flowerMaterial, understoryMaterial, coniferMaterial, aspenMaterial, this.seasonalGround.material,
+      this.seasonalGround.flightMaterial, ...Object.values(this.treeImpostors).map(tree => tree.material)]) {
+      if (!material.metalnessMap) material.metalnessNode ??= float(material.metalness);
+      if (!material.roughnessMap) material.roughnessNode ??= float(material.roughness);
+    }
     // These moving cutouts are absent from the static ray cache.
     for (const material of [grassMaterial, bladeMaterial, flowerMaterial, understoryMaterial,
       this.seasonalGround.material, this.seasonalGround.flightMaterial]) {
