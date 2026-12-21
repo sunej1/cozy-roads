@@ -3,7 +3,7 @@ import { visibleCrowns } from './tree-casters.js';
 import { Box3, BufferAttribute, BufferGeometry, Color, Sphere, Frustum, InstancedMesh, BackSide, DepthTexture, HalfFloatType, Matrix4, Mesh, MeshBasicNodeMaterial, Quaternion, RenderTarget,
   RendererUtils, Vector3, Vector4 } from 'three/webgpu';
 import { cameraPosition, cameraViewMatrix, float, perspectiveDepthToViewZ, positionWorld, texture,
-  uniform, vec2, vec4, viewZToPerspectiveDepth } from 'three/tsl';
+  uniform, varying, vec2, vec4, viewZToPerspectiveDepth } from 'three/tsl';
 import { terrainMask, terrainScreen } from './terrain-screen.js';
 
 const reflected = 3, distant = 4, replay = 5;
@@ -199,8 +199,12 @@ export function distantShading(renderer, scene, camera, landscape) {
     type: HalfFloatType, depthTexture: new DepthTexture(1, 1), samples: 0,
   });
   const clip = uniform(new Matrix4()), offset = uniform(new Vector3());
-  const ray = positionWorld.sub(cameraPosition).normalize();
-  const direction = clip.mul(vec4(ray, 0));
+  // Both projections are linear in the eye ray. Its length cancels
+  // when projecting to UVs and converting the sampled depth between
+  // views. Interpolate the unnormalized projections across the sky box.
+  const ray = vec4(positionWorld.sub(cameraPosition), 0);
+  const direction = varying(clip.mul(ray));
+  const viewZ = varying(cameraViewMatrix.mul(ray).z);
   const translation = clip.mul(vec4(offset, 0));
   const project = p => p.xy.div(p.w.max(0.001)).mul(vec2(0.5, -0.5)).add(0.5);
   const z = texture(target.depthTexture);
@@ -208,7 +212,7 @@ export function distantShading(renderer, scene, camera, landscape) {
     .negate().sub(translation.w).div(direction.w.max(0.001));
   const first = range(project(direction));
   const uv = project(direction.mul(first).add(translation)).toVar();
-  const depth = range(uv).mul(cameraViewMatrix.mul(vec4(ray, 0)).z);
+  const depth = range(uv).mul(viewZ);
   const material = new MeshBasicNodeMaterial({ side: BackSide, fog: false });
   material.colorNode = texture(target.texture, uv).rgb;
   material.depthNode = z.sample(uv).r.greaterThanEqual(1).select(1,
