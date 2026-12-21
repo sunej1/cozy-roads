@@ -993,7 +993,8 @@ async function checkResolveHistory(renderer) {
 async function checkRayGroups(renderer) {
   // Use full, partial, mixed and uniform groups. The fragment fallback
   // deliberately writes a different value so it cannot pass this check.
-  const width = 37, height = 35;
+  // Exercise the driving grid, including a partial column and row.
+  const width = 140, height = 91;
   renderer.setSize(width, height, false);
   const first = cell => cell.x.lessThan(8).or(cell.x.greaterThanEqual(16).and(cell.y.mod(2).equal(1)));
   const pass = makeTracePass(vec4(0, 0, 0, -1), 1,

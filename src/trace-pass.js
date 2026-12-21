@@ -63,7 +63,9 @@ export function makeTracePass(node, scale = 1, motionSample = null, classify = n
     return { kernel, groupX, groupY, started: false, ready: false };
   }
   const direct = motionSample && makeKernel(4, 8);
-  const grouped = motionSample && classify && makeKernel(8, 16, classify);
+  // An 8 × 8 tile spans two 32-lane groups on the M2. It keeps nearby
+  // rays together with half the shared storage for the ordered cells.
+  const grouped = motionSample && classify && makeKernel(8, 8, classify);
   const material = new NodeMaterial();
   material.fragmentNode = node;
   material.name = 'Local lighting';
