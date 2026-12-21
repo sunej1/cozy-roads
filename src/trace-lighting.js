@@ -1366,7 +1366,16 @@ export function makeTraceLighting(renderer, scene, camera, landscape, requestFra
   const exposure = makeExposure(renderer, base, landscape.night);
   // Night views can be dominated by foreground scatter absent from the
   // opaque pass. Meter that same lit image after all trace bands finish.
-  const full = temporal ? makeTracePass(compute(true), 1, (pixel, grid) => compute(true, pixel, grid)) : null;
+  // Group leaf and metallic surfaces, which trace extra directions.
+  // This read chooses execution order only. Each sample still looks up
+  // its original surface and writes to its own pixel in the ray grid.
+  const faces = temporal && texture(beauty.getTexture('surface'));
+  const groupFirst = (cell, grid) => {
+    const pixel = vec2(cell).add(0.5).div(grid).mul(vec2(faces.size())).toIVec2();
+    const face = faces.load(pixel).toVar();
+    return face.z.lessThan(0).or(face.w.greaterThanEqual(1));
+  };
+  const full = temporal ? makeTracePass(compute(true), 1, (pixel, grid) => compute(true, pixel, grid), groupFirst) : null;
   // Use the same vehicle bounds at both resolutions, including in
   // freecam. A screen-space radius would move with the camera.
   const viewToCar = uniform(new Matrix4());
@@ -1559,7 +1568,10 @@ export function makeTraceLighting(renderer, scene, camera, landscape, requestFra
       }
     }
     if (useCinematic && temporal) {
-      if (!await full.render(renderer, invalidated, lightingScale, reconstruct.value === 0, driving)) return false;
+      // With the headlamps on, leaf and reflective surfaces have more
+      // divergent light paths. Keep the smaller daytime dispatch otherwise.
+      const groupRays = method.value === 2 && landscape.weather.beam.value > 0;
+      if (!await full.render(renderer, invalidated, lightingScale, reconstruct.value === 0, driving, groupRays)) return false;
       const reuse = driving && method.value === 2 && reconstruct.value;
       // Only moving Combined frames run the wider search. Use the exact
       // ray target dimensions, including the last partial workgroup.

@@ -1,5 +1,6 @@
 import { StorageTexture, HalfFloatType, NodeMaterial, QuadMesh, RenderTarget, RendererUtils, Vector2 } from 'three/webgpu';
-import { Fn, If, globalId, texture, textureStore, uniform, uvec2, vec2 } from 'three/tsl';
+import { atomicAdd, Fn, If, globalId, localId, texture, textureStore, uint, uniform, uvec2, vec2,
+  workgroupArray, workgroupBarrier } from 'three/tsl';
 
 // A finished full-resolution pixel has alpha one. Upsampling stores
 // negative view Z instead. A cleared texel has neither. Check the half
@@ -22,26 +23,47 @@ export function incompleteRows(data, width, full) {
 
 // Bound the number of paths in flight. Keep the full viewport so projected
 // positions, random sequences and history stay continuous across scissors.
-export function makeTracePass(node, scale = 1, motionSample = null) {
+export function makeTracePass(node, scale = 1, motionSample = null, classify = null) {
   const target = new RenderTarget(1, 1, { depthBuffer: false, type: HalfFloatType });
   const size = new Vector2(), state = {};
-  // The same half-float attachment is sampled by the denoiser after
-  // either path. Keep each 32-lane group on a compact patch of road.
-  const groupX = 4, groupY = 8;
   const grid = uniform(new Vector2());
-  let kernel, started = false, ready = false;
   if (motionSample) {
     const storage = new StorageTexture();
     storage.copy(target.texture);
     target.texture = storage;
-    kernel = Fn(() => {
-      const cell = globalId.xy;
+  }
+  // Larger groups let adjacent lanes take similar paths through the
+  // lighting shader without a second dispatch or a global sorting buffer.
+  function makeKernel(groupX, groupY, groupFirst) {
+    const count = groupX * groupY;
+    const counters = groupFirst && workgroupArray('uint', 2).toAtomic();
+    const order = groupFirst && workgroupArray('uvec2', count);
+    const kernel = Fn(() => {
+      let cell = globalId.xy;
+      if (groupFirst) {
+        // WebGPU clears both counters for each group. Fill the list from
+        // opposite ends so the two sets meet without a prefix sum. Tail
+        // lanes also need a slot and must reach the barrier before exiting.
+        const point = globalId.xy.toVar();
+        const kind = uint(1).toVar();
+        If(point.lessThan(uvec2(grid)).all(), () => {
+          kind.assign(groupFirst(point, grid).select(uint(0), uint(1)));
+        });
+        const rank = atomicAdd(counters.element(kind), uint(1)).toVar();
+        const index = kind.equal(uint(0)).select(rank, uint(count - 1).sub(rank));
+        order.element(index).assign(point);
+        workgroupBarrier();
+        cell = order.element(localId.y.mul(uint(groupX)).add(localId.x)).toVar();
+      }
       If(cell.lessThan(uvec2(grid)).all(), () => {
-        textureStore(storage, cell, motionSample(vec2(cell).add(0.5), grid)).toWriteOnly();
+        textureStore(target.texture, cell, motionSample(vec2(cell).add(0.5), grid)).toWriteOnly();
       });
     })().computeKernel([groupX, groupY, 1]);
     kernel.name = 'Local lighting compute';
+    return { kernel, groupX, groupY, started: false, ready: false };
   }
+  const direct = motionSample && makeKernel(4, 8);
+  const grouped = motionSample && classify && makeKernel(8, 16, classify);
   const material = new NodeMaterial();
   material.fragmentNode = node;
   material.name = 'Local lighting';
@@ -61,8 +83,14 @@ export function makeTracePass(node, scale = 1, motionSample = null) {
   }
   return {
     output: texture(target.texture),
-    dispose() { kernel?.dispose(); material.dispose(); target.dispose(); },
-    async render(renderer, invalidated, resolution = scale, full = scale === 1, moving = false) {
+    dispose() {
+      direct?.kernel.dispose();
+      grouped?.kernel.dispose();
+      material.dispose();
+      target.dispose();
+    },
+    async render(renderer, invalidated, resolution = scale, full = scale === 1, moving = false, groupRays = false) {
+      const program = groupRays && grouped ? grouped : direct;
       renderer.getDrawingBufferSize(size);
       const width = Math.max(1, Math.floor(size.x * resolution));
       const height = Math.max(1, Math.floor(size.y * resolution));
@@ -78,18 +106,19 @@ export function makeTracePass(node, scale = 1, motionSample = null) {
           renderer.setRenderTarget(target);
           renderer.autoClear = clear;
           // Let the existing quad draw during asynchronous compilation.
-          if (kernel && !started) {
-            started = true;
+          if (program && !program.started) {
+            program.started = true;
             renderer.initRenderTarget(target);
-            renderer.compileComputeAsync(kernel).then(() => { ready = true; }, error => {
+            renderer.compileComputeAsync(program.kernel).then(() => { program.ready = true; }, error => {
               console.warn('Using fragment lighting after compute compilation failed', error);
             });
           }
-          if (ready && moving && !full && clear && count === height && motionBudget === maxMotionPixels) {
+          if (program?.ready && moving && !full && clear && count === height && motionBudget === maxMotionPixels) {
             // Sentinel for incompleteRows. Retries and reduced budgets
             // use the banded quad so a failed dispatch cannot repeat.
             renderer.clear(true, false, false);
             grid.value.set(width, height);
+            const { kernel, groupX, groupY } = program;
             renderer.compute(kernel, [Math.ceil(width / groupX), Math.ceil(height / groupY), 1]);
           } else quad.render(renderer);
         } finally {

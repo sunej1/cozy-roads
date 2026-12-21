@@ -951,6 +951,41 @@ async function checkResolveHistory(renderer) {
   }
 }
 
+async function checkRayGroups(renderer) {
+  // Use full, partial, mixed and uniform groups. The fragment fallback
+  // deliberately writes a different value so it cannot pass this check.
+  const width = 37, height = 35;
+  renderer.setSize(width, height, false);
+  const first = cell => cell.x.lessThan(8).or(cell.x.greaterThanEqual(16).and(cell.y.mod(2).equal(1)));
+  const pass = makeTracePass(vec4(0, 0, 0, -1), 1,
+    pixel => vec4(pixel, 1, -1), first);
+  const compile = renderer.compileComputeAsync;
+  let pending;
+  renderer.compileComputeAsync = function (...args) {
+    return pending = compile.apply(this, args);
+  };
+  try {
+    await pass.render(renderer, () => false, 1, false, true, true);
+    await pending;
+    await pass.render(renderer, () => false, 1, false, true, true);
+    const target = pass.output.value.renderTarget;
+    const pixels = await renderer.readRenderTargetPixelsAsync(target, 0, 0, width, height);
+    for (let y = 0; y < height; y++) {
+      for (let x = 0; x < width; x++) {
+        const i = 4 * (y * width + x);
+        if (DataUtils.fromHalfFloat(pixels[i]) !== x + 0.5 ||
+            DataUtils.fromHalfFloat(pixels[i+1]) !== y + 0.5 || pixels[i+2] !== 0x3c00 || pixels[i+3] !== 0xbc00) {
+          throw new Error('Misplaced grouped ray at ' + [x, y]);
+        }
+      }
+    }
+    log('Grouped lighting preserved every pixel on a partial grid');
+  } finally {
+    renderer.compileComputeAsync = compile;
+    pass.dispose();
+  }
+}
+
 async function checkBands(renderer) {
   const width = 633, height = 351;
   renderer.setSize(width, height, false);
@@ -3721,6 +3756,7 @@ try {
         await checkSpatialHistory(renderer);
         await checkSpatialSequence(renderer);
         await checkLightingFootprint(renderer);
+        await checkRayGroups(renderer);
       }
       await checkSparseLighting(renderer);
       await checkBands(renderer);
