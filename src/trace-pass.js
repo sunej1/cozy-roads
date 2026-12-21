@@ -34,7 +34,7 @@ export function makeTracePass(node, scale = 1, motionSample = null, classify = n
   }
   // Larger groups let adjacent lanes take similar paths through the
   // lighting shader without a second dispatch or a global sorting buffer.
-  function makeKernel(groupX, groupY, groupFirst) {
+  function makeKernel(groupX, groupY, groupFirst, dry) {
     const count = groupX * groupY;
     const counters = groupFirst && workgroupArray('uint', 2).toAtomic();
     const order = groupFirst && workgroupArray('uvec2', count);
@@ -56,16 +56,22 @@ export function makeTracePass(node, scale = 1, motionSample = null, classify = n
         cell = order.element(localId.y.mul(uint(groupX)).add(localId.x)).toVar();
       }
       If(cell.lessThan(uvec2(grid)).all(), () => {
-        textureStore(target.texture, cell, motionSample(vec2(cell).add(0.5), grid)).toWriteOnly();
+        const sample = motionSample(vec2(cell).add(0.5), grid);
+        textureStore(target.texture, cell, dry ? sample.context({ dryWeather: true }) : sample).toWriteOnly();
       });
     })().computeKernel([groupX, groupY, 1]);
     kernel.name = 'Local lighting compute';
     return { kernel, groupX, groupY, started: false, ready: false };
   }
-  const direct = motionSample && makeKernel(4, 8);
-  // An 8 × 8 tile spans two 32-lane groups on the M2. It keeps nearby
-  // rays together with half the shared storage for the ordered cells.
-  const grouped = motionSample && classify && makeKernel(8, 8, classify);
+  // Compile each weather and ordering combination only on first use.
+  // An 8 × 8 tile spans two 32-lane groups on the M2.
+  const direct = [], grouped = [];
+  function programFor(groupRays, dry) {
+    if (!motionSample) return null;
+    const index = Number(dry);
+    if (groupRays && classify) return grouped[index] ??= makeKernel(8, 8, classify, dry);
+    return direct[index] ??= makeKernel(4, 8, null, dry);
+  }
   const material = new NodeMaterial();
   material.fragmentNode = node;
   material.name = 'Local lighting';
@@ -86,13 +92,12 @@ export function makeTracePass(node, scale = 1, motionSample = null, classify = n
   return {
     output: texture(target.texture),
     dispose() {
-      direct?.kernel.dispose();
-      grouped?.kernel.dispose();
+      for (const program of [...direct, ...grouped]) program?.kernel.dispose();
       material.dispose();
       target.dispose();
     },
-    async render(renderer, invalidated, resolution = scale, full = scale === 1, moving = false, groupRays = false) {
-      const program = groupRays && grouped ? grouped : direct;
+    async render(renderer, invalidated, resolution = scale, full = scale === 1, moving = false, groupRays = false, dry = false) {
+      const program = programFor(groupRays, dry);
       renderer.getDrawingBufferSize(size);
       const width = Math.max(1, Math.floor(size.x * resolution));
       const height = Math.max(1, Math.floor(size.y * resolution));

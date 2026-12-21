@@ -898,7 +898,7 @@ export function makeTraceLighting(renderer, scene, camera, landscape, requestFra
       } else exact();
       result.mulAssign(blocker.mul(coverage).oneMinus());
     });
-    if (builder.context.clearAir) return result;
+    if (builder.context.clearAir || builder.context.dryWeather) return result;
     If(landscape.weather.fog.greaterThan(0).and(result.greaterThan(0.0001)), () => {
       const densityAt = p => landscape.weather.mistAt(p, landscape.clouds.volume).density;
       result.mulAssign(fogTransmission(source, offset, densityAt, landscape.traceMotion.greaterThan(0).and(distance.lessThan(24)).select(int(4), int(8))));
@@ -914,13 +914,13 @@ export function makeTraceLighting(renderer, scene, camera, landscape, requestFra
   }, { point: 'vec3', return: 'float' });
   // Sharp solar visibility for reflected pavement and the moving car.
   // Use the original visibility query to avoid recursive relighting.
-  const secondarySun = traceFunction(([local]) => {
+  const secondarySun = traceFunction(([local], builder) => {
     const world = local.add(center);
     const visible = landscape.mountainLight.visibilityAt(world).mul(landscape.clouds.shadowAt(world)).toVar();
     If(visible.greaterThan(0.001), () => {
       const blocked = meshShadow(local, sun, sun, 0, 84, false).a;
       visible.mulAssign(blocked.oneMinus());
-      If(landscape.weather.fog.greaterThan(0), () => {
+      if (!builder.context.dryWeather) If(landscape.weather.fog.greaterThan(0), () => {
         visible.mulAssign(sunDepth(world).negate().exp());
       });
     });
@@ -1599,7 +1599,8 @@ export function makeTraceLighting(renderer, scene, camera, landscape, requestFra
       // With the headlamps on, leaf and reflective surfaces have more
       // divergent light paths. Keep the smaller daytime dispatch otherwise.
       const groupRays = method.value === 2 && landscape.weather.beam.value > 0;
-      if (!await full.render(renderer, invalidated, lightingScale, reconstruct.value === 0, driving, groupRays)) return false;
+      const dry = !landscape.weather.fog.value && !landscape.weather.rain.value;
+      if (!await full.render(renderer, invalidated, lightingScale, reconstruct.value === 0, driving, groupRays, dry)) return false;
       const reuse = driving && method.value === 2 && reconstruct.value;
       // Only moving Combined frames run the wider search. Use the exact
       // ray target dimensions, including the last partial workgroup.

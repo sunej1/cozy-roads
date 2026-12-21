@@ -221,7 +221,8 @@ export function scatteredRear(eye, ray, reach, jitter, extinction, visibility, d
 // ending at this surface. Transmission through glass continues separately.
 export function reflectionAir(landscape, eye, skyRGB, sunRGB, sunDepth, sunOcclusion) {
   const { weather, clouds, airTint, traceCenter, sunDirection: sun, mountainLight } = landscape;
-  return traceFunction(([start, dir, distance, radiance, share]) => {
+  return traceFunction(([start, dir, distance, radiance, share], builder) => {
+    if (builder.context.dryWeather) return radiance;
     const result = vec3(radiance).toVar();
     If(weather.fog.add(weather.rain).greaterThan(0).and(share.greaterThan(0)), () => {
       const range = distance.clamp(0, 360).toVar();
@@ -277,7 +278,10 @@ export function reflectionAir(landscape, eye, skyRGB, sunRGB, sunDepth, sunOcclu
 
 export function traceAir(landscape, view, viewToWorld, sunRGB, sunOcclusion, rotation, visibility, skyRGB, probe, sunDepth, rear, fromCar, steps = int(32), pixel = screenCoordinate.xy) {
   const { weather, mountainLight, clouds, sunDirection: sun, traceCenter } = landscape;
-  return Fn(() => {
+  return Fn((_, { context }) => {
+    // Dry air still scatters sunlight through the aerosol layer. Only
+    // omit contributions that require a fog bank or a shower.
+    const dry = context.dryWeather;
     const scatter = float(0).toVar(), passed = float(1).toVar();
     const origin = viewToWorld.mul(vec4(0, 0, 0, 1)).xyz.toVar();
     const ray = viewToWorld.mul(vec4(view, 0)).xyz.normalize().toVar();
@@ -293,7 +297,7 @@ export function traceAir(landscape, view, viewToWorld, sunRGB, sunOcclusion, rot
     const extra = vec3(0).toVar(), rainThrough = float(1).toVar();
     // ITU-R P.1817-1 strong rain (25 mm/h), 6.9 dB/km in natural units.
     const extinction = weather.rain.mul(6.9 * Math.LN10 / 10000);
-    If(weather.rain.greaterThan(0), () => {
+    if (!dry) If(weather.rain.greaterThan(0), () => {
       // Local shower with an exponential density envelope. Integrate it to
       // the actual receiver. A distant peak should see only the thickness
       // of this shower. The rolling fog has its own extinction and lamps.
@@ -304,8 +308,9 @@ export function traceAir(landscape, view, viewToWorld, sunRGB, sunOcclusion, rot
     });
     // With haze and fog disabled there are no scattering particles.
     // Rain and lamp transmission are evaluated separately.
-    const haze = weather.rain.lessThan(1).and(landscape.haze.greaterThan(0));
-    If(landscape.traceEnabled.greaterThan(0).and(haze.or(weather.fog.greaterThan(0))), () => {
+    const haze = landscape.haze.greaterThan(0);
+    const scatterAir = dry ? haze : weather.rain.lessThan(1).and(haze).or(weather.fog.greaterThan(0));
+    If(landscape.traceEnabled.greaterThan(0).and(scatterAir), () => {
       const near = float(0).toVar();
       Loop({ start: int(0), end: steps, type: 'int' }, ({ i }) => {
         const far = float(i).add(1).div(float(steps)).pow2().mul(SCATTER_RANGE).min(reach).toVar();
@@ -315,13 +320,13 @@ export function traceAir(landscape, view, viewToWorld, sunRGB, sunOcclusion, rot
         const coverage = traceCoverage(local, landscape).toVar();
         const aerosol = point.y.max(0).mul(-1/170).exp().mul(0.00175, landscape.haze);
         const mist = float(0).toVar();
-        If(weather.fog.greaterThan(0), () => {
+        if (!dry) If(weather.fog.greaterThan(0), () => {
           mist.assign(weather.mistAt(point, clouds.volume).density);
         });
         const density = aerosol.add(mist).toVar();
         const transmission = ds.mul(density).negate().exp().toVar();
         const weight = passed.mul(transmission.oneMinus()).toVar();
-        If(mist.greaterThan(0.0001), () => {
+        if (!dry) If(mist.greaterThan(0.0001), () => {
           // Paired directions cover opposite hemispheres. Rotate them
           // through the volume and across temporal samples so a trunk
           // can shelter the bank even if it is behind the camera.
@@ -344,7 +349,7 @@ export function traceAir(landscape, view, viewToWorld, sunRGB, sunOcclusion, rot
         });
         // Analytic integral for constant density within a segment.
         const angular = float(response).toVar();
-        If(weather.fog.greaterThan(0).and(visible.greaterThan(0.001)), () => {
+        if (!dry) If(weather.fog.greaterThan(0).and(visible.greaterThan(0.001)), () => {
           const depth = sunDepth(point).toVar();
           const droplets = fogSunResponse(cos, depth);
           angular.assign(mix(response.mul(depth.negate().exp()), droplets, mist.div(density.max(0.0001))));
@@ -355,6 +360,7 @@ export function traceAir(landscape, view, viewToWorld, sunRGB, sunOcclusion, rot
         If(far.greaterThanEqual(reach).or(passed.lessThan(0.004)), () => { Break(); });
       });
     });
+    if (dry) return vec4(sunRGB.mul(scatter, 0.23), 1);
     // Preserve the endpoints and mirrored strata of the lens integrals.
     // Motion history supplies the remaining equiangular samples.
     const litFog = weather.fog.mul(landscape.traceEnabled);

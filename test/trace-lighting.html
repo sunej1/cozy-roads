@@ -998,24 +998,28 @@ async function checkRayGroups(renderer) {
   renderer.setSize(width, height, false);
   const first = cell => cell.x.lessThan(8).or(cell.x.greaterThanEqual(16).and(cell.y.mod(2).equal(1)));
   const pass = makeTracePass(vec4(0, 0, 0, -1), 1,
-    pixel => vec4(pixel, 1, -1), first);
+    pixel => Fn((_, { context }) => vec4(pixel, context.dryWeather ? 2 : 1, -1))(), first);
   const compile = renderer.compileComputeAsync;
   let pending;
   renderer.compileComputeAsync = function (...args) {
     return pending = compile.apply(this, args);
   };
   try {
-    await pass.render(renderer, () => false, 1, false, true, true);
-    await pending;
-    await pass.render(renderer, () => false, 1, false, true, true);
-    const target = pass.output.value.renderTarget;
-    const pixels = await renderer.readRenderTargetPixelsAsync(target, 0, 0, width, height);
-    for (let y = 0; y < height; y++) {
-      for (let x = 0; x < width; x++) {
-        const i = 4 * (y * width + x);
-        if (DataUtils.fromHalfFloat(pixels[i]) !== x + 0.5 ||
-            DataUtils.fromHalfFloat(pixels[i+1]) !== y + 0.5 || pixels[i+2] !== 0x3c00 || pixels[i+3] !== 0xbc00) {
-          throw new Error('Misplaced grouped ray at ' + [x, y]);
+    // Alternate weather on both dispatch shapes, then revisit a cached
+    // shader. A stale dry shader would suppress the fog when it returns.
+    for (const [grouped, dry] of [[true, false], [true, true], [false, true], [false, false], [true, false]]) {
+      await pass.render(renderer, () => false, 1, false, true, grouped, dry);
+      await pending;
+      await pass.render(renderer, () => false, 1, false, true, grouped, dry);
+      const target = pass.output.value.renderTarget;
+      const pixels = await renderer.readRenderTargetPixelsAsync(target, 0, 0, width, height);
+      for (let y = 0; y < height; y++) {
+        for (let x = 0; x < width; x++) {
+          const i = 4 * (y * width + x);
+          if (DataUtils.fromHalfFloat(pixels[i]) !== x + 0.5 ||
+              DataUtils.fromHalfFloat(pixels[i+1]) !== y + 0.5 || DataUtils.fromHalfFloat(pixels[i+2]) !== (dry ? 2 : 1) || pixels[i+3] !== 0xbc00) {
+            throw new Error('Lighting dispatch mismatch ' + [grouped, dry, x, y]);
+          }
         }
       }
     }
@@ -2427,14 +2431,19 @@ async function checkFogBounce(renderer) {
     // that the same dry path responds to the haze switch in both directions.
     weather.fog.value = 0;
     landscape.haze = uniform(0);
-    material.fragmentNode = traceAir(landscape, vec3(0,0,-25), uniform(new Matrix4()), vec3(12,0,0),
-      () => float(0), float(0), v => v, vec3(0), probe, () => float(0), null, null, int(6));
-    material.needsUpdate = true;
-    for (const haze of [0, 1, 0]) {
-      landscape.haze.value = haze;
-      quad.render(renderer);
-      const [r,g,b,a] = await renderer.readRenderTargetPixelsAsync(target, 0, 0, 4, 4);
-      if (g || b || a !== 255 || (r > 0) !== Boolean(haze)) throw new Error('Dry haze ' + [haze,r,g,b,a]);
+    const reference = [];
+    for (const dry of [false, true]) {
+      const air = traceAir(landscape, vec3(0,0,-25), uniform(new Matrix4()), vec3(12,0,0),
+        () => float(0), float(0), v => v, vec3(0), probe, () => float(0), null, null, int(6));
+      material.fragmentNode = dry ? air.context({ dryWeather: true }) : air;
+      material.needsUpdate = true;
+      for (const haze of [0, 1, 0]) {
+        landscape.haze.value = haze;
+        quad.render(renderer);
+        const [r,g,b,a] = await renderer.readRenderTargetPixelsAsync(target, 0, 0, 4, 4);
+        if (!dry) reference[haze] = r;
+        if (r !== reference[haze] || g || b || a !== 255 || (r > 0) !== Boolean(haze)) throw new Error('Dry haze ' + [haze,r,g,b,a]);
+      }
     }
     log('Clear air and sunlit haze preserved transmission through a live switch');
     // A sloping density field has an exact midpoint integral. Looking
