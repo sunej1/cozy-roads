@@ -73,6 +73,7 @@ export function terrainReflections(landscape, sunRGB, skyRGB, groundRGB, air) {
   const state = {}, eye = uniform(new Vector3());
   let previous, lastCloudTime = -Infinity;
   let preparingReturn = false, returnTime = -Infinity;
+  const returnEye = new Vector3();
 
   function publish(key, time) {
     [target, nextTarget] = [nextTarget, target];
@@ -112,12 +113,16 @@ export function terrainReflections(landscape, sunRGB, skyRGB, groundRGB, air) {
       // A deep-water recovery cuts straight to the road. Reuse only a
       // finished cube well inside the normal 18 m reprojection radius.
       const fresh = incremental && time >= returnTime && time - returnTime < 1;
-      if (!spread && fresh && camera.position.distanceToSquared(position) < 9 ** 2) {
-        publish(key, returnTime);
-        return;
+      const recover = !spread && fresh && returnEye.distanceToSquared(position) < 9 ** 2;
+      if (recover) {
+        camera.position.copy(returnEye);
+        if (!face) {
+          publish(key, returnTime);
+          return;
+        }
       }
       // The live reflection always takes priority over speculative work.
-      if (!spread || (preparingReturn && !idle)) {
+      if ((!spread && !recover) || (preparingReturn && !idle)) {
         face = 0;
         preparingReturn = false;
       }
@@ -132,8 +137,11 @@ export function terrainReflections(landscape, sunRGB, skyRGB, groundRGB, air) {
           // trails by six metres, allowing for travel during capture.
           camera.position.set(lane, world.roadHeight(s) + 2.1, -s);
           preparingReturn = true;
-        } else camera.position.copy(position);
-        returnTime = -Infinity;
+          returnTime = -Infinity;
+        } else {
+          camera.position.copy(position);
+          if (!spread) returnTime = -Infinity;
+        }
       }
       // For an incremental capture the face is already known. Reject
       // off-axis pages before attaching them to the reflection scene.
@@ -157,10 +165,11 @@ export function terrainReflections(landscape, sunRGB, skyRGB, groundRGB, air) {
           renderer.render(capture, camera.children[face]);
           if (++face < 6) return;
           face = 0;
-          // Leave the spare target and its capture position untouched
-          // until the cut or the next ordinary refresh. No third cube.
+          // A subsequent live refresh overwrites the spare in face order.
+          // Remember where its untouched faces were captured.
           if (preparingReturn) {
             preparingReturn = false;
+            returnEye.copy(camera.position);
             returnTime = time;
           } else publish(key, time);
           return;
@@ -169,6 +178,19 @@ export function terrainReflections(landscape, sunRGB, skyRGB, groundRGB, air) {
           const before = capture.onBeforeRender;
           capture.onBeforeRender = cullFace;
           try {
+            if (recover) {
+              // Only the first 'face' views have been overwritten. Restore
+              // them at the original eye before filtering the entire cube.
+              camera.updateMatrixWorld();
+              for (let i = 0; i < face; i++) {
+                nextTarget.texture.mipmapsAutoUpdate = i === face - 1;
+                renderer.setRenderTarget(nextTarget, i);
+                renderer.render(capture, camera.children[i]);
+              }
+              face = 0;
+              publish(key, returnTime);
+              return;
+            }
             camera.update(renderer, capture);
           } finally {
             capture.onBeforeRender = before;
