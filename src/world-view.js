@@ -3,7 +3,7 @@ import { traceCoverage } from './trace-range.js';
 import { nightSky } from './night-sky.js';
 import { ROAD_LIFT, PAINT_LIFT } from './trace-road.js';
 import { rainSlope } from './rain-surface.js';
-import { Fn, If, attribute, bumpMap, cameraPosition, cameraViewMatrix, color, diffuseColor, dot, float, instanceColor, luminance, lightTargetDirection, materialColor, normalMap, normalView, normalWorldGeometry, mix as mixColor, normalViewGeometry, positionWorld, shadow, smoothstep, texture, uniform, uv, varying, vec2, vec3, vec4 } from 'three/tsl';
+import { Fn, If, attribute, bumpMap, cameraPosition, cameraViewMatrix, color, diffuseColor, dot, float, instanceColor, luminance, lightTargetDirection, materialColor, normalMap, normalView, normalWorldGeometry, mix as mixColor, normalViewGeometry, positionWorld, renderGroup, shadow, smoothstep, texture, uniform, uv, varying, vec2, vec3, vec4 } from 'three/tsl';
 import { mountainLight } from './mountain-light.js';
 import { canopyShadowFilter } from './canopy-shadow.js';
 import { CASTER_LAYER, primeSolidShadow, primeTreeShadow, shadowReceivers, updateTreeCasters } from './tree-casters.js';
@@ -705,12 +705,14 @@ export class WorldView {
       // leaf instead. Preserve the original approximation on the base pass.
       material.emissiveNode = Fn((_, { context }) => context.traceReflection ? vec3(0) : glow, 'vec3')();
     }
-    this.traceCenter = uniform(new THREE.Vector3());
+    // All objects in a pass share the light volume and moving shadows.
+    // Update these together once per render, including the lake mirror.
+    this.traceCenter = uniform(new THREE.Vector3()).setGroup(renderGroup);
     this.traceEnabled = uniform(0);
     this.traceMotion = uniform(0);
-    this.canopyPhase = uniform(-1);
-    this.traceMin = uniform(new THREE.Vector3());
-    this.traceMax = uniform(new THREE.Vector3());
+    this.canopyPhase = uniform(-1).setGroup(renderGroup);
+    this.traceMin = uniform(new THREE.Vector3()).setGroup(renderGroup);
+    this.traceMax = uniform(new THREE.Vector3()).setGroup(renderGroup);
     const traceRegion = traceCoverage(positionWorld.sub(this.traceCenter), this).mul(this.traceEnabled);
     this.water = makeWater(sunlight, assets.gravel, assets.bedrock, this.skyProbe.sample, this.sunDirection, this.airTint);
     // The half-resolution lake keeps the meadow clumps. Individual blades only resolve in the main view.
@@ -749,10 +751,10 @@ export class WorldView {
     const solidVisibility = new DepthVisibility(this.sun, solidDepth);
     const treeVisibility = new DepthVisibility(this.sun, leafDepth);
     const ordinaryVisibility = shadow(this.sun);
-    this.shadowRight = uniform(new THREE.Vector3());
-    this.shadowUp = uniform(new THREE.Vector3());
+    this.shadowRight = uniform(new THREE.Vector3()).setGroup(renderGroup);
+    this.shadowUp = uniform(new THREE.Vector3()).setGroup(renderGroup);
     this.detailedTreeShadows = uniform(1);
-    this.shadowCenter = uniform(this.sun.target.position);
+    this.shadowCenter = uniform(this.sun.target.position).setGroup(renderGroup);
     this.treeShadowCoverage = position => {
       const relative = position.sub(this.shadowCenter);
       const border = dot(relative, this.shadowRight).abs().max(dot(relative, this.shadowUp).abs());

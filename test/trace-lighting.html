@@ -12,7 +12,7 @@ import { SeasonalGround, powderGradients, powderNoise } from '../src/seasonal-gr
 import { velocity, rtt, context, pass, mx_noise_float, getViewPosition, cameraPosition, positionWorld, bool, float, Fn, int, ivec2, Loop, screenUV, texture, uniform, vec2, vec3, vec4 } from 'three/tsl';
 import { makeTreeImpostor } from '../src/tree-impostor.js';
 import { primeTreeShadow } from '../src/tree-casters.js';
-import { pressedBladeNormal, treeColor } from '../src/forest.js';
+import { pressedBladeNormal, treeColor, windTime } from '../src/forest.js';
 import { accumulateSky } from '../src/sky-radiance.js';
 import { plateLight, addPlateLight } from '../src/plate-light.js';
 import { powderPipeline, clampFrameLoads, detailFade, groundDetail, limitDarkFlecks, restoreDetail } from '../src/cinematic.js';
@@ -2317,6 +2317,45 @@ async function checkMistColumns(renderer, weather, volume) {
   }
 }
 
+// Moving scene uniforms should reach every draw, including when a
+// secondary view renders between two visits to the main target.
+async function checkSceneUniforms(renderer) {
+  const scene = new Scene(), camera = new OrthographicCamera(-1, 1, 1, -1, 0.1, 10);
+  const target = new RenderTarget(4, 2, { type: HalfFloatType });
+  const mirror = target.clone();
+  const oldTime = windTime.value;
+  const geometry = new PlaneGeometry(1, 2);
+  const material = new NodeMaterial();
+  const weather = new Weather(new Scene());
+  const origin = weather.headlights[0].origin;
+  material.fragmentNode = vec4(windTime, weather.clock, origin.x, 1);
+  for (const x of [-0.5, 0.5]) {
+    const panel = new Mesh(geometry, material);
+    panel.position.set(x, 0, -1);
+    scene.add(panel);
+  }
+  try {
+    for (const [rt, time] of [[target, 2], [mirror, 5], [target, 8]]) {
+      windTime.value = time;
+      weather.clock.value = time + 1;
+      weather.headlights[0].light.position.x = time + 2;
+      renderer.setRenderTarget(rt);
+      renderer.render(scene, camera);
+      const data = await renderer.readRenderTargetPixelsAsync(rt, 0, 0, 4, 2);
+      for (let i = 0; i < data.length; i++) {
+        if (i % 4 !== 3 && DataUtils.fromHalfFloat(data[i]) !== time + i % 4) {
+          throw Error('Stale scene uniform at time ' + time + ', channel ' + i);
+        }
+      }
+    }
+    log('Wind, weather and headlight uniforms followed both render targets');
+  } finally {
+    windTime.value = oldTime;
+    renderer.setRenderTarget(null);
+    for (const resource of [geometry, material, target, mirror]) resource.dispose();
+  }
+}
+
 async function checkHeadlightBounds(renderer) {
   // The same lamp should illuminate a receiver identically through the
   // standard Three.js path and the bounded path used by traced materials.
@@ -3878,6 +3917,7 @@ try {
       await checkSparseLighting(renderer);
       await checkBands(renderer);
       await checkDetail(renderer);
+      await checkSceneUniforms(renderer);
       await checkHeadlightBounds(renderer);
       await checkSnow(renderer);
       await checkSnowShadow(renderer);

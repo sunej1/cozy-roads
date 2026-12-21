@@ -1,5 +1,5 @@
 import * as THREE from 'three/webgpu';
-import { float, Fn, If, texture, uniform } from 'three/tsl';
+import { float, Fn, If, renderGroup, texture, uniform } from 'three/tsl';
 import { ROAD_EDGE, smooth } from './route.js';
 
 const TILE = 32, SPACING = 0.25, TILE_SPAN = TILE * SPACING;
@@ -39,7 +39,7 @@ export class GrassTracks {
       };
     }
     this.map.needsUpdate = true;
-    this.origin = uniform(new THREE.Vector2());
+    this.origin = uniform(new THREE.Vector2()).setGroup(renderGroup);
     this.active = uniform(0);
     this.wheels = [];
     this.contact = new THREE.Vector3();

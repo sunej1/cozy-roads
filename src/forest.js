@@ -1,5 +1,5 @@
 import * as THREE from 'three/webgpu';
-import { cameraPosition, diffuseColor, dot, float, Fn, If, interleavedGradientNoise, materialReference, materialColor, modelWorldMatrix, normalLocal, normalViewGeometry, positionGeometry, positionLocal, positionPrevious, positionWorld, referenceAttribute, screenCoordinate, smoothstep, uniform, uv, varying, varyingProperty, vec2, vec3, vec4 } from 'three/tsl';
+import { cameraPosition, diffuseColor, dot, float, Fn, If, interleavedGradientNoise, materialReference, materialColor, modelWorldMatrix, normalLocal, normalViewGeometry, positionGeometry, positionLocal, positionPrevious, positionWorld, referenceAttribute, renderGroup, screenCoordinate, smoothstep, uniform, uv, varying, varyingProperty, vec2, vec3, vec4 } from 'three/tsl';
 import { mergeGeometries } from 'three/addons/utils/BufferGeometryUtils.js';
 import { randomFor } from './route.js';
 
@@ -33,10 +33,10 @@ export const flowerMaterial = new THREE.MeshStandardNodeMaterial({
 });
 flowerMaterial.normalNode = aspenMaterial.normalNode = normalViewGeometry;
 // Keep vegetation in step with the world clock during static lighting samples.
-export const windTime = uniform(0);
-export const driverEye = uniform(new THREE.Vector3());
+export const windTime = uniform(0).setGroup(renderGroup);
+export const driverEye = uniform(new THREE.Vector3()).setGroup(renderGroup);
 // xy is the gust source in world XZ. zw is its downwind vector, scaled by current strength.
-export const woodsWind = uniform(new THREE.Vector4(0, 0, 0, 0));
+export const woodsWind = uniform(new THREE.Vector4(0, 0, 0, 0)).setGroup(renderGroup);
 // Let partially covered samples survive the cutout so distant leaves retain their density.
 export const foliageCutoff = Fn((_, { renderer }) => {
   const cutoff = materialReference('alphaTest', 'float');
@@ -130,7 +130,7 @@ aspenMaterial.positionNode = Fn(() => {
 })();
 understoryMaterial.positionNode = Fn(() => positionLocal.add(windBend(0.78, 0.12, woodsGust(0.22))))();
 
-export const meadowCenter = uniform(new THREE.Vector2());
+export const meadowCenter = uniform(new THREE.Vector2()).setGroup(renderGroup);
 export const meadowRange = uniform(new THREE.Vector2(24, 56));
 export const bladeRange = uniform(new THREE.Vector2(15, 31));
 // Meadow tufts rotate around Y. Their X and Z columns follow the slope,

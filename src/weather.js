@@ -1,7 +1,7 @@
 import { rainPhase } from './rain-phase.js';
 import * as THREE from 'three/webgpu';
 import { Break, cameraPosition, color, dot, float, Fn, getViewPosition, If, instanceIndex, int, lightTargetDirection, Loop, mix, positionWorld,
-  smoothstep, storage, texture, texture3D, uniform, varying, vec2, vec3, vec4, vertexIndex } from 'three/tsl';
+  renderGroup, smoothstep, storage, texture, texture3D, uniform, varying, vec2, vec3, vec4, vertexIndex } from 'three/tsl';
 import { randomFor } from './route.js';
 
 // Three's spot attenuation is zero outside the cone or beyond the lamp's
@@ -110,15 +110,15 @@ export class Weather {
     this.transmission = float(1).toVar('fogTransmission');
     this.rain = uniform(0);
     this.beam = uniform(0);
-    this.clock = uniform(0);
-    this.right = uniform(new THREE.Vector3(1, 0, 0));
-    this.up = uniform(new THREE.Vector3(0, 1, 0));
-    this.aim = uniform(new THREE.Vector3(0, 0, -1));
+    this.clock = uniform(0).setGroup(renderGroup);
+    this.right = uniform(new THREE.Vector3(1, 0, 0)).setGroup(renderGroup);
+    this.up = uniform(new THREE.Vector3(0, 1, 0)).setGroup(renderGroup);
+    this.aim = uniform(new THREE.Vector3(0, 0, -1)).setGroup(renderGroup);
     this.headlights = [-1, 1].map(side => {
       const light = new Headlight(0xffe6bd, 680, 70, 0.51, 0.5, 1.85);
       light.visible = false;
       scene.add(light, light.target);
-      const origin = uniform(light.position);
+      const origin = uniform(light.position).setGroup(renderGroup);
       light.colorNode = Fn((_, builder) => {
         // The point approximation sits behind parts of the grille. The
         // lens itself is shaded from its map, not by the lamp inside it.

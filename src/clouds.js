@@ -11,6 +11,7 @@ import {
   Loop,
   mix,
   positionWorld,
+  renderGroup,
   smoothstep,
   texture, texture3D, varying,
   uniform,
@@ -49,7 +50,7 @@ export function cloudLayer(sky, sun, field, rain, clearNight, moonlit, layered =
     const pair = texture(detail, uv.xz).depth(int(h.floor()).bitAnd(size - 1)).level(0).toVar();
     return mix(pair.rg, pair.ba, h.fract());
   };
-  const clock = uniform(0), drift = uniform(0);
+  const clock = uniform(0).setGroup(renderGroup), drift = uniform(0);
   const elapsed = clock.add(drift);
   const fields = new Map();
   const sunlight = sun;
