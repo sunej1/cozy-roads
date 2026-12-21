@@ -9,6 +9,12 @@ import { randomFor } from './route.js';
 // Register only this pair of lights. Other spot lights keep Three's shader.
 class Headlight extends THREE.SpotLight {}
 Headlight.registerNode(class extends THREE.SpotLightNode {
+  // Our beam is evaluated from the world-space offset, without a map.
+  // Three otherwise tests projected depth and substitutes an unmasked
+  // spotlight on a miss. Far from the origin, rounding can put entire
+  // tree crowns beyond the far plane on alternate frames.
+  getLightCoord() { return vec3(0.5); }
+
   setupDirect(builder) {
     const { lightingModel, reflectedLight, traceReflection } = builder.context;
     const m = builder.material;
@@ -113,10 +119,6 @@ export class Weather {
       light.visible = false;
       scene.add(light, light.target);
       const origin = uniform(light.position);
-      // Three bypasses the projected beam inside the light camera's near
-      // plane. Keep it inside the housing, including on recessed lamps.
-      light.shadow.camera.near = 0.001;
-      light.shadow.camera.updateProjectionMatrix();
       light.colorNode = Fn((_, builder) => {
         // The point approximation sits behind parts of the grille. The
         // lens itself is shaded from its map, not by the lamp inside it.

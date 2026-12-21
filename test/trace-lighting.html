@@ -2215,6 +2215,22 @@ async function checkHeadlightBounds(renderer) {
       }
     }
     if (!compiled) throw new Error('Missing traced headlight shader');
+    // The dipped pattern must survive a large world translation. A
+    // receiver above the cutoff still lies inside the wider spot cone.
+    const middle = (target.height / 2 * target.width + target.width / 2) * 4;
+    for (const z of [0, 6014, -52000, 32768]) {
+      for (const { light } of weather.headlights) {
+        light.position.z = z;
+        light.target.position.z = z - 1;
+      }
+      receiver.position.z = z - 20;
+      for (const y of [-2, 4]) {
+        camera.position.set(0, y, z);
+        const image = await draw(true);
+        if (!!image[middle] !== (y < 0)) throw new Error('Dipped beam cutoff at ' + [y, z, image[middle]]);
+      }
+    }
+    log('Dipped beams hold their cutoff across world translations');
     log('Headlight cone and range match standard spot lighting');
   } finally {
     renderer.contextNode = saved;
