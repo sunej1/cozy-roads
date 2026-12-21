@@ -352,26 +352,28 @@ function validLightingTap(tap) {
 const unpackLight = record => vec4(unpackHalf2x16(record.x), unpackHalf2x16(record.y));
 const unpackGuide = record => vec4(unpackHalf2x16(record.z), unpackHalf2x16(record.w));
 
-// Store the two original normal components and signed transmission
-// verbatim. All seven layer tests fit exactly in the fourth half float.
+// Transmission is signed for vehicle and scenery. Zero can match either
+// in the four-tap filter, but cannot seed a wider search.
 const LEAF = 1, PANE = 2, MARKING = 4, METAL = 8, ROUGH = 16, OPAQUE = 32, POSITIVE = 64;
+const CAR_SIDE = 128, WORLD_SIDE = 256;
 function resolveFlags(s, m) {
   return int(s.z.lessThan(0).select(LEAF, 0).add(m.w.lessThan(0).select(PANE, 0),
     s.w.lessThan(0).select(MARKING, 0), s.w.greaterThanEqual(1).select(METAL, 0),
     s.z.greaterThanEqual(3).select(ROUGH, 0), m.w.equal(0).select(OPAQUE, 0),
-    s.w.greaterThan(0).select(POSITIVE, 0)));
+    s.w.greaterThan(0).select(POSITIVE, 0),
+    m.z.lessThan(0).select(CAR_SIDE, 0), m.z.greaterThan(0).select(WORLD_SIDE, 0)));
 }
 
 function lightingGuide(surface, motion, uv) {
   const s = surface.sample(uv).level(0).toVar(), m = motion.sample(uv).level(0).toVar();
-  return vec4(s.xy, m.z, float(resolveFlags(s, m)));
+  return vec4(decodeNormal(s.xy), float(resolveFlags(s, m)));
 }
 
 export function raySurfaceGuide(surface, motion, shift, filtered) {
   return Fn(() => {
     const uv = screenUV.mul(screenSize).floor().add(0.5, shift).div(screenSize);
-    // All eight components already fit in half floats. Pair the light
-    // with its own normal and material so each donor needs one load.
+    // Decode once per ray before the four- and 25-tap filters.
+    // All nine layer bits fit exactly in the last half float.
     const guide = lightingGuide(surface, motion, uv).toVar();
     const tap = filtered.load(screenUV.mul(screenSize).floor().toIVec2()).toVar();
     // Keep the sign of grass history. Reserve zero depth and an empty
@@ -392,15 +394,15 @@ export function lightingSupport(guide, drivingCombined) {
       Loop(25, ({ i }) => {
         const offset = vec2(i.mod(5), i.div(int(5))).sub(2);
         const at = anchor.add(offset).clamp(0, screenSize.sub(1));
-        const data = unpackGuide(guide.load(at.toIVec2()).toVar()).toVar();
-        const flags = int(data.w).toVar();
+        const flags = int(unpackHalf2x16(guide.load(at.toIVec2()).w).y).toVar();
         const opaque = flags.bitAnd(OPAQUE | POSITIVE).equal(OPAQUE | POSITIVE);
-        const panel = data.z.lessThan(0).and(flags.bitAnd(METAL).equal(0));
-        const type = data.z.lessThan(0).select(ROUGH, METAL);
+        const vehicle = flags.bitAnd(CAR_SIDE).notEqual(0);
+        const panel = vehicle.and(flags.bitAnd(METAL).equal(0));
+        const type = vehicle.select(ROUGH, METAL);
         // Scenery and paint use disjoint signs. The last word can thus
         // carry metallic scenery and rough vehicle finishes together.
         const mask = uvec4(
-          opaque.and(data.z.greaterThan(0)).select(uint(1), uint(0)),
+          opaque.and(flags.bitAnd(WORLD_SIDE).notEqual(0)).select(uint(1), uint(0)),
           flags.bitAnd(LEAF).notEqual(0).select(uint(1), uint(0)),
           opaque.and(panel).select(uint(1), uint(0)),
           flags.bitAnd(int(type)).notEqual(0).select(uint(1), uint(0)));
@@ -473,9 +475,11 @@ export function resolveLightingStops(filtered, surface, motion, shift, viewZ, dr
         const data = guideAt(at, record).toVar();
         const diff = int(data.w).bitXor(flags).toVar();
         const slope = tap.w.max(limit).sub(z).abs().div(localRange);
-        const alignment = n.dot(decodeNormal(data.xy)).max(0).pow4().toVar();
+        const alignment = n.dot(data.xyz).max(0).pow4().toVar();
         const normalWeight = mix(floor, float(1), alignment);
-        const sameLayer = motion.z.mul(data.z).greaterThanEqual(0).and(diff.bitAnd(mask).equal(0));
+        // Both sign bits differ only when the two nonzero signs are opposite.
+        const sameLayer = diff.bitAnd(CAR_SIDE | WORLD_SIDE).notEqual(CAR_SIDE | WORLD_SIDE)
+          .and(diff.bitAnd(mask).equal(0));
         // Downweight rough trim here and exclude it from the wider search.
         const finish = vehicle.and(drivingCombined).and(diff.bitAnd(ROUGH).notEqual(0)).select(0.20, 1);
         const ordinary = normalWeight.mul(finish, sameLayer.select(1, 0)).div(slope.pow2().add(1));
@@ -549,11 +553,14 @@ export function resolveLightingStops(filtered, surface, motion, shift, viewZ, dr
             const data = guideAt(at, record).toVar();
             const other = int(data.w).toVar();
             const diff = other.bitXor(flags).toVar();
-            const valid = masks ? bool(true) : panel.select(data.z.lessThan(0).and(diff.bitAnd(ROUGH).equal(0)), data.z.greaterThan(0))
+            const valid = masks ? bool(true) : panel.select(
+              other.bitAnd(CAR_SIDE).notEqual(0).and(diff.bitAnd(ROUGH).equal(0)), other.bitAnd(WORLD_SIDE).notEqual(0))
               .and(other.bitAnd(OPAQUE | POSITIVE).equal(OPAQUE | POSITIVE))
               .and(diff.bitAnd(LEAF).equal(0))
               .and(other.bitAnd(METAL).notEqual(0).equal(metal));
-            const alignment = n.dot(decodeNormal(data.xy)).max(0).pow4().toVar();
+            // Half-float rounding can change a vector's length. Restore
+            // it before the high exponent on paint and metal.
+            const alignment = n.dot(guide ? data.xyz.normalize() : data.xyz).max(0).pow4().toVar();
             const affinity = metal.or(panel).select(alignment.pow4(), alignment.mul(0.36).add(0.64));
             // Favor the same row to avoid dragging the contact shadow
             // down the foreshortened ground behind the rear wheels.
