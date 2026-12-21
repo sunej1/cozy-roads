@@ -148,6 +148,54 @@ test('streamed bed blades follow the bank, share the gust material and thin into
   assert.equal(scene.children.length, 0);
 });
 
+test('shoreline prefetch keeps the same leaf placement, LOD and gust origin on return', () => {
+  const woods = { ...world, section: s => ({ s }), aspenWoodsCenter: () => 60, waterLevel: () => 0 };
+  const chunks = new Map([['0:0', {}]]);
+  const bank = (s, x) => x > 40 ? 0.1 : 1 + s * 0.01;
+  const eye = new THREE.Vector3(2, 3, -54);
+  const scene = new THREE.Scene(), ground = new SeasonalGround(scene, woods, bank);
+  const cold = new SeasonalGround(new THREE.Scene(), woods, bank);
+  const car = { x: 48, s: 60 };
+  ground.prepareReturn({ x: 2, s: 60 }, chunks);
+  assert.equal(ground.returnBeds.size, 0);
+  for (let i = 0; i < 50; i++) {
+    const before = ground.returnBeds.size;
+    ground.prepareReturn(car, chunks);
+    assert.ok(ground.returnBeds.size <= before + 1);
+  }
+  assert.equal(scene.children.length, 0);
+  const prepared = new Map(ground.returnBeds);
+  for (const instance of [ground, cold]) {
+    instance.windTravel.value = 3;
+    instance.leafTime.value = 5;
+    instance.updateBeds(eye, chunks, 2);
+  }
+  assert.deepEqual([...ground.beds.keys()], [...cold.beds.keys()]);
+  let reused = 0;
+  for (const [key, bed] of ground.beds) {
+    const expected = cold.beds.get(key);
+    if (!expected) { assert.equal(bed, null); continue; }
+    if (bed === prepared.get(key)?.mesh) reused++;
+    assert.equal(bed.parent, scene);
+    assert.equal(bed.count, expected.count);
+    assert.equal(bed.geometry === bed.userData.near, expected.geometry === expected.userData.near);
+    assert.deepEqual(bed.instanceMatrix.array, expected.instanceMatrix.array);
+    assert.deepEqual(bed.instanceColor.array, expected.instanceColor.array);
+    assert.equal(bed.userData.windOrigin, 3);
+    assert.equal(bed.userData.windTime, 5);
+  }
+  assert.ok(reused > 0);
+  const extra = [...ground.returnBeds.values()].find(bed => bed.mesh);
+  let disposed = 0;
+  extra.mesh.addEventListener('dispose', () => disposed++);
+  ground.prepareReturn({ x: 2, s: 60 }, chunks);
+  assert.equal(disposed, 1);
+  assert.equal(ground.returnBeds.size, 0);
+  ground.clear();
+  cold.clear();
+  assert.equal(scene.children.length, 0);
+});
+
 test('a completed gust leaves loose litter and bed blades at their downwind positions', () => {
   const woods = { ...world, section: s => ({ s }), aspenWoodsCenter: () => 16 };
   const ground = new SeasonalGround(new THREE.Scene(), woods, () => 1);

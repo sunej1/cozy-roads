@@ -1074,7 +1074,10 @@ export class WorldView {
   }
 
   animate(time, camera, car, model, traced = false, movingCinematic = false) {
-    if (this.season === 'autumn') this.seasonalGround.updateBeds(camera.position, this.chunks, this.terrainRevision);
+    if (this.season === 'autumn') {
+      this.seasonalGround.updateBeds(camera.position, this.chunks, this.terrainRevision);
+      this.seasonalGround.prepareReturn(car, this.chunks);
+    }
     // Both directional maps use explicit caster layers and the same sun
     // projection for the eye and every mirror. Refresh once per scene
     // update, even if several cameras draw the scene before the next one.

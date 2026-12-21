@@ -1,6 +1,6 @@
 import * as THREE from 'three/webgpu';
 import { Fn, Loop, attribute, cameraFar, cameraNear, cameraPosition, diffuseColor, dot, float, normalLocal, perspectiveDepthToViewZ, positionGeometry, positionLocal, positionView, positionWorld, reference, referenceAttribute, smoothstep, texture3D, uniform, uv, vec2, vec3 } from 'three/tsl';
-import { CHUNK_LENGTH, clamp, randomFor, ROAD_EDGE, smooth } from './route.js';
+import { CHUNK_LENGTH, clamp, LANE_CENTER, randomFor, ROAD_EDGE, smooth } from './route.js';
 import { woodsDensity, woodsFloor, WOODS_OUTER_WIDTH } from './aspen-woods.js';
 import { CROWN_SWAY, prevailingWind, woodsWind } from './forest.js';
 
@@ -127,6 +127,7 @@ export class SeasonalGround {
     this.cells = new Map();
     this.geometry = leafGeometry();
     this.beds = new Map();
+    this.returnBeds = new Map();
     this.bedEye = new THREE.Vector3();
     this.bedGeometry = this.geometry.clone();
     // At mid-distance the stem, raised rims and midrib preserve the blade silhouette.
@@ -372,7 +373,7 @@ export class SeasonalGround {
     return { x, z, mesh, leaves, base, height, breadth, crownTint: crownTint.clone(), settledCount: leaves.length };
   }
 
-  plantBed(cx, cs) {
+  plantBed(cx, cs, detached = false) {
     const random = randomFor(this.world.seed ^ Math.imul(cx + 1, 73856093) ^ Math.imul(cs + 1, 19349663));
     const center = this.world.aspenWoodsCenter((cs + 0.5) * BED_SIZE);
     const spacing = BED_SIZE / DRIFTS_PER_SIDE, drifts = DRIFTS_PER_SIDE ** 2;
@@ -418,9 +419,52 @@ export class SeasonalGround {
     if (mesh) {
       mesh.boundingSphere.radius += 0.4; // The material can move a curled tip downwind beyond its resting bound.
       mesh.count = mesh.userData.fullCount = count;
-      this.scene.add(mesh);
+      if (!detached) this.scene.add(mesh);
     }
     return mesh;
+  }
+
+  // A recovery moves the camera across the woods in a single frame.
+  // Prepare at most one detached roadside tile per frame in shallow
+  // water. Stay inside the loaded terrain and rock patches even at
+  // the lowest detail, where outcrops extend only one chunk away.
+  prepareReturn(car, chunks) {
+    const lane = this.world.centerX(car.s) + LANE_CENTER;
+    const distance = Math.abs(car.x - lane);
+    if (distance < BED_SIZE || distance > CHUNK_LENGTH / 2 ||
+        this.height(car.s, car.x) > this.world.waterLevel(car.s, car.x) + 1.5) {
+      this.clearReturnBeds();
+      return;
+    }
+    const reach = BED_RANGE + BED_SIZE;
+    let next, nearest = reach;
+    for (const [key, bed] of this.returnBeds) {
+      if (Math.hypot(bed.x - lane, bed.s - car.s) < reach) continue;
+      this.removeBed(bed.mesh);
+      this.returnBeds.delete(key);
+    }
+    for (let cs = Math.floor((car.s - reach) / BED_SIZE); cs <= Math.floor((car.s + reach) / BED_SIZE); cs++) {
+      const s = (cs + 0.5) * BED_SIZE;
+      const chunk = chunks.get(Math.floor(s / CHUNK_LENGTH) + ':0');
+      if (!chunk || !woodsDensity(s, this.world.aspenWoodsCenter(s))) continue;
+      for (let cx = Math.floor((lane - reach) / BED_SIZE); cx <= Math.floor((lane + reach) / BED_SIZE); cx++) {
+        const x = (cx + 0.5) * BED_SIZE, d = Math.hypot(x - lane, s - car.s);
+        if (d >= nearest) continue;
+        const key = cx + ':' + cs;
+        if (this.beds.has(key) || this.returnBeds.has(key)) continue;
+        nearest = d;
+        next = { key, x, s, cx, cs, chunk };
+      }
+    }
+    if (next) {
+      const { key, cx, cs, x, s, chunk } = next;
+      this.returnBeds.set(key, { x, s, chunk, mesh: this.plantBed(cx, cs, true) });
+    }
+  }
+
+  clearReturnBeds() {
+    for (const { mesh } of this.returnBeds.values()) this.removeBed(mesh);
+    this.returnBeds.clear();
   }
 
   removeBed(mesh) {
@@ -446,7 +490,20 @@ export class SeasonalGround {
             || Math.abs(eye.y - this.height(s, x)) > BED_RANGE + BED_SIZE) continue;
         const key = cx + ':' + cs;
         keep.add(key);
-        if (!this.beds.has(key)) this.beds.set(key, this.plantBed(cx, cs));
+        if (!this.beds.has(key)) {
+          const bed = this.returnBeds.get(key);
+          if (bed && chunks.get(Math.floor(s / CHUNK_LENGTH) + ':0') === bed.chunk) {
+            this.returnBeds.delete(key);
+            if (bed.mesh) {
+              bed.mesh.userData.windOrigin = this.windTravel.value;
+              bed.mesh.userData.windTime = this.leafTime.value;
+              this.scene.add(bed.mesh);
+            }
+            this.beds.set(key, bed.mesh);
+          } else {
+            this.beds.set(key, this.plantBed(cx, cs));
+          }
+        }
         const mesh = this.beds.get(key);
         if (mesh) {
           const distance = mesh.boundingSphere.center.distanceTo(eye);
@@ -945,6 +1002,7 @@ export class SeasonalGround {
     this.distantDrops.length = this.distantCrowns.length = 0;
     for (const mesh of this.beds.values()) this.removeBed(mesh);
     this.beds.clear();
+    this.clearReturnBeds();
     this.bedRevision = undefined;
     this.cx = this.cz = undefined;
     this.wheels.length = this.particles.length = this.puffs.count = this.powderCarry = 0;
