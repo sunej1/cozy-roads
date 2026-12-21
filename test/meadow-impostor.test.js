@@ -496,6 +496,28 @@ test('each distant grass patch summarizes the detailed tufts on the same ground'
   }
 });
 
+test('meadow samples reuse road offsets only at the same station', () => {
+  const centerX = s => 15 + 0.23 * s;
+  const world = { seed: 17, centerX, turnoutWidth: () => 0, section: s => ({ x: centerX(s) }) };
+  let reused = 0, slopes = 0;
+  const height = (s, x, lateral) => {
+    if (lateral !== undefined) {
+      assert.equal(lateral, x - centerX(s));
+      reused++;
+    }
+    return 40;
+  };
+  const footslope = (s, x, lateral) => {
+    assert.equal(lateral, x - centerX(s));
+    slopes++;
+    return 0;
+  };
+  const meadow = new Meadow(new Scene(), world, height, [], undefined, footslope);
+  const cell = meadow.plant(-2, -1, false);
+  assert.ok(slopes > 0 && reused >= 2 * slopes);
+  meadow.remove(cell);
+});
+
 test('incremental grass pages are ready on approach and match an eager rebuild', () => {
   const world = { seed: 17, centerX: () => -1000, turnoutWidth: () => 0, section: () => ({ x: -1000 }) };
   const proxy = meadowImpostor(new Texture(), { plantPressure: () => float(0) }, { coverAt: () => float(0) });

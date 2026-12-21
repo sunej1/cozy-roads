@@ -502,10 +502,11 @@ export class WorldView {
     this.canopy = canopyShade();
     applyMeadowWind(this.tracks, this.canopy);
     const grassImpostor = meadowImpostor(assets.meadowAtlasMap, this.tracks, this.canopy);
-    this.meadow = new Meadow(scene, world, (s,x) => this.surfaceHeight(s,x), assets.leafLevels, camera.position, (s, x) => {
-      const chunk = this.chunks.get(Math.floor(s / CHUNK_LENGTH) + ':' + terrainBand(x - world.centerX(s)));
-      return chunk ? tileSurface(chunk.tile, chunk.id, s, x, chunk.band, chunk.tile.footslope) : 0;
-    }, grassImpostor);
+    this.meadow = new Meadow(scene, world, (s, x, lateral) => this.surfaceHeight(s, x, lateral),
+      assets.leafLevels, camera.position, (s, x, lateral) => {
+        const chunk = this.chunks.get(Math.floor(s / CHUNK_LENGTH) + ':' + terrainBand(lateral));
+        return chunk ? tileSurface(chunk.tile, chunk.id, s, x, chunk.band, chunk.tile.footslope) : 0;
+      }, grassImpostor);
     this.cozy = uniform(1);
     this.winter = uniform(0);
     this.woodsCenter = uniform(0);

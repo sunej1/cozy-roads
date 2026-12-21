@@ -182,13 +182,13 @@ export class Meadow {
       const center = this.world.centerX(s), offset = x - center;
       let verge = Math.abs(offset) - ROAD_EDGE - Math.max(0, this.world.turnoutWidth(s) * Math.sign(offset));
       if (verge < 0.48) continue;
-      const y = this.height(s, x);
+      const y = this.height(s, x, offset);
       if (y < 0.2 || y > 220) continue;
       const margin = 2;
       const row = this.world.shoreSection ? this.world.shoreSection(s, center, y, margin) : this.world.section(s);
       if (row && y <= (row.water?.level ?? 0) + margin &&
           this.world.shoreDistance(row, x - row.x) > -3 - 2 * noise(x / 8, s / 8)) continue;
-      const dx = this.height(s, x + 0.8) - y,
+      const dx = this.height(s, x + 0.8, x + 0.8 - center) - y,
         ds = this.height(s + 0.8, x) - y;
       const grade = Math.hypot(dx, ds) / 0.8;
       const cover = noise(x / 17, s / 21);
@@ -206,7 +206,7 @@ export class Meadow {
         verge -= Math.max(0, gravelWidth(this.world.seed, s, Math.sign(offset)) - 0.75) * (1 - smooth(4, 7, verge));
         if (verge < 0.48) continue;
       }
-      const debris = verge > 3 && this.footslope ? this.footslope(s, x) : 0;
+      const debris = verge > 3 && this.footslope ? this.footslope(s, x, offset) : 0;
       if (jitter < debris * 0.89) continue;
       tuft.position.set(x, y - 0.018, -s);
       tuft.rotation.y = heading;
