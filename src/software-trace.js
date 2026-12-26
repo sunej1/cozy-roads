@@ -1,7 +1,7 @@
 import { paneOptics } from './trace-gloss.js';
 import { traceFunction } from './trace-function.js';
 import { DataTexture, FloatType, RGBAFormat, StorageBufferAttribute } from 'three/webgpu';
-import { Break, If, Loop, float, int, ivec2, storage, texture, uniform, vec2, vec3, vec4 } from 'three/tsl';
+import { Break, If, Loop, bvec2, bvec3, bvec4, float, int, ivec2, storage, texture, uniform, vec2, vec3, vec4 } from 'three/tsl';
 
 const WIDTH = 512;
 const LEAF_SIZE = 4;
@@ -289,9 +289,13 @@ export function makeSoftwareTrace(useBuffer = false, shortRays = false) {
         const t = origin.sub(a.xyz).toVar(), q = t.cross(e1.xyz).toVar();
         const u = t.dot(h).div(det), v = direction.dot(q).div(det);
         const distance = e2.xyz.dot(q).div(det).toVar();
-        const accept = stable.and(skipTrees.not().or(a.w.greaterThanEqual(0)))
-          .and(u.greaterThanEqual(0)).and(v.greaterThanEqual(0)).and(u.add(v).lessThanEqual(1))
-          .and(distance.greaterThan(0.0001)).and(distance.lessThan(closest)).toVar();
+        // These predicates are independent once the determinant is safe.
+        // Evaluate them together so adjacent rays can stay in the same
+        // instruction stream even when they miss different triangle edges.
+        const visible = bvec2(skipTrees.not(), a.w.greaterThanEqual(0)).any();
+        const inside = bvec3(u.greaterThanEqual(0), v.greaterThanEqual(0), u.add(v).lessThanEqual(1)).all();
+        const within = bvec2(distance.greaterThan(0.0001), distance.lessThan(closest)).all();
+        const accept = bvec4(stable, visible, inside, within).all().toVar();
         closest.assign(accept.select(distance, closest));
         face.assign(accept.select(address, face));
         If(anyHit.and(accept), () => { Break(); });
