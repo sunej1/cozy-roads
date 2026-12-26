@@ -33,7 +33,10 @@ function writeTuft(mesh, index, pose, dx, ds, color) {
   m[1] = dx * m[0] - ds * m[2];
   m[9] = dx * m[8] - ds * m[10];
   mesh.setMatrixAt(index, pose.matrix);
-  mesh.setColorAt(index, color);
+  // Let Three allocate and initialize the color attribute on first use.
+  // Subsequent tufts can write straight into that typed buffer.
+  if (mesh.instanceColor) mesh.instanceColor.setXYZ(index, color.r, color.g, color.b);
+  else mesh.setColorAt(index, color);
 }
 
 // Wind and plant size both fade to zero at the outer radius. Beyond
