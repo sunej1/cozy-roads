@@ -33,6 +33,28 @@ export function traceRoad(...args) {
   for (const _ of traceRoadSteps(...args)) { /* synchronous bake */ }
 }
 
+// Paint is sampled relative to the lighting origin. A change of origin
+// can move a sample across a texel boundary, so only reuse vertex colours
+// within this triangle. Keep the same order of operations as the road.
+function paint(result, color, j, k, l, pavement, origin, a, b, c) {
+  const r0 = color.getX(j), r1 = color.getX(k), r2 = color.getX(l);
+  const g0 = color.getY(j), g1 = color.getY(k), g2 = color.getY(l);
+  const b0 = color.getZ(j), b1 = color.getZ(k), b2 = color.getZ(l);
+  let red = 0, green = 0, blue = 0;
+  for (let i = 0; i < samples.length; i++) {
+    const weights = samples[i];
+    const u = weights[0], v = weights[1], w = weights[2];
+    const x = a.x*u + b.x*v + c.x*w + origin.x;
+    const z = a.z*u + b.z*v + c.z*w + origin.z;
+    const p = pixel(pavement, x/5.8, z/5.8);
+    const wear = 0.51 + 0.45*smooth(0.017,0.085,linear[pavement.data[p]]);
+    red += (u*r0 + v*r1 + w*r2) * wear;
+    green += (u*g0 + v*g1 + w*g2) * wear;
+    blue += (u*b0 + v*b1 + w*b2) * wear;
+  }
+  return result.setRGB(red, green, blue).multiplyScalar(1/samples.length);
+}
+
 export function* traceRoadSteps(mesh, pavement, rough, winter, rain, origin, a, b, c, emit) {
   const { index, attributes } = mesh.geometry;
   const { position, color, roadOffset, roadWear } = attributes;
@@ -51,48 +73,48 @@ export function* traceRoadSteps(mesh, pavement, rough, winter, rain, origin, a, 
     if (Math.min(a.z,b.z,c.z) > 64 || Math.max(a.z,b.z,c.z) < -64 ||
         Math.min(a.x,b.x,c.x) > 64 || Math.max(a.x,b.x,c.x) < -64) continue;
     a.y += lift; b.y += lift; c.y += lift;
-    if (rgb && !Number.isNaN(rgb[i])) {
+    if (marking) {
+      emit(paint(result, color, j, k, l, pavement, origin, a, b, c));
+      continue;
+    }
+    if (!Number.isNaN(rgb[i])) {
       emit(result.fromArray(rgb, i));
       continue;
     }
     result.setRGB(0,0,0);
     for (const [u,v,w] of samples) {
       const at = (attr, channel) => u*attr.getComponent(j,channel) + v*attr.getComponent(k,channel) + w*attr.getComponent(l,channel);
-      const x = marking ? a.x*u + b.x*v + c.x*w + origin.x : at(position,0);
-      const z = marking ? a.z*u + b.z*v + c.z*w + origin.z : at(position,2);
-      const p = pixel(pavement, x/5.8, (marking ? z : -z)/5.8);
+      const x = at(position,0);
+      const z = at(position,2);
+      const p = pixel(pavement, x/5.8, -z/5.8);
       const red = linear[pavement.data[p]];
       sample.setRGB(at(color,0), at(color,1), at(color,2));
-      if (marking) {
-        sample.multiplyScalar(0.51 + 0.45*smooth(0.017,0.085,red));
-      } else {
-        const green = linear[pavement.data[p+1]], blue = linear[pavement.data[p+2]];
-        const grey = (red*0.2126 + green*0.7152 + blue*0.0722)*0.79;
-        const xRoad = at(roadOffset,0), polish = at(roadWear,1);
-        const wheel = Math.abs(Math.abs(Math.abs(xRoad-at(roadWear,0))-LANE_CENTER)-0.81);
-        const track = polish * (1-smooth(0.10,0.46+0.29*polish,wheel));
-        const edge = smooth(2.1,ROAD_EDGE,Math.abs(xRoad));
-        const kink = Math.abs((xRoad*1.24 + z*0.023) - Math.floor(xRoad*1.24 + z*0.023) - 0.5)*0.31;
-        const grain = rough.data[pixel(rough,x/5.8,-z/5.8)+1]/255;
-        const seam = at(roadWear,2) + kink + (grain-0.87)*0.36;
-        const seal = Math.abs(seam) < at(roadWear,3) ? 0.42 : 1;
-        sample.r *= grey + 0.21*red;
-        sample.g *= grey + 0.21*green;
-        sample.b *= grey + 0.21*blue;
-        sample.multiplyScalar(1.53 * (1-0.48*track) * seal);
-        if (winter) {
-          const frost = rough.data[pixel(rough,x/3.5,z/3.5)]/255;
-          sample.lerp(edgeSnow, 0.58 * edge**4 * smooth(0.42,0.68,frost));
-        } else if (rain) {
-          const pools = rough.data[pixel(rough,x/17,z/17)+1]/255;
-          const wet = Math.min(1,0.24 + 0.43*edge + 0.52*smooth(0.28,0.69,pools));
-          sample.multiplyScalar(1-0.55*rain*wet);
-        }
+      const green = linear[pavement.data[p+1]], blue = linear[pavement.data[p+2]];
+      const grey = (red*0.2126 + green*0.7152 + blue*0.0722)*0.79;
+      const xRoad = at(roadOffset,0), polish = at(roadWear,1);
+      const wheel = Math.abs(Math.abs(Math.abs(xRoad-at(roadWear,0))-LANE_CENTER)-0.81);
+      const track = polish * (1-smooth(0.10,0.46+0.29*polish,wheel));
+      const edge = smooth(2.1,ROAD_EDGE,Math.abs(xRoad));
+      const kink = Math.abs((xRoad*1.24 + z*0.023) - Math.floor(xRoad*1.24 + z*0.023) - 0.5)*0.31;
+      const grain = rough.data[pixel(rough,x/5.8,-z/5.8)+1]/255;
+      const seam = at(roadWear,2) + kink + (grain-0.87)*0.36;
+      const seal = Math.abs(seam) < at(roadWear,3) ? 0.42 : 1;
+      sample.r *= grey + 0.21*red;
+      sample.g *= grey + 0.21*green;
+      sample.b *= grey + 0.21*blue;
+      sample.multiplyScalar(1.53 * (1-0.48*track) * seal);
+      if (winter) {
+        const frost = rough.data[pixel(rough,x/3.5,z/3.5)]/255;
+        sample.lerp(edgeSnow, 0.58 * edge**4 * smooth(0.42,0.68,frost));
+      } else if (rain) {
+        const pools = rough.data[pixel(rough,x/17,z/17)+1]/255;
+        const wet = Math.min(1,0.24 + 0.43*edge + 0.52*smooth(0.28,0.69,pools));
+        sample.multiplyScalar(1-0.55*rain*wet);
       }
       result.add(sample);
     }
     result.multiplyScalar(1/samples.length);
-    if (rgb) result.toArray(rgb, i);
+    result.toArray(rgb, i);
     emit(result);
   }
 }

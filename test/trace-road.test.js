@@ -1,6 +1,8 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { Vector3 } from 'three/webgpu';
+import { smooth } from '../src/route.js';
+import { linear, pixel, samples } from '../src/trace-sampling.js';
 import { roadGeometry, markings } from '../src/world-view.js';
 import { ROAD_LIFT, traceRoad } from '../src/trace-road.js';
 import { packTraceBVH } from '../src/software-trace.js';
@@ -42,6 +44,48 @@ test('secondary rays distinguish paint, gaps and the road crown at a nonzero ori
   const top = world.roadHeight(2) - eye.y + ROAD_LIFT;
   assert.ok(read(0,2,top + 0.001)[0] < 0.1);
   assert.ok(read(0,2,top + 0.006)[0] > 0.4);
+});
+
+test('marking wear averages the pavement texture with the interpolated paint colour', () => {
+  const geometry = markings(world, 24, 96);
+  const { color } = geometry.attributes;
+  const pavement = { width: 7, height: 11, data: Uint8Array.from({ length: 7*11*4 }, (_, i) => i % 256) };
+  const a = new Vector3(), b = new Vector3(), c = new Vector3();
+  for (const origin of [eye, new Vector3(237.125, 46, -63.42)]) {
+    let i = 0;
+    traceRoad({ geometry }, pavement, map(0), true, 1, origin, a, b, c, tint => {
+      const expected = new Vector3();
+      const corners = [0, 1, 2].map(k => new Vector3().fromBufferAttribute(color, geometry.index.getX(i+k)));
+      for (const [u, v, w] of samples) {
+        const point = a.clone().multiplyScalar(u).addScaledVector(b, v).addScaledVector(c, w).add(origin);
+        const p = pixel(pavement, point.x / 5.8, point.z / 5.8);
+        const wear = 0.51 + 0.45 * smooth(0.017, 0.085, linear[pavement.data[p]]);
+        const rgb = corners[0].clone().multiplyScalar(u).addScaledVector(corners[1], v).addScaledVector(corners[2], w);
+        expected.addScaledVector(rgb, wear);
+      }
+      assert.deepEqual(tint.toArray(), expected.multiplyScalar(1 / samples.length).toArray());
+      i += 3;
+    });
+    assert.equal(i, geometry.index.count);
+  }
+});
+
+test('paint is resampled when a change of origin crosses a pavement texel boundary', () => {
+  const geometry = markings(world, 0, 4);
+  geometry.setIndex([0, 1, 2]);
+  // At x = 29 the texture repeats exactly five times. Rounding can
+  // move some interpolated points to the previous texel at origin zero.
+  for (let i = 0; i < 3; i++) geometry.attributes.position.setX(i, 29);
+  const pavement = { width: 2, height: 1, data: Uint8Array.of(0,0,0,255, 255,255,255,255) };
+  const sample = x => {
+    let red;
+    traceRoad({ geometry }, pavement, map(0), false, 0, new Vector3(x, 50, 0),
+      new Vector3(), new Vector3(), new Vector3(), tint => { red = tint.r; });
+    return red;
+  };
+  const aligned = sample(29);
+  assert.ok(sample(0) > aligned);
+  assert.equal(sample(29), aligned);
 });
 
 test('overlapping lighting volumes reuse asphalt and refresh its pigment when inputs change', () => {
