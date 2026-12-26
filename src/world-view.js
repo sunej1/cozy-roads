@@ -838,7 +838,7 @@ export class WorldView {
     ground.setAttribute('groundOffsets', new THREE.BufferAttribute(tile.groundOffsets, 4));
     ground.setAttribute('footslope', new THREE.BufferAttribute(tile.footslope, 1));
     const groundMesh = new THREE.Mesh(ground, this.low ? this.lowTerrainMaterial : this.terrainMaterial);
-    limitTerrainDraw(groundMesh, tile);
+    limitTerrainDraw(groundMesh, tile, this);
     groundMesh.receiveShadow = true;
     chunk.add(groundMesh);
 

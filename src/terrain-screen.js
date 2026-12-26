@@ -384,7 +384,7 @@ export function captureLake(mirror, frame, capture, region, scissor) {
 // often intersects the view even when most columns are behind the eye.
 // Keep the simulation's row order and group just the draw indices by
 // column. A single range spans all potentially visible groups.
-export function limitTerrainDraw(mesh, tile) {
+export function limitTerrainDraw(mesh, tile, landscape) {
   const width = tile.position.length / (rows * 3);
   const step = 12, blocks = [];
   const indices = new Uint16Array(tile.index.length);
@@ -410,9 +410,14 @@ export function limitTerrainDraw(mesh, tile) {
   mesh.onBeforeRender = function (renderer, scene, camera) {
     clip.multiplyMatrices(camera.projectionMatrix, camera.matrixWorldInverse).multiply(this.matrixWorld);
     frustum.setFromProjectionMatrix(clip, camera.coordinateSystem, camera.reversedDepth);
+    // A reflected eye can see over a bank that hides the same strip
+    // from the car. Only use this frame's skyline for the driving eye.
+    const screen = landscape?.camera === camera && landscape.terrainScreen;
+    const outside = ({ box }) => !frustum.intersectsBox(box) ||
+      (screen && (screen.hidden(box) || screen.hidden(box, true)));
     let first = 0, last = blocks.length - 1;
-    while (first <= last && !frustum.intersectsBox(blocks[first].box)) first++;
-    while (last > first && !frustum.intersectsBox(blocks[last].box)) last--;
+    while (first <= last && outside(blocks[first])) first++;
+    while (last > first && outside(blocks[last])) last--;
     const start = first <= last ? blocks[first].start : 0;
     this.geometry.setDrawRange(start, first <= last ? blocks[last].end - start : 0);
   };

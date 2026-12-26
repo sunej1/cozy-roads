@@ -374,6 +374,7 @@ export function distantShading(renderer, scene, camera, landscape, traced = fals
         (masked && !mask.valid(landscape.chunks, camera.position)) || count >= 10 || expired || travelled ||
         !fits(camera, source, clip.value, target.width, target.height, target.scissor);
       screen.update(landscape.chunks, camera.position);
+      landscape.terrainScreen = screen;
       for (const water of landscape.waterStrips.values()) {
         if (!water?.visible) continue;
         const g = water.geometry;
@@ -444,6 +445,7 @@ export function distantShading(renderer, scene, camera, landscape, traced = fals
       camera.layers.enable(replay);
     },
     end() {
+      landscape.terrainScreen = null;
       for (const { batch, mask, copy } of plants) {
         batch.layers.mask = mask;
         copy.visible = false;

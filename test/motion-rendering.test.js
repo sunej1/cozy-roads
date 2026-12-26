@@ -482,6 +482,45 @@ test('only continuous, intervening ridge edges can occlude a distant mesh', () =
   assert.equal(screen.hidden(box), false);
 });
 
+test('a bank trims hidden terrain only for the driving eye and leaves gaps open', () => {
+  const camera = new PerspectiveCamera(59, 1.54, 0.25, 16800);
+  camera.updateMatrixWorld();
+  const terrainScreenForDrive = terrainScreen();
+  const landscape = { camera, terrainScreen: terrainScreenForDrive };
+  const bank = gap => {
+    const position = [];
+    for (let s = 128; s <= 256; s += TERRAIN_STEP) {
+      position.push(-200, 8, -s, 0, gap ? -20 : 8, -s, 200, 8, -s);
+    }
+    terrainScreenForDrive.update([{ tile: { position }, band: 0 }], camera.position);
+  };
+  for (const start of [384, 1024]) {
+    const mesh = new Mesh(), position = [], index = [];
+    for (let s = start; s <= start + CHUNK_LENGTH; s += TERRAIN_STEP) {
+      const i = position.length / 3;
+      position.push(-16, 0, -s, 16, 0, -s);
+      if (i) index.push(i-2, i-1, i, i-1, i+1, i);
+    }
+    limitTerrainDraw(mesh, { position, index: new Uint16Array(index) }, landscape);
+    function count(eye) {
+      mesh.onBeforeRender(null, null, eye);
+      const n = mesh.geometry.drawRange.count;
+      mesh.onAfterRender();
+      assert.equal(mesh.geometry.drawRange.count, Infinity);
+      return n;
+    }
+    bank(false);
+    assert.equal(count(camera), 0);
+    assert.equal(count(camera.clone()), index.length);
+    bank(true);
+    assert.equal(count(camera), index.length);
+    bank(false);
+    landscape.terrainScreen = null;
+    assert.equal(count(camera), index.length);
+    landscape.terrainScreen = terrainScreenForDrive;
+  }
+});
+
 test('terrain draws keep every triangle touching the view and restore the full reflection mesh', () => {
   const raster = readFileSync(new URL('../assets/shuksan.u16', import.meta.url));
   const world = createWorld(275, carveBedrock(new Uint16Array(raster.buffer, raster.byteOffset, raster.length / 2)));
