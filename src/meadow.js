@@ -74,11 +74,19 @@ export function visibleMeadow(batch, view, layer) {
   }
   const { copy, ids } = record;
   copy.geometry = batch.geometry;
+  const n = copyVisible(batch, view, copy, 0, ids);
+  copy.count = n;
+  copy.visible = n > 0 && n < batch.count;
+  if (n < batch.count) return record;
+}
+
+function copyVisible(batch, view, copy, n, ids) {
+  const blade = batch.material === bladeMaterial;
   const src = batch.instanceMatrix.array;
   const cx = Math.fround(meadowCenter.value.x), cz = Math.fround(meadowCenter.value.y);
   const range = blade ? bladeRange.value : meadowRange.value;
   const reach2 = (range.y + 0.01) ** 2;
-  let n = 0, first = Infinity, end = 0;
+  let first = Infinity, end = 0;
   for (let i = 0; i < batch.count; i++) {
     const m = i * 16;
     const root = bound.center.fromArray(src, m + 12);
@@ -110,8 +118,8 @@ export function visibleMeadow(batch, view, layer) {
       bound.radius = 0.47 * scale + Math.max(wind, 0.28 + wind * 0.22) + 0.03;
     }
     if (!view.intersectsSphere(bound)) continue;
-    if (ids[n] !== i) {
-      ids[n] = i;
+    if (!ids || ids[n] !== i) {
+      if (ids) ids[n] = i;
       copy.instanceMatrix.copyAt(n, batch.instanceMatrix, i);
       if (blade) copy.instanceColor.copyAt(n, batch.instanceColor, i);
       first = Math.min(first, n);
@@ -119,13 +127,55 @@ export function visibleMeadow(batch, view, layer) {
     }
     n++;
   }
-  if (end) {
+  if (ids && end) {
     uploadInstances(copy.instanceMatrix, first, end);
     if (blade) uploadInstances(copy.instanceColor, first, end);
   }
-  copy.count = n;
-  copy.visible = n > 0 && n < batch.count;
-  if (n < batch.count) return record;
+  return n;
+}
+
+// The four-metre squares choose the geometry and visibility. Only the
+// final draw is shared. Blade motion uses the drawn position, so moving
+// a tuft to a different instance slot cannot change its velocity.
+export function bladeDraws(scene, layer) {
+  const draws = new Map();
+  return {
+    add(batch, view) {
+      if (!batch.visible || !batch.count || !view.intersectsObject(batch)) return false;
+      let draw = draws.get(batch.geometry);
+      if (!draw) {
+        draw = new THREE.InstancedMesh(batch.geometry, bladeMaterial, 1536);
+        draw.setColorAt(0, tint);
+        draw.matrixAutoUpdate = false;
+        draw.receiveShadow = true;
+        draw.frustumCulled = false;
+        draw.layers.set(layer);
+        draw.count = 0;
+        draw.visible = false;
+        draws.set(batch.geometry, draw);
+        scene.add(draw);
+      }
+      // Fall back to the original square on overflow, even for a
+      // wider field of view or a future increase in planting density.
+      if (draw.count + batch.count > draw.instanceMatrix.count) return false;
+      draw.count = copyVisible(batch, view, draw, draw.count);
+      return true;
+    },
+    submit() {
+      for (const draw of draws.values()) {
+        if (!draw.count) continue;
+        uploadInstances(draw.instanceMatrix, 0, draw.count);
+        uploadInstances(draw.instanceColor, 0, draw.count);
+        draw.visible = true;
+      }
+    },
+    end() {
+      for (const draw of draws.values()) {
+        draw.visible = false;
+        draw.count = 0;
+      }
+    },
+  };
 }
 
 // A cell owns its samples in world space, so turning around reproduces each blade.

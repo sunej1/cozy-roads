@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import test from 'node:test';
 import { Color, InstancedMesh, Matrix4, PerspectiveCamera, PlaneGeometry, Scene, Texture, Vector2, Vector3 } from 'three/webgpu';
 import { float } from 'three/tsl';
-import { Meadow, MEADOW_DETAIL_LAYER, visibleMeadow } from '../src/meadow.js';
+import { Meadow, MEADOW_DETAIL_LAYER, bladeDraws, visibleMeadow } from '../src/meadow.js';
 import { grassMaterial, bladeMaterial, bladeRange, flowerMaterial, meadowCenter, meadowRange } from '../src/forest.js';
 import { wildflower } from '../src/wildflowers.js';
 import { meadowImpostor } from '../src/meadow-impostor.js';
@@ -297,6 +297,55 @@ test('blade culling contains full gusts and pressed tips on a slope as tufts fad
     bladeRange.value.copy(range);
     batch.dispose();
     geometry.dispose();
+  }
+});
+
+test('driving groups only visible blades at each detail level and restores the next frame', () => {
+  const scene = new Scene(), draws = bladeDraws(scene, 5);
+  const near = new PlaneGeometry(), far = new PlaneGeometry();
+  function square(g, roots) {
+    const batch = new InstancedMesh(g, bladeMaterial, roots.length);
+    for (const [i, x] of roots.entries()) {
+      batch.setMatrixAt(i, new Matrix4().makeTranslation(x, 0, 0));
+      batch.setColorAt(i, new Color(x + 5, i, 0));
+    }
+    return batch;
+  }
+  const a = square(near, [-2, 2, 3]), b = square(near, [4, 5]), c = square(far, [7]);
+  const view = { intersectsObject: () => true, intersectsSphere: s => s.center.x > 0 };
+  const center = meadowCenter.value.clone();
+  try {
+    meadowCenter.value.set(0, 0);
+    for (const batch of [a, b, c]) assert.equal(draws.add(batch, view), true);
+    draws.submit();
+    assert.equal(scene.children.length, 2);
+    const [first, second] = scene.children;
+    assert.equal(first.geometry, near);
+    assert.equal(second.geometry, far);
+    assert.equal(second.count, 1);
+    assert.equal(first.layers.mask, 1 << 5);
+    assert.ok(first.visible && first.receiveShadow && !first.frustumCulled);
+    const roots = mesh => Array.from({ length: mesh.count }, (_, i) => [
+      mesh.instanceMatrix.array[16 * i + 12], mesh.instanceColor.getX(i),
+    ]);
+    assert.deepEqual(roots(first), [[2, 7], [3, 8], [4, 9], [5, 10]]);
+    assert.deepEqual(roots(a), [[-2, 3], [2, 7], [3, 8]]);
+    draws.end();
+    assert.ok(scene.children.every(m => !m.visible && !m.count));
+    b.geometry = far;
+    draws.add(b, view);
+    const overflow = new InstancedMesh(far, bladeMaterial, second.instanceMatrix.count);
+    assert.equal(draws.add(overflow, view), false);
+    draws.submit();
+    assert.ok(!first.visible && second.visible);
+    assert.deepEqual(roots(second), [[4, 9], [5, 10]]);
+    draws.end();
+    overflow.dispose();
+  } finally {
+    meadowCenter.value.copy(center);
+    for (const mesh of [a, b, c, ...scene.children]) mesh.dispose();
+    near.dispose();
+    far.dispose();
   }
 });
 
