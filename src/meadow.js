@@ -265,7 +265,6 @@ export class Meadow {
       const debris = verge > 3 && this.footslope ? this.footslope(s, x, offset) : 0;
       if (jitter < debris * 0.89) continue;
       tuft.position.set(x, y - 0.018, -s);
-      tuft.rotation.y = heading;
       const cut = 0.32 + 0.68 * smooth(0.6, 3.8, verge);
       // The tallest local blade is 0.64 m. Neighbouring tufts share a growth height.
       const height = (1 + 0.94 * smooth(0.28, 0.72, cover)) * (0.97 + 0.06 * jitter) * cut;
@@ -297,7 +296,7 @@ export class Meadow {
         }
       }
       tuft.scale.set(width, grassHeight, width);
-      place(tuft, dx / 0.8, ds / 0.8, shade, blooming, verge);
+      place(tuft, dx / 0.8, ds / 0.8, shade, heading, blooming, verge);
     }
     return hasWoods;
   }
@@ -322,12 +321,14 @@ export class Meadow {
       // Nine detailed cells share this draw. Each impostor summarizes the tufts in one 2.67 m square.
       const bins = new Array(grid * grid);
       const binWidth = FAR_CELL / grid;
-      const collect = (pose, dx, ds, shade, blooming, verge) => {
+      // Only the first heading in each bin becomes a rotation. Defer
+      // building its quaternion until we emit the combined patch.
+      const collect = (pose, dx, ds, shade, heading, blooming, verge) => {
         const col = Math.floor((pose.position.x - cx * FAR_CELL) / binWidth);
         const row = Math.floor((-pose.position.z - cs * FAR_CELL) / binWidth);
         const i = row * grid + col;
         const bin = bins[i] ??= { n: 0, x: 0, s: 0, y: 0, height: 0, area: 0, flowers: 0,
-          radius2: 0, dx: 0, ds: 0, heading: pose.rotation.y, verge: 0 };
+          radius2: 0, dx: 0, ds: 0, heading, verge: 0 };
         const x = pose.position.x - (cx * FAR_CELL + col * binWidth);
         const s = -pose.position.z - (cs * FAR_CELL + row * binWidth);
         const w = pose.scale.x;
@@ -367,7 +368,8 @@ export class Meadow {
       // Their depth can reject hidden cutouts before the texture and shadow
       // reads. Keep the cards opaque so they still write depth for the sky.
       mesh.renderOrder = 1;
-      hasWoods = this.sampleCell(cx, cs, low, blooms, (pose, dx, ds, shade) => {
+      hasWoods = this.sampleCell(cx, cs, low, blooms, (pose, dx, ds, shade, heading) => {
+        pose.rotation.y = heading;
         writeTuft(mesh, count++, pose, dx, ds, tint.setScalar(shade));
       });
     }

@@ -593,7 +593,7 @@ test('each distant grass patch summarizes the detailed tufts on the same ground'
         for (let k = 0; k < cell.mesh.count * 16; k += 16) {
           const id = key(m[k + 12], m[k + 14]);
           const pile = bins.get(id) ?? [];
-          pile.push([m[k + 12], m[k + 13], m[k + 14], m[k + 5]]);
+          pile.push([m[k + 12], m[k + 13], m[k + 14], m[k + 5], Math.atan2(m[k + 2], m[k])]);
           bins.set(id, pile);
         }
         meadow.remove(cell);
@@ -606,6 +606,8 @@ test('each distant grass patch summarizes the detailed tufts on the same ground'
       const id = key(m[k + 12], m[k + 14]);
       const tufts = bins.get(id);
       assert.ok(tufts, 'every impostor has detailed grass beneath it');
+      const angle = Math.atan2(m[k + 2], m[k]);
+      assert.ok(Math.cos(angle - tufts[0][4]) > 1 - 1e-12, 'patch keeps the first tuft orientation');
       const patch = [m[k + 12], m[k + 13], m[k + 14], 1.4 * m[k + 5]];
       for (let j = 0; j < patch.length; j++) {
         const mean = tufts.reduce((sum, t) => sum + t[j], 0) / tufts.length;
