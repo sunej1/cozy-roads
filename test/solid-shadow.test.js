@@ -1,12 +1,38 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { BoxGeometry, DepthTexture, DirectionalLight, LessEqualCompare, Scene, WGSLNodeBuilder } from 'three/webgpu';
+import { BoxGeometry, DepthTexture, DirectionalLight, GreaterEqualCompare, InspectorBase, LessEqualCompare, Scene, WGSLNodeBuilder } from 'three/webgpu';
 import { vec3 } from 'three/tsl';
 import { RELIEF_SIZE } from '../src/highlands.js';
 import { solidShadowFilter } from '../src/solid-shadow.js';
 import { buildTerrain } from '../src/terrain.js';
-import { WorldView } from '../src/world-view.js';
+import { DepthVisibility, WorldView } from '../src/world-view.js';
 import { createWorld } from '../src/world.js';
+
+test('directional maps drop only unused WebGPU color targets and keep depth comparisons', () => {
+  const light = new DirectionalLight();
+  const visibility = new DepthVisibility(light, light.shadow);
+  for (const reversedDepthBuffer of [false, true]) {
+    for (const mode of ['depth', 'transmission', 'inspector', 'webgl']) {
+      const renderer = {
+        backend: { isWebGPUBackend: mode !== 'webgl' },
+        shadowMap: { transmitted: mode === 'transmission' },
+        inspector: mode === 'inspector' ? new (class extends InspectorBase {})() : new InspectorBase(),
+        reversedDepthBuffer,
+      };
+      const builder = new WGSLNodeBuilder(null, renderer);
+      for (const size of [2048, 4096]) {
+        light.shadow.mapSize.set(size, size);
+        const { shadowMap, depthTexture } = visibility.setupRenderTarget(light.shadow, builder);
+        assert.equal(shadowMap.textures.length, mode === 'depth' ? 0 : 1);
+        assert.equal(shadowMap.depthTexture, depthTexture);
+        assert.equal(depthTexture.image.width, size);
+        assert.equal(depthTexture.image.height, size);
+        assert.equal(depthTexture.compareFunction, reversedDepthBuffer ? GreaterEqualCompare : LessEqualCompare);
+        shadowMap.dispose();
+      }
+    }
+  }
+});
 
 test('solid shadow filter generates four depth comparisons without per-pixel rotation', () => {
   // Generate just the fragment expression on the CPU with hardware comparison support.

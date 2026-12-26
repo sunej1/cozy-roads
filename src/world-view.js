@@ -32,16 +32,21 @@ import { bandBounds, buildTerrain, buildWater, terrainBand, TERRAIN_STEP as STEP
 
 const TREE_SHADOW_LAYER = 2;
 
-// WebGPU still allocates a color attachment alongside each shadow depth
-// map. Our filters read only depth unless colored transmission is enabled.
-class DepthVisibility extends THREE.ShadowNode {
+// The two directional filters sample only the depth texture. Keep Three's
+// color attachment for colored transmission, WebGL and the shadow inspector.
+export class DepthVisibility extends THREE.ShadowNode {
   setupRenderTarget(shadow, builder) {
-    const target = super.setupRenderTarget(shadow, builder);
-    const renderer = builder.renderer;
-    if (renderer.backend.isWebGPUBackend && !renderer.shadowMap.transmitted) {
-      target.shadowMap.texture.format = THREE.RedFormat;
+    const { renderer } = builder;
+    if (!renderer.backend.isWebGPUBackend || renderer.shadowMap.transmitted ||
+        renderer.inspector.constructor !== THREE.InspectorBase) {
+      return super.setupRenderTarget(shadow, builder);
     }
-    return target;
+    const { x, y } = shadow.mapSize;
+    const depthTexture = new THREE.DepthTexture(x, y);
+    depthTexture.name = 'ShadowDepthTexture';
+    depthTexture.compareFunction = renderer.reversedDepthBuffer ? THREE.GreaterEqualCompare : THREE.LessEqualCompare;
+    const shadowMap = builder.createRenderTarget(x, y, { count: 0, depthTexture });
+    return { shadowMap, depthTexture };
   }
 }
 const postMaterial = new THREE.MeshStandardMaterial({ vertexColors: true, roughness: 0.91 });
