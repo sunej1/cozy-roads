@@ -116,6 +116,9 @@ test('shore queries used by streamed vegetation match the full terrain section',
       const full = world.section(s);
       const shore = world.shoreSection(s, full.x);
       assert.equal(shore.x, full.x);
+      assert.equal(world.treeDensity(s), full.trees);
+      assert.equal(world.turnoutWidth(s), full.turnout);
+      assert.deepEqual(shore.pass, full.pass);
       assert.deepEqual(shore.water, full.water);
       assert.deepEqual(shore.lakes, full.lakes);
       const cutoff = (full.water?.level ?? 0) + 2;

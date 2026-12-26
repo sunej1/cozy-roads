@@ -95,6 +95,11 @@ export function createWorld(seed = DEFAULT_SEED, elevations) {
     return { a: region(index), b: region(index + 1), blend: smooth(0.085, 0.915, phase - index) };
   }
 
+  function treeDensity(s) {
+    const { a, b, blend } = blendAt(s);
+    return mix(a.trees, b.trees, blend);
+  }
+
   const groupLakes = new Map();
   function lakeIn(group) {
     if (groupLakes.has(group)) return groupLakes.get(group);
@@ -574,7 +579,7 @@ export function createWorld(seed = DEFAULT_SEED, elevations) {
   }
 
   return {
-    seed, centerX, roadHeight, turnoutWidth, aspenWoodsCenter, section, shoreSection, shoreCeiling, lakeWithin, naturalHeight, sampleTerrain, reliefCoordinates, shoreDistance, waterLevel, belowWaterMargin, terrainHeight, routePose,
+    seed, centerX, roadHeight, turnoutWidth, aspenWoodsCenter, treeDensity, section, shoreSection, shoreCeiling, lakeWithin, naturalHeight, sampleTerrain, reliefCoordinates, shoreDistance, waterLevel, belowWaterMargin, terrainHeight, routePose,
     biomeAt: s => region(Math.floor(s / REGION_LENGTH + 0.5)),
   };
 }

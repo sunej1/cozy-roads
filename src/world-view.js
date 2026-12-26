@@ -228,7 +228,7 @@ function makeRock() {
 
 function scatter(world, tile, chunkId, band, start, scans, conifer, rockMaterial) {
   const random = randomFor(world.seed ^ Math.imul(chunkId + 17, 0x7c4a541) ^ Math.imul(band, 0x567721));
-  const density = world.section(start + CHUNK_LENGTH * 0.5).trees;
+  const density = world.treeDensity(start + CHUNK_LENGTH * 0.5);
   const [left, right] = bandBounds(band);
   const treeAttempts = band === 0 ? Math.round(mix(540, 850, smooth(0.73, 1, density))) : 440;
   const trees = new THREE.InstancedMesh(conifer, coniferMaterial, treeAttempts);
@@ -253,32 +253,38 @@ function scatter(world, tile, chunkId, band, start, scans, conifer, rockMaterial
 
   for (let i = 0; i < trees.count; i++) {
     const s = start + random() * CHUNK_LENGTH;
-    const row = world.section(s);
-    const woodland = smooth(0.72, 1, row.trees);
+    const densityAtTree = world.treeDensity(s);
+    const woodland = smooth(0.72, 1, densityAtTree);
     const nearRoad = i % 7 !== 0;
     const lateral = band === 0
       ? (random() < 0.5 ? -1 : 1) * (nearRoad ? 10.5 + random() ** mix(1.68, 2.42, woodland) * 436 : mix(410, right, random()))
       : mix(left, right, random());
-    const y = tileSurface(tile, chunkId, s, row.x + lateral, band);
+    const centerX = world.centerX(s);
+    const y = tileSurface(tile, chunkId, s, centerX + lateral, band);
+    if (y < 3 || (Math.abs(lateral) < 48 && world.turnoutWidth(s) * Math.sign(lateral) > 2)) continue;
     const clearing = noise(lateral / 38 + world.seed % 83, s / 57);
+    const grade = Math.hypot(tileSurface(tile, chunkId, s, centerX + lateral + 2, band) - y,
+      tileSurface(tile, chunkId, s + 2, centerX + lateral, band) - y) / 2;
+    if (grade > 0.98 + clearing * 0.24) continue;
+    // Only surviving candidates need the lake, stream and mountain pass.
+    // Preserve the random draw for every site that passes the shore test.
+    const row = world.shoreSection(s, centerX);
     const shore = world.shoreDistance(row, lateral);
-    const lookOut = row.turnout * Math.sign(lateral) > 2 && Math.abs(lateral) < 48;
-    const grade = Math.hypot(tileSurface(tile, chunkId, s, row.x + lateral + 2, band) - y,
-      tileSurface(tile, chunkId, s + 2, row.x + lateral, band) - y) / 2;
-    const treeline = timberline(row, noise((row.x + lateral) / 125 + world.seed % 997, s / 152));
+    if (shore > -2) continue;
+    const treeline = timberline(row, noise((centerX + lateral) / 125 + world.seed % 997, s / 152));
     const alpineCover = 1 - smooth(treeline - 125, treeline, y);
     const scoured = smooth(-34, -1, shore) * (1 - smooth(2, 9, y - (row.water?.level ?? 0)))
       * Math.abs(row.water?.flow ?? 0);
-    if (lookOut || grade > 0.98 + clearing * 0.24 || y < 3 || shore > -2 || random() > alpineCover * (1 - 0.82 * scoured) * (0.15 + row.trees * .87) * (0.35 + clearing * 1.10)) continue;
+    if (random() > alpineCover * (1 - 0.82 * scoured) * (0.15 + densityAtTree * .87) * (0.35 + clearing * 1.10)) continue;
     const scale = (0.65 + random() ** 1.5 * 1.27) * (1 - 0.36 * smooth(63, 151, y)) * (1 + woodland * 0.24);
-    dummy.position.set(row.x + lateral, y - 0.26, -s);
+    dummy.position.set(centerX + lateral, y - 0.26, -s);
     dummy.rotation.set((random() - 0.5) * 0.17, random() * Math.PI * 2, (random() - 0.5) * 0.11);
     const breadth = scale * (0.74 + random() * 0.36);
     dummy.scale.set(breadth, scale, breadth);
     dummy.updateMatrix();
     treeTint.setRGB(0.71 + random() * 0.27, 0.82 + random() * 0.18, 0.76 + random() * 0.29);
     const damp = (1 - smooth(4, 43, -shore)) * (1 - smooth(2, 17, y - (row.water?.level ?? 0)));
-    const grove = noise((row.x + lateral) / 44 + 79, s / 51 + 11)
+    const grove = noise((centerX + lateral) / 44 + 79, s / 51 + 11)
       + damp * 0.19 - smooth(0.33, 0.81, grade) * 0.32 - smooth(65, 130, y) * 0.32;
     if (inWoods && clearing < woodsFloor(s, center, lateral)) continue;
     if (aspens.count < aspens.instanceMatrix.count && grove > 0.60) {
@@ -296,9 +302,9 @@ function scatter(world, tile, chunkId, band, start, scans, conifer, rockMaterial
     const s = start + random() * CHUNK_LENGTH;
     const lateral = band === 0
       ? (random() < 0.48 ? -1 : 1) * (10.5 + random() ** 2 * 94) : mix(left, right, random());
-    const row = world.section(s), x = row.x + lateral;
+    const row = world.shoreSection(s), x = row.x + lateral;
     const y = tileSurface(tile, chunkId, s, x, band);
-    if (row.turnout * Math.sign(lateral) + ROAD_EDGE + 5 > Math.abs(lateral) || y < -0.2) continue;
+    if (world.turnoutWidth(s) * Math.sign(lateral) + ROAD_EDGE + 5 > Math.abs(lateral) || y < -0.2) continue;
     const uphill = Math.max(tileSurface(tile, chunkId, s, x - 16, band), tileSurface(tile, chunkId, s, x + 16, band),
       tileSurface(tile, chunkId, s - 14, x, band), tileSurface(tile, chunkId, s + 14, x, band)) - y;
     const bank = 1 - smooth(1, 10, Math.abs(world.shoreDistance(row, lateral)));
@@ -384,7 +390,7 @@ function scatter(world, tile, chunkId, band, start, scans, conifer, rockMaterial
     const cover = tile.footslope[i], lateral = tile.groundOffsets[i * 4];
     if (cover < 0.23 || cover > 0.82 || Math.abs(lateral) > 190 || tile.normal[i * 3 + 1] < 0.78) continue;
     dummy.position.fromArray(tile.position, i * 3);
-    if (dummy.position.y > timberline(world.section(-dummy.position.z), cover) || random() > 0.6) continue;
+    if (dummy.position.y > timberline(world.shoreSection(-dummy.position.z), cover) || random() > 0.6) continue;
     dummy.position.y -= 0.08;
     dummy.rotation.set(0, random() * Math.PI * 2, 0);
     const size = 1.1 + random() * 1.65;
