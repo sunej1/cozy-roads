@@ -2,7 +2,7 @@ import { buildTerrain } from '../src/terrain.js';
 import { frontSamples } from '../src/trace-front.js';
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { Box3, BoxGeometry, Color, DoubleSide, Group, InstancedMesh, Matrix4, Mesh, MeshPhysicalMaterial, MeshStandardMaterial, Vector3 } from 'three/webgpu';
+import { Box3, BoxGeometry, Color, DoubleSide, Group, InstancedMesh, InterleavedBuffer, InterleavedBufferAttribute, Matrix4, Mesh, MeshPhysicalMaterial, MeshStandardMaterial, Vector3 } from 'three/webgpu';
 import { intersect } from '../src/trace-radiance.js';
 import { captureVehicle, vehicleBake } from '../src/trace-vehicle.js';
 import { packTraceBVH, packVehicle } from '../src/software-trace.js';
@@ -50,6 +50,40 @@ test('terrain clipping preserves the full triangle stream at bends and volume bo
       if (dx !== 2048) assert.ok(full.triangles.length);
       assert.deepEqual(bake(tile), full);
     }
+  }
+});
+
+test('moving light geometry matches the full transform across mesh layouts and volume boundaries', () => {
+  const light = { color: new Color(1, 1, 1), intensity: 1 };
+  const view = { sun: light, skyLight: light, sunDirection: { value: new Vector3(0, 1, 0) },
+    weather: { rain: { value: 0 } }, season: 'summer' };
+  const center = new Vector3(5024, 24, -7010);
+  const empty = { count: 0 };
+  const entry = { tile: { index: [] }, trees: empty, broadleaves: [], rails: [], outcrops: new Map() };
+  const indexed = new BoxGeometry(2, 3, 4);
+  const interleaved = new BoxGeometry(2, 3, 4);
+  const attr = interleaved.getAttribute('position');
+  const values = new Float32Array(attr.count * 4);
+  for (let i = 0; i < attr.count; i++) {
+    values.set([37, attr.getX(i), attr.getY(i), attr.getZ(i)], i * 4);
+  }
+  interleaved.setAttribute('position', new InterleavedBufferAttribute(new InterleavedBuffer(values, 4), 3, 1));
+  let reference;
+  for (const geometry of [indexed, indexed.toNonIndexed(), interleaved]) {
+    const rocks = new InstancedMesh(geometry, new MeshStandardMaterial(), 4);
+    entry.rocks = rocks;
+    for (const [i, dx] of [0, 64, -64, 76].entries()) {
+      const matrix = new Matrix4().makeRotationY(0.73).scale(new Vector3(-1.5, 0.7, 1.8));
+      matrix.setPosition(center.x + dx, center.y + 1, center.z - 2);
+      rocks.setMatrixAt(i, matrix);
+      rocks.setColorAt(i, new Color(0.5, 0.8, 0.3));
+    }
+    const full = buildTraceScene(view, center, [entry]);
+    const moving = buildTraceScene(view, center, [entry], true);
+    assert.ok(moving.triangles.length > 12 * 12);
+    assert.deepEqual(moving.triangles, full.triangles);
+    if (reference) assert.deepEqual(moving.triangles, reference);
+    reference = moving.triangles;
   }
 });
 

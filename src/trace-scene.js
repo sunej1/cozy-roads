@@ -154,6 +154,18 @@ function* sceneSteps(landscape, origin, chunks, moving = false) {
     cursor += 12;
   }
   const tint = new Color(), reflected = new Color(), pigment = new Color(), sample = new Vector2();
+  // The moving light cache visits each triangle corner. Packed positions
+  // with an affine instance transform have w = 1, so keep the same XYZ
+  // arithmetic without the attribute dispatch and perspective divide.
+  function transform(out, vertices, i, e) {
+    const offset = i * 3;
+    const x = vertices[offset], y = vertices[offset + 1], z = vertices[offset + 2];
+    out.set(
+      e[0] * x + e[4] * y + e[8] * z + e[12],
+      e[1] * x + e[5] * y + e[9] * z + e[13],
+      e[2] * x + e[6] * y + e[10] * z + e[14],
+    );
+  }
   function* instances(mesh, geometry, albedo, useTint = false, map = null) {
     if (!mesh.count) return;
     const uv = map && geometry.getAttribute('uv');
@@ -161,6 +173,8 @@ function* sceneSteps(landscape, origin, chunks, moving = false) {
     const faceColors = geometry.userData?.faceColors;
     const frosted = season === 'winter' && geometry.userData?.needleNormals;
     const positions = geometry.getAttribute('position'), index = geometry.index;
+    const vertices = moving && !positions.normalized && positions.itemSize === 3 &&
+      !positions.isInterleavedBufferAttribute && positions.array instanceof Float32Array ? positions.array : null;
     const length = index?.count ?? positions.count;
     for (let i = 0; i < mesh.count; i++) {
       if (i % 128 === 0) yield;
@@ -168,6 +182,7 @@ function* sceneSteps(landscape, origin, chunks, moving = false) {
       const e = matrix.elements;
       e[12] -= origin.x; e[13] -= origin.y; e[14] -= origin.z;
       if (Math.max(Math.abs(e[12]), Math.abs(e[14])) > 80 || Math.abs(e[13]) > 96) continue;
+      const affine = vertices && e[3] === 0 && e[7] === 0 && e[11] === 0 && e[15] === 1;
       if (frosted) normalMatrix.getNormalMatrix(matrix);
       reflected.copy(albedo);
       if (useTint && mesh.instanceColor) {
@@ -183,9 +198,15 @@ function* sceneSteps(landscape, origin, chunks, moving = false) {
         const u = index ? index.getX(j) : j;
         const v = index ? index.getX(j+1) : j+1;
         const w = index ? index.getX(j+2) : j+2;
-        a.fromBufferAttribute(positions, u).applyMatrix4(matrix);
-        b.fromBufferAttribute(positions, v).applyMatrix4(matrix);
-        c.fromBufferAttribute(positions, w).applyMatrix4(matrix);
+        if (affine) {
+          transform(a, vertices, u, e);
+          transform(b, vertices, v, e);
+          transform(c, vertices, w, e);
+        } else {
+          a.fromBufferAttribute(positions, u).applyMatrix4(matrix);
+          b.fromBufferAttribute(positions, v).applyMatrix4(matrix);
+          c.fromBufferAttribute(positions, w).applyMatrix4(matrix);
+        }
         pigment.copy(reflected);
         if (faceColors) {
           tint.fromArray(faceColors, j);
