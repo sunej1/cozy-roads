@@ -391,11 +391,14 @@ export function distantShading(renderer, scene, camera, landscape, traced = fals
       if (redraw) {
         skyLight.layers.enable(distant);
         sun.layers.enable(distant);
-        const turn = previous === version
+        // A camera cut has no turn velocity to extrapolate. Centre the
+        // overscan again and check the cropped view before each reuse.
+        const cut = previous === version && camera.position.distanceToSquared(source.position) > (2 * maxTravel) ** 2;
+        const turn = previous === version && !cut
           ? forward.set(0, 0, -1).applyQuaternion(camera.quaternion).applyQuaternion(lastView).x : 0;
         // A change in direction still triggers the exact corner check every frame.
         const calm = renderer.backend?.isWebGPUBackend && previous === version &&
-          steadyBackdrop(count, expired, turn, camera.quaternion.angleTo(source.quaternion));
+          (cut || steadyBackdrop(count, expired, turn, camera.quaternion.angleTo(source.quaternion)));
         capture(width, height, context, turn, calm);
         previous = version;
         lastTime = time;

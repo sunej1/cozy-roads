@@ -1,9 +1,9 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { BoxGeometry, Color, Frustum, InstancedMesh, Matrix4, Mesh, MeshStandardMaterial, PerspectiveCamera, Scene, Sphere, Vector3, Vector4 } from 'three/webgpu';
+import { WebGPURenderer, BoxGeometry, Color, Frustum, InstancedMesh, Matrix4, Mesh, MeshStandardMaterial, PerspectiveCamera, Scene, Sphere, Vector3, Vector4 } from 'three/webgpu';
 import { Meadow } from '../src/meadow.js';
 import { grassMaterial, flowerMaterial } from '../src/forest.js';
-import { makeHiddenFirTest, leadBackdrop, makeBackdropTest, makeSceneryWarmup, steadyBackdrop, trimBackdrop, warmLake } from '../src/distant-shading.js';
+import { distantShading, makeHiddenFirTest, leadBackdrop, makeBackdropTest, makeSceneryWarmup, steadyBackdrop, trimBackdrop, warmLake } from '../src/distant-shading.js';
 
 test('tree warmup primes each layout invisibly and retries a superseded preview', () => {
   const scene = new Scene(), camera = new PerspectiveCamera();
@@ -301,6 +301,37 @@ test('distant reuse checks the current rotation before the renderer updates came
   assert.ok(!covered());
   camera.rotation.y = Math.PI;
   assert.ok(!covered());
+});
+
+test('a recovery centres the sky crop and rejects a subsequent turn past its edge', () => {
+  const renderer = new WebGPURenderer({ canvas: { width: 2205, height: 1434 } });
+  const camera = new PerspectiveCamera(59, 2205 / 1434, 0.25, 16800);
+  const reflector = { getVirtualCamera: () => camera.clone() };
+  const background = distantShading(renderer, new Scene(), camera, {
+    sky: new Mesh(new BoxGeometry()), skyLight: new Mesh(), sun: new Mesh(),
+    clouds: { clock: { value: 1 } }, water: { reflector }, puddles: { mirror: { reflector } },
+    chunks: new Map(), waterStrips: new Map(), horizon: { pages: new Map() },
+    meadow: { cells: new Map() }, treeline: { cells: new Map() }, treeImpostors: {},
+  });
+  const captures = [];
+  renderer.render = (_, source) => {
+    const target = renderer.getRenderTarget();
+    captures.push([target.scissorTest, source.projectionMatrix.elements[8]]);
+  };
+  function frame(x, yaw) {
+    camera.position.x = x;
+    camera.rotation.y = yaw;
+    background.begin(1456, 947, 'night', null);
+    background.end();
+  }
+  frame(52, 0.8);
+  frame(0, 0);
+  frame(0, 0.01);
+  assert.deepEqual(captures, [[false, 0], [true, 0]]);
+  frame(0, 0.03);
+  assert.equal(captures.length, 3);
+  assert.equal(captures[2][0], false);
+  assert.notEqual(captures[2][1], 0);
 });
 
 test('a steady backdrop can trim on time expiry at slow frame rates', () => {
