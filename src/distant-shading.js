@@ -21,20 +21,41 @@ function primerGeometry(surface) {
   return geometry;
 }
 
-// The first distant grove can be minutes into a drive. Keep each tree
-// layout alive across chunk disposal. A collapsed triangle on layer zero
-// prepares the main view and any active mirror without covering a pixel.
-export function makeTreeViewWarmup(scene, impostors) {
+// Keep a detached user of each shared layout. Otherwise unloading the
+// last chunk can force another compilation when a rock or a row of posts
+// first reappears in a reflection. The collapsed triangle covers no pixels.
+function sceneryPrimers({ treeImpostors, chunks }) {
+  const primers = [];
+  const colored = new Set(), plain = new Set();
+  const add = ({ geometry, material }, tinted) => {
+    const seen = tinted ? colored : plain;
+    if (seen.has(material)) return;
+    seen.add(material);
+    const mesh = new InstancedMesh(primerGeometry(geometry), material, 1);
+    if (tinted) mesh.setColorAt(0, new Color());
+    mesh.frustumCulled = false;
+    mesh.receiveShadow = true;
+    primers.push(mesh);
+  };
+  for (const tree of Object.values(treeImpostors)) add(tree, true);
+  // The same boulder material draws both tinted verge stones and plain
+  // stream boulders. Their instance attributes require separate pipelines.
+  for (const { posts, rails, broadleaves, detail, rocks } of chunks.values()) {
+    if (!posts) continue;
+    add(rocks, false);
+    for (const mesh of [posts, ...rails, ...broadleaves, ...detail, rocks]) {
+      if (!mesh.count || mesh.geometry.type === 'PlaneGeometry') continue;
+      add(mesh, !!mesh.instanceColor);
+    }
+  }
+  return primers;
+}
+
+export function makeSceneryWarmup(scene, landscape) {
   let primers, ready = false;
   return () => {
     if (ready) return;
-    primers ??= Object.values(impostors).map(({ geometry, material }) => {
-      const mesh = new InstancedMesh(primerGeometry(geometry), material, 1);
-      mesh.setColorAt(0, new Color());
-      mesh.frustumCulled = false;
-      mesh.receiveShadow = true;
-      return mesh;
-    });
+    primers ??= sceneryPrimers(landscape);
     scene.add(...primers);
     return rendered => {
       scene.remove(...primers);
@@ -273,7 +294,7 @@ export function distantShading(renderer, scene, camera, landscape, traced = fals
   let previous, lastTime, count = 0;
   const plants = [], view = new Frustum(), matrix = new Matrix4();
   const crowns = traced ? makeCrownDepth() : null;
-  const warmTrees = traced ? makeTreeViewWarmup(scene, landscape.treeImpostors) : null;
+  const warmScenery = traced ? makeSceneryWarmup(scene, landscape) : null;
   const grass = traced ? bladeDraws(scene, replay) : null;
   const hiddenFir = makeHiddenFirTest(view, screen, landscape.treeImpostors.fir);
   function drawVisible(record, reflect = true) {
@@ -333,7 +354,7 @@ export function distantShading(renderer, scene, camera, landscape, traced = fals
   return {
     warmCrowns() {
       const depth = landscape.winter.value ? null : crowns?.warm(landscape.chunks, scene, camera, MEADOW_DETAIL_LAYER);
-      const views = warmTrees?.();
+      const views = warmScenery?.();
       if (!views) return depth;
       return rendered => {
         views(rendered);

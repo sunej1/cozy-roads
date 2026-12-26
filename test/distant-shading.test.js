@@ -1,14 +1,14 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { BoxGeometry, Color, Frustum, InstancedMesh, Matrix4, Mesh, PerspectiveCamera, Scene, Sphere, Vector3, Vector4 } from 'three/webgpu';
+import { BoxGeometry, Color, Frustum, InstancedMesh, Matrix4, Mesh, MeshStandardMaterial, PerspectiveCamera, Scene, Sphere, Vector3, Vector4 } from 'three/webgpu';
 import { Meadow } from '../src/meadow.js';
 import { grassMaterial, flowerMaterial } from '../src/forest.js';
-import { makeHiddenFirTest, leadBackdrop, makeBackdropTest, makeTreeViewWarmup, steadyBackdrop, trimBackdrop, warmLake } from '../src/distant-shading.js';
+import { makeHiddenFirTest, leadBackdrop, makeBackdropTest, makeSceneryWarmup, steadyBackdrop, trimBackdrop, warmLake } from '../src/distant-shading.js';
 
 test('tree warmup primes each layout invisibly and retries a superseded preview', () => {
   const scene = new Scene(), camera = new PerspectiveCamera();
   const impostors = { aspen: new Mesh(new BoxGeometry()), fir: new Mesh(new BoxGeometry()) };
-  const warm = makeTreeViewWarmup(scene, impostors);
+  const warm = makeSceneryWarmup(scene, { treeImpostors: impostors, chunks: new Map() });
   const cancel = warm();
   const primers = scene.children.slice();
   assert.equal(primers.length, 2);
@@ -26,6 +26,31 @@ test('tree warmup primes each layout invisibly and retries a superseded preview'
   assert.equal(scene.children[0], primers[0]);
   assert.equal(scene.children[1], primers[1]);
   finish(true);
+  assert.equal(scene.children.length, 0);
+  assert.equal(warm(), undefined);
+});
+
+test('scenery warmup retains one draw per roadside layout without retaining streamed geometry', () => {
+  const scene = new Scene();
+  const posts = new InstancedMesh(new BoxGeometry(), new MeshStandardMaterial(), 1);
+  const stones = new InstancedMesh(new BoxGeometry(), posts.material, 3);
+  stones.setColorAt(0, new Color());
+  const chunk = { posts, rails: [], broadleaves: [], detail: [stones], rocks: stones };
+  const chunks = new Map([[0, chunk], [1, chunk]]);
+  const warm = makeSceneryWarmup(scene, { treeImpostors: {}, chunks });
+  const finish = warm();
+  assert.equal(scene.children.length, 2);
+  const [plain, tinted] = scene.children;
+  assert.equal(plain.instanceColor, null);
+  assert.ok(tinted.instanceColor);
+  for (const mesh of [plain, tinted]) {
+    assert.equal(mesh.material, posts.material);
+    assert.notEqual(mesh.geometry, posts.geometry);
+    assert.notEqual(mesh.geometry, stones.geometry);
+    assert.deepEqual([...mesh.geometry.index.array], [0, 0, 0]);
+  }
+  finish(true);
+  chunks.clear();
   assert.equal(scene.children.length, 0);
   assert.equal(warm(), undefined);
 });
