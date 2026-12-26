@@ -1,7 +1,7 @@
 import * as THREE from 'three/webgpu';
 import { uploadInstances } from './tree-casters.js';
 import { grassMaterial, grassTuft, flowerMaterial, bladeMaterial, bladeRange, meadowCenter, meadowRange } from './forest.js';
-import { LANE_CENTER, noise, randomFor, ROAD_EDGE, smooth } from './route.js';
+import { CHUNK_LENGTH, LANE_CENTER, noise, randomFor, ROAD_EDGE, smooth } from './route.js';
 import { wildflower } from './wildflowers.js';
 import { gravelWidth } from './terrain.js';
 import { woodsFloor } from './aspen-woods.js';
@@ -553,10 +553,20 @@ export class Meadow {
       this.cs = cs;
       this.low = low;
       this.pending = [];
+      // A long crossing can put the road beyond the normal grass ring.
+      // Keep a few detailed rows around the return lane. They still use
+      // the usual planting budget and the live camera's visibility tests.
+      const lane = this.world.centerX(car.s) + LANE_CENTER;
+      const road = Math.floor(lane / CELL);
+      // Stay inside the loaded outcrop columns used by surfaceHeight.
+      const crossing = !low && this.world.waterLevel && Math.abs(cx - road) > 3 &&
+        (Math.abs(cx - road) + 3) * CELL <= 2 * CHUNK_LENGTH &&
+        this.height(car.s, car.x) <= this.world.waterLevel(car.s, car.x) + 1.5;
       const queue = (cells, span, reach, far) => {
         const col = Math.floor(car.x / span), row = Math.floor(car.s / span);
         for (const [key, cell] of cells) {
           if (Math.hypot(cell.cx - col, cell.cs - row) <= reach + 0.6) continue;
+          if (!far && crossing && Math.abs(cell.cx - road) <= 2 && cell.cs >= row - 1 && cell.cs <= row + 3) continue;
           this.remove(cell);
           cells.delete(key);
         }
@@ -574,6 +584,18 @@ export class Meadow {
         }
       };
       queue(this.cells, CELL, radius, false);
+      if (crossing) {
+        for (let x = road - 2; x <= road + 2; x++) {
+          for (let s = cs - 1; s <= cs + 3; s++) {
+            if (Math.hypot(x - cx, s - cs) <= radius + 0.6) continue;
+            const key = x + ',' + s;
+            if (this.cells.get(key)?.low === low) continue;
+            // Normal jobs take priority, then the nearest road cells.
+            const priority = 3 + Math.hypot(x - road, s - cs);
+            this.pending.push({ key, x, s, priority, cells: this.cells, far: false });
+          }
+        }
+      }
       if (this.impostor) queue(this.farCells, FAR_CELL, low ? 3 : 4, true);
       this.pending.sort((a, b) => b.priority - a.priority);
     }

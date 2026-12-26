@@ -117,6 +117,44 @@ test('shoreline preparation submits only hidden blades and restores their counts
   for (const geometry of levels) geometry.dispose();
 });
 
+test('a distant shoreline stages the return lane without displacing visible plants', () => {
+  let water = 0;
+  const world = { seed: 17, centerX: () => 44, turnoutWidth: () => 0,
+    section: () => ({ x: 44 }), waterLevel: () => water };
+  const make = () => new Meadow(new Scene(), world, () => 40);
+  const shore = { x: -72, s: 4300 }, road = { x: 46.2, s: 4304 };
+  const dry = make(), meadow = make();
+  dry.update(shore, false, true);
+  water = 40;
+  const visible = field => [...field.cells].filter(([, cell]) => cell.mesh.visible).map(([key]) => key).sort();
+  for (let i = 0; i < 70; i++) {
+    const before = meadow.cells.size;
+    meadow.update(shore, false);
+    assert.ok(meadow.cells.size - before <= 2);
+  }
+  assert.deepEqual(visible(meadow), visible(dry));
+  assert.ok(meadow.cells.size > dry.cells.size && meadow.cells.size <= dry.cells.size + 25);
+  const expected = make();
+  expected.update(road, false, true);
+  const ready = new Map();
+  for (let x = 0; x <= 4; x++) for (let s = 268; s <= 271; s++) {
+    const key = x + ',' + s;
+    const cell = meadow.cells.get(key);
+    assert.ok(cell && !cell.mesh.visible && cell.flowers.every(f => !f.visible));
+    ready.set(key, cell);
+  }
+  meadow.update(road, false);
+  for (const [key, cell] of ready) {
+    assert.equal(meadow.cells.get(key), cell);
+    const target = expected.cells.get(key);
+    assert.equal(cell.mesh.visible, target.mesh.visible);
+    assert.deepEqual(cell.mesh.instanceMatrix.array, target.mesh.instanceMatrix.array);
+    assert.deepEqual(cell.flowers.map(f => f.instanceMatrix.array), target.flowers.map(f => f.instanceMatrix.array));
+  }
+  meadow.update({ x: 540, s: 4304 }, false, true);
+  for (const cell of ready.values()) assert.equal(cell.mesh.parent, null);
+});
+
 test('return preparation leaves plants unchanged and spreads work over multiple frames', () => {
   const world = { seed: 17, centerX: () => 0, turnoutWidth: () => 0, section: () => ({ x: 0 }), waterLevel: () => 40 };
   const levels = [new PlaneGeometry(), new PlaneGeometry(), new PlaneGeometry()];
