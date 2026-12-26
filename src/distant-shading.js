@@ -21,6 +21,28 @@ function primerGeometry(surface) {
   return geometry;
 }
 
+// The first distant grove can be minutes into a drive. Keep each tree
+// layout alive across chunk disposal. A collapsed triangle on layer zero
+// prepares the main view and any active mirror without covering a pixel.
+export function makeTreeViewWarmup(scene, impostors) {
+  let primers, ready = false;
+  return () => {
+    if (ready) return;
+    primers ??= Object.values(impostors).map(({ geometry, material }) => {
+      const mesh = new InstancedMesh(primerGeometry(geometry), material, 1);
+      mesh.setColorAt(0, new Color());
+      mesh.frustumCulled = false;
+      mesh.receiveShadow = true;
+      return mesh;
+    });
+    scene.add(...primers);
+    return rendered => {
+      scene.remove(...primers);
+      ready = rendered;
+    };
+  };
+}
+
 // A lake can enter the view minutes after launch. Its first reflection
 // needs single-target versions of the rock and fir shaders, even if the
 // main view has already drawn those materials with motion and normals.
@@ -251,6 +273,7 @@ export function distantShading(renderer, scene, camera, landscape, traced = fals
   let previous, lastTime, count = 0;
   const plants = [], view = new Frustum(), matrix = new Matrix4();
   const crowns = traced ? makeCrownDepth() : null;
+  const warmTrees = traced ? makeTreeViewWarmup(scene, landscape.treeImpostors) : null;
   const grass = traced ? bladeDraws(scene, replay) : null;
   const hiddenFir = makeHiddenFirTest(view, screen, landscape.treeImpostors.fir);
   function drawVisible(record, reflect = true) {
@@ -309,7 +332,13 @@ export function distantShading(renderer, scene, camera, landscape, traced = fals
   }
   return {
     warmCrowns() {
-      return crowns?.warm(landscape.chunks, scene, camera, MEADOW_DETAIL_LAYER);
+      const depth = landscape.winter.value ? null : crowns?.warm(landscape.chunks, scene, camera, MEADOW_DETAIL_LAYER);
+      const views = warmTrees?.();
+      if (!views) return depth;
+      return rendered => {
+        views(rendered);
+        depth?.(rendered);
+      };
     },
     waterScreen(eye) {
       return eye === camera && masked && mask.coversBank(camera.position) ? screen : null;

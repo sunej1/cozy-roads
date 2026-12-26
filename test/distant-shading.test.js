@@ -3,7 +3,32 @@ import test from 'node:test';
 import { BoxGeometry, Color, Frustum, InstancedMesh, Matrix4, Mesh, PerspectiveCamera, Scene, Sphere, Vector3, Vector4 } from 'three/webgpu';
 import { Meadow } from '../src/meadow.js';
 import { grassMaterial, flowerMaterial } from '../src/forest.js';
-import { makeHiddenFirTest, leadBackdrop, makeBackdropTest, steadyBackdrop, trimBackdrop, warmLake } from '../src/distant-shading.js';
+import { makeHiddenFirTest, leadBackdrop, makeBackdropTest, makeTreeViewWarmup, steadyBackdrop, trimBackdrop, warmLake } from '../src/distant-shading.js';
+
+test('tree warmup primes each layout invisibly and retries a superseded preview', () => {
+  const scene = new Scene(), camera = new PerspectiveCamera();
+  const impostors = { aspen: new Mesh(new BoxGeometry()), fir: new Mesh(new BoxGeometry()) };
+  const warm = makeTreeViewWarmup(scene, impostors);
+  const cancel = warm();
+  const primers = scene.children.slice();
+  assert.equal(primers.length, 2);
+  for (const [i, source] of Object.values(impostors).entries()) {
+    const mesh = primers[i];
+    assert.equal(mesh.material, source.material);
+    assert.deepEqual([...mesh.geometry.index.array], [0, 0, 0]);
+    assert.deepEqual(Object.keys(mesh.geometry.attributes), Object.keys(source.geometry.attributes));
+    assert.ok(mesh.instanceColor && mesh.receiveShadow && !mesh.castShadow && !mesh.frustumCulled);
+    assert.ok(camera.layers.test(mesh.layers));
+  }
+  cancel(false);
+  assert.equal(scene.children.length, 0);
+  const finish = warm();
+  assert.equal(scene.children[0], primers[0]);
+  assert.equal(scene.children[1], primers[1]);
+  finish(true);
+  assert.equal(scene.children.length, 0);
+  assert.equal(warm(), undefined);
+});
 
 test('only lakes warm reflection materials and culling is restored after the draw', () => {
   const scene = new Scene(), camera = new PerspectiveCamera();

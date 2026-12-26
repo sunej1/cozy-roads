@@ -1571,8 +1571,7 @@ export function makeTraceLighting(renderer, scene, camera, landscape, requestFra
     const needGrass = !grassReady || (!flowersReady && landscape.meadow.showFlowers);
     const clearGrass = needGrass && temporal && useCinematic && !landscape.winter.value
       ? landscape.meadow.warmGrass(camera) : null;
-    const clearCrowns = temporal && useCinematic && !landscape.winter.value
-      ? background.warmCrowns() : null;
+    const clearCrowns = temporal && useCinematic ? background.warmCrowns() : null;
     let clearLake, clearReturn, clearLitter;
     let rendered = false;
     const culling = shrub?.frustumCulled;
