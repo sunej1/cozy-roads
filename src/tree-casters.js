@@ -1,4 +1,4 @@
-import { DataTexture, InstancedMesh, Matrix4, MeshBasicNodeMaterial, NodeMaterial, RedFormat, Sphere, Vector3 } from 'three/webgpu';
+import { DataTexture, InstancedMesh, MeshBasicNodeMaterial, NodeMaterial, RedFormat, Sphere, Vector3 } from 'three/webgpu';
 import { texture, vec4 } from 'three/tsl';
 import { imagePixels } from './trace-scene.js';
 
@@ -7,16 +7,28 @@ import { imagePixels } from './trace-scene.js';
 // Keep the visible order and the matrices used for velocity and rays intact.
 export const CASTER_LAYER = 6;
 const batches = new WeakMap();
-const matrix = new Matrix4(), sphere = new Sphere();
+const sphere = new Sphere();
 
 const views = new WeakMap();
 
-// Include the 0.51 m scaled wind bend and the 0.55 m crown displacement.
-function treeBounds(geometry, swaying) {
-  sphere.copy(geometry.boundingSphere);
-  if (swaying) sphere.radius += 0.53;
-  sphere.applyMatrix4(matrix);
-  if (swaying) sphere.radius += 0.6;
+// Work directly on the packed instance transforms. This is the same centre and
+// maximum axis scale as Sphere.applyMatrix4, including tilted trees.
+function axisLengthSq(a, i) {
+  return a[i] ** 2 + a[i + 1] ** 2 + a[i + 2] ** 2;
+}
+
+function treeBounds(geometry, swaying, transforms, index) {
+  const a = transforms.array, i = 16 * index;
+  const { center, radius } = geometry.boundingSphere;
+  const { x, y, z } = center;
+  sphere.center.set(
+    a[i] * x + a[i + 4] * y + a[i + 8] * z + a[i + 12],
+    a[i + 1] * x + a[i + 5] * y + a[i + 9] * z + a[i + 13],
+    a[i + 2] * x + a[i + 6] * y + a[i + 10] * z + a[i + 14],
+  );
+  const scale = Math.sqrt(Math.max(axisLengthSq(a, i), axisLengthSq(a, i + 4), axisLengthSq(a, i + 8)));
+  // Allow for the scaled wind bend and the world-space crown displacement.
+  sphere.radius = swaying ? (radius + 0.53) * scale + 0.6 : radius * scale;
 }
 
 // One upload per attribute, including any edits still waiting from a
@@ -76,8 +88,7 @@ export function visibleCrowns(batch, view, layer) {
   for (let i = 0; i < batch.count; i++) {
     let bound = record.bounds[i];
     if (!bound) {
-      batch.getMatrixAt(i, matrix);
-      treeBounds(g, true);
+      treeBounds(g, true, batch.instanceMatrix, i);
       bound = record.bounds[i] = sphere.clone();
     }
     if (!view.intersectsSphere(bound)) continue;
@@ -321,7 +332,13 @@ function firOrder(source, record, right, up) {
   return indices;
 }
 
-const previousCaster = new Matrix4();
+// Compare packed transforms before updating the shadow buffer.
+function sameTransform(source, i, target, j) {
+  for (let k = 0; k < 16; k++) {
+    if (source[16 * i + k] !== target[16 * j + k]) return false;
+  }
+  return true;
+}
 
 export function updateTreeCasters(source, target, right, up, radius, reachesView) {
   let record = batches.get(source);
@@ -345,8 +362,8 @@ export function updateTreeCasters(source, target, right, up, radius, reachesView
   const order = !swaying && source.count > 1 ? firOrder(source, record, right, up) : null;
   let count = 0, first = Infinity, end = 0;
   for (let i = 0; i < source.count; i++) {
-    source.getMatrixAt(order ? order[i] : i, matrix);
-    treeBounds(geometry, swaying);
+    const id = order ? order[i] : i;
+    treeBounds(geometry, swaying, source.instanceMatrix, id);
     const bound = sphere.radius;
     const extent = radius + bound;
     const delta = sphere.center.sub(target);
@@ -354,9 +371,8 @@ export function updateTreeCasters(source, target, right, up, radius, reachesView
     if (reachesView && !reachesView(delta, bound)) continue;
     // Culling changes every frame, but the planted transforms often
     // occupy the same slots. Wind still moves the crown in the shader.
-    batch.getMatrixAt(count, previousCaster);
-    if (!previousCaster.equals(matrix)) {
-      batch.setMatrixAt(count, matrix);
+    if (!sameTransform(source.instanceMatrix.array, id, batch.instanceMatrix.array, count)) {
+      batch.instanceMatrix.copyAt(count, source.instanceMatrix, id);
       first = Math.min(first, count);
       end = count + 1;
     }

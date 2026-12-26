@@ -304,6 +304,32 @@ test('rigid shadow casters draw nearest to the sun camera first without reorderi
   assert.deepEqual(positions(cull()), [3, 8, 12]);
 });
 
+test('tilted tree bounds match transformed spheres with and without wind', () => {
+  const geometry = new BoxGeometry(2, 9, 3).translate(-0.4, 4, 1.1);
+  geometry.computeBoundingSphere();
+  const mesh = new InstancedMesh(geometry, undefined, 2);
+  mesh.castShadow = true;
+  new Group().add(mesh);
+  const target = new Vector3(6, 2, 13), matrix = new Matrix4();
+  mesh.setMatrixAt(0, matrix.makeRotationX(-0.12).scale(new Vector3(0.7, 2, 1)).setPosition(1, 2, 7));
+  mesh.setMatrixAt(1, matrix.makeRotationZ(0.08).scale(new Vector3(1.2, 1, 1.8)).setPosition(-3, 1, -2));
+  for (const wind of [false, true]) {
+    if (wind) geometry.userData.crownCenters = [];
+    let count = 0;
+    updateTreeCasters(mesh, target, right, up, 56, (offset, radius) => {
+      mesh.getMatrixAt(count++, matrix);
+      const expected = geometry.boundingSphere.clone();
+      if (wind) expected.radius += 0.53;
+      expected.applyMatrix4(matrix);
+      if (wind) expected.radius += 0.6;
+      assert.deepEqual(offset, expected.center.sub(target));
+      assert.equal(radius, expected.radius);
+      return true;
+    });
+    assert.equal(count, mesh.count);
+  }
+});
+
 test('wind and scaled crowns are retained at the sun camera boundary', () => {
   const geometry = new BoxGeometry(2, 2, 2);
   geometry.userData.crownCenters = [];
