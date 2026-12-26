@@ -240,7 +240,7 @@ export function cinematicFinish(renderer, camera, landscape, beauty, fogged, mot
   const spatial = new Map();
   const projection = new Matrix4();
   const pattern = [[0.125, -0.375], [0.375, 0.125], [-0.125, 0.375], [-0.375, -0.125]];
-  let powder, spatialDensity, lastFinish, phase = 0, useSpatial = false, stabilize = false;
+  let powder, spatialDensity, lastFinish, reduced = false, phase = 0, useSpatial = false, stabilize = false;
   return {
     render() {
       if (useSpatial) {
@@ -261,7 +261,7 @@ export function cinematicFinish(renderer, camera, landscape, beauty, fogged, mot
           spatial.set(key, spatialFinish(renderer, colour, stabilize ? motion : null));
         }
         const finish = spatial.get(key);
-        finish.render(sceneScale, lastFinish === finish);
+        finish.render(sceneScale, lastFinish === finish, reduced);
         lastFinish = finish;
         return;
       }
@@ -275,7 +275,7 @@ export function cinematicFinish(renderer, camera, landscape, beauty, fogged, mot
     },
     // A separate trace pass needs the same Halton offset before the final
     // resolve. Only the resolve advances the jitter sequence.
-    jitter(scale = 1) {
+    jitter(scale = 1, viewScale = scale) {
       const w = Math.floor(renderer.domElement.width * scale);
       const h = Math.floor(renderer.domElement.height * scale);
       if (!useSpatial) return resolve.setViewOffset(w, h);
@@ -285,14 +285,19 @@ export function cinematicFinish(renderer, camera, landscape, beauty, fogged, mot
       velocity.setProjectionMatrix(projection.copy(camera.projectionMatrix));
       const [dx, dy] = pattern[phase];
       phase = (phase + 1) % pattern.length;
-      camera.setViewOffset(w, h, dx, dy, w, h);
+      // setViewOffset also sets the camera aspect. Anchor it to the
+      // nominal view and keep jitter measured in current scene texels.
+      const width = Math.floor(renderer.domElement.width * viewScale);
+      const height = Math.floor(renderer.domElement.height * viewScale);
+      camera.setViewOffset(width, height, dx * width / w, dy * height / h, width, height);
     },
     resetHistory() {
       resolve.setSize(1, 1);
       lastFinish = undefined;
       phase = 0;
     },
-    setScale(scale, upscaling = 'taau') {
+    setScale(scale, upscaling = 'taau', reducedInput = false) {
+      reduced = reducedInput;
       useSpatial = upscaling !== 'taau' && scale < 1;
       stabilize = upscaling === 'fsr1-aa';
       sceneScale = scale;

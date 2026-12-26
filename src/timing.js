@@ -47,6 +47,59 @@ export class RecentFrames {
   }
 }
 
+// Observe rendered frames after GPU backpressure. A single long task
+// shouldn't force a resize. Require a run of slow frames and give the
+// GPU time to settle before allowing a return to the larger input.
+export class DrivingInputBudget {
+  constructor() {
+    this.samples = new Float64Array(12);
+    this.reset();
+  }
+
+  reset() {
+    this.last = undefined;
+    this.reduced = false;
+    this.clear(18);
+  }
+
+  clear(hold) {
+    this.hold = hold;
+    this.fast = this.index = this.count = 0;
+  }
+
+  update(now) {
+    const elapsed = now - this.last;
+    this.last = now;
+    if (!(elapsed > 0 && elapsed <= 200)) {
+      this.clear(18);
+      return;
+    }
+    if (this.hold > 0) {
+      this.hold--;
+      return;
+    }
+    const samples = this.samples;
+    samples[this.index] = Math.min(45, elapsed);
+    this.index = (this.index + 1) % samples.length;
+    if (this.count < samples.length) this.count++;
+    if (this.count < samples.length) return;
+    let sum = 0, slow = 0;
+    for (const interval of samples) {
+      sum += interval;
+      if (interval > 29) slow++;
+    }
+    const mean = sum / samples.length;
+    this.fast = mean < 26.8 ? this.fast + 1 : 0;
+    if (!this.reduced && mean > 32.5 && slow >= 8) {
+      this.reduced = true;
+      this.clear(45);
+    } else if (this.reduced && this.fast >= 60) {
+      this.reduced = false;
+      this.clear(24);
+    }
+  }
+}
+
 const RENDER_SCALES = [1, 0.94, 0.90];
 
 export class ResolutionBudget {

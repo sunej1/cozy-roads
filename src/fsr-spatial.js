@@ -112,7 +112,7 @@ export function fsrRcas(input, sharpness = 0.5) {
 // Optional temporal AA at input resolution, before the two spatial FSR filters.
 // Clamp reprojected colour to the current neighbourhood and reject large
 // differences at newly visible edges. Streaks have no reliable velocity.
-export function stabilizeInput(display, motion, previous, ready) {
+export function stabilizeInput(display, motion, previous, ready, smoothing = 0.10) {
   return Fn(() => {
     const { tap } = fsrPixel(display);
     const center = tap(0, 0);
@@ -130,7 +130,7 @@ export function stabilizeInput(display, motion, previous, ready) {
     const trust = smoothstep(0.02, 0.28, delta.x.max(delta.y, delta.z)).oneMinus().mul(ready, 0.73);
     const inside = uv.greaterThanEqual(0).all().and(uv.lessThanEqual(1).all());
     const weight = inside.and(v.w.equal(0)).select(trust, 0);
-    return vec4(mix(mix(center, ring, 0.10), clipped, weight), 1);
+    return vec4(mix(mix(center, ring, smoothing), clipped, weight), 1);
   })();
 }
 
@@ -141,22 +141,29 @@ export function spatialFinish(renderer, scene, motion = null) {
     null, null, { depthBuffer: false });
   let history = motion && new RenderTarget(1, 1, { type: HalfFloatType, depthBuffer: false });
   const previous = history && uniformTexture(history.texture);
-  const ready = uniform(0);
+  const ready = uniform(0), smoothing = uniform(0.10);
+  let outputWidth, outputHeight;
   const input = history
-    ? rtt(stabilizeInput(display, motion, previous, ready), null, null, { depthBuffer: false })
+    ? rtt(stabilizeInput(display, motion, previous, ready, smoothing), null, null, { depthBuffer: false })
     : display;
   if (history) input.mergeable = false;
   const enlarged = rtt(fsrEasu(input), null, null, { depthBuffer: false });
   const output = new RenderPipeline(renderer, fsrRcas(enlarged, history ? 0.05 : 0.5));
   output.outputColorTransform = false;
   return {
-    render(scale, continuous) {
+    render(scale, continuous, reduced = false) {
       display.setResolutionScale(scale);
       if (history) {
-        const w = Math.floor(renderer.domElement.width * scale);
-        const h = Math.floor(renderer.domElement.height * scale);
-        ready.value = Number(continuous && w === history.width && h === history.height);
-        history.setSize(w, h);
+        // Reprojection uses normalized UVs. Keep the last input intact
+        // across scale changes. The alternate target resizes on its draw.
+        const { width, height } = renderer.domElement;
+        ready.value = Number(continuous && width === outputWidth && height === outputHeight);
+        outputWidth = width;
+        outputHeight = height;
+        if (!ready.value) history.setSize(Math.floor(width * scale), Math.floor(height * scale));
+        // A larger input texel already smooths the image. Retain the
+        // history clamp but avoid spreading each current tap twice.
+        smoothing.value = reduced ? 0 : 0.10;
         previous.value = history.texture;
         input.setResolutionScale(scale);
       }

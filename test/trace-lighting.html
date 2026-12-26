@@ -128,13 +128,13 @@ async function checkSpatialSequence(renderer) {
   const phase = uniform(0);
   const stripe = screenUV.x.mul(103).add(phase).sin().mul(0.08).add(0.22);
   const finish = spatialFinish(renderer, vec4(stripe, 0.2, 0.1, 1), texture(vectors));
-  const draw = async (offset, continuous, width = 83) => {
+  const draw = async (offset, continuous, width = 83, scale = 0.66) => {
     await new Promise(requestAnimationFrame);
     renderer.setSize(width, 55, false);
     target.setSize(renderer.domElement.width, renderer.domElement.height);
     phase.value = offset;
     renderer.setRenderTarget(target);
-    finish.render(0.66, continuous);
+    finish.render(scale, continuous, scale < 0.66);
     renderer.setRenderTarget(null);
     return renderer.readRenderTargetPixelsAsync(target, 0, 0, target.width, target.height);
   };
@@ -151,7 +151,19 @@ async function checkSpatialSequence(renderer) {
     await draw(0, true, 107);
     const resized = await draw(0.6, true);
     if (resized.some((v, i) => v !== fresh[i])) throw new Error('FSR reused history across resize');
-    log('FSR input history followed consecutive frames, resets and resizes');
+    // The old input is sampled in normalized UVs when only the scene
+    // resolution changes. A resize must work in both directions.
+    for (const [from, to] of [[0.66, 0.62], [0.62, 0.66]]) {
+      await draw(0, false, 83, from);
+      const changed = await draw(0.6, true, 83, to);
+      const cleared = await draw(0.6, false, 83, to);
+      await draw(0, false, 83, from);
+      const replay = await draw(0.6, true, 83, to);
+      if (changed.every((v, i) => v === cleared[i]) || changed.some((v, i) => v !== replay[i])) {
+        throw new Error('FSR input history lost on a scene scale change');
+      }
+    }
+    log('FSR history survived input scale changes and reset on output resize');
   } finally {
     renderer.setRenderTarget(null);
     renderer.setSize(original.x, original.y, false);

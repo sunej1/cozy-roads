@@ -1,3 +1,4 @@
+import { DrivingInputBudget } from './timing.js';
 import { mistColumns } from './weather.js';
 import { bladeHeight, pressedBladeNormal } from './forest.js';
 import { captureVehicle } from './trace-vehicle.js';
@@ -880,7 +881,7 @@ export function makeTraceLighting(renderer, scene, camera, landscape, requestFra
   const rayCount = uniform(4, 'int'), diskCount = uniform(1, 'int'), glossCount = uniform(2, 'int'), phase = uniform(0);
   const radial = uniform(0.5);
   const airSteps = uniform(32, 'int'), reconstruct = uniform(0);
-  let driving = false, sceneScale = 1, lightingScale = 1;
+  let driving = false, sceneScale = 1, viewScale = 1, lightingScale = 1;
   // Cast toward the receiving surface, omitting the chassis that houses each lamp.
   // Rays stop just before the receiver to avoid a road face blocking its own light.
   const beams = temporal ? beamDepths(mesh, landscape.weather, center) : null;
@@ -1534,7 +1535,7 @@ export function makeTraceLighting(renderer, scene, camera, landscape, requestFra
         cinematic = cinematicFinish(renderer, camera, landscape, beauty, resolved.rgb, motion, { source: resolved, exposure: filmExposure.gain });
       }
       if (reset) cinematic.resetHistory();
-      cinematic.setScale(sceneScale, driving ? upscaling : 'taau');
+      cinematic.setScale(sceneScale, driving ? upscaling : 'taau', inputBudget.reduced);
       resolved.setResolutionScale(sceneScale);
       near.setResolutionScale(lightingScale);
       wide.setResolutionScale(lightingScale);
@@ -1543,7 +1544,7 @@ export function makeTraceLighting(renderer, scene, camera, landscape, requestFra
       reconstruct.value = Number(lightingScale < 1);
       if (reconstruct.value && !driving) traceOffset(sampleIndex - 1, shift.value);
       else shift.value.set(0, 0);
-      cinematic.jitter(sceneScale);
+      cinematic.jitter(sceneScale, viewScale);
     }
     // With the headlamps on, leaf and reflective surfaces have more
     // divergent light paths. Keep the smaller daytime dispatch otherwise.
@@ -1579,8 +1580,8 @@ export function makeTraceLighting(renderer, scene, camera, landscape, requestFra
       clip.value.copy(camera.projectionMatrix);
       if (driving && filmMist.value && landscape.weather.fog.value) renderer.compute(columns.build);
       if (driving && landscape.traceEnabled.value && landscape.weather.beam.value) renderer.compute(beams.build);
-      if (driving) background.begin(Math.floor(renderer.domElement.width * sceneScale),
-        Math.floor(renderer.domElement.height * sceneScale), climateKey() + '/' + landscape.haze.value, horizonContext);
+      if (driving) background.begin(Math.floor(renderer.domElement.width * viewScale),
+        Math.floor(renderer.domElement.height * viewScale), climateKey() + '/' + landscape.haze.value, horizonContext);
       // A cached preview can still have cold shaders for the four scene
       // attachments. Compile them together on the first traced preview.
       // Input or a finished bake can supersede that preview.
@@ -1854,6 +1855,7 @@ export function makeTraceLighting(renderer, scene, camera, landscape, requestFra
     toCar.value.multiplyMatrices(inverse, translate.makeTranslation(center.value.x, center.value.y, center.value.z));
     fromCar.value.copy(toCar.value).invert();
   }
+  const inputBudget = new DrivingInputBudget();
   let previousMode, submitted, oldest;
   // Keep two submissions in flight. Interactive driving can retire
   // the oldest before reading controls. Other modes drain it at render.
@@ -1868,7 +1870,7 @@ export function makeTraceLighting(renderer, scene, camera, landscape, requestFra
     get rayScale() { return lightingScale; },
     resetGeneration() { generator?.reset(); },
     get generatedLastSecond() { return generator?.generatedLastSecond ?? 0; },
-    resetHistory() { previousMode = null; lastTime = undefined; generator?.reset(); },
+    resetHistory() { inputBudget.reset(); previousMode = null; lastTime = undefined; generator?.reset(); },
     async render(mode, model, useCinematic = false, moving = false, generate = false, upscaling = 'taau') {
       if (!generate) generator?.reset();
       if (oldest) await takeFrameSlot();
@@ -1877,9 +1879,17 @@ export function makeTraceLighting(renderer, scene, camera, landscape, requestFra
       landscape.canopyPhase.value = driving ? 2 : -1;
       const pixels = Math.max(1, renderer.domElement.width * renderer.domElement.height);
       const precipitation = landscape.weather.rain.value || landscape.weather.fog.value;
+      // Only scale the scene input. Keep the lighting grid and display fixed.
+      if (driving && mode === 'hybrid' && upscaling === 'fsr1-aa' && !generate &&
+          !precipitation && pixels > 1380000 && previousMode) {
+        inputBudget.update(performance.now());
+      } else inputBudget.reset();
       const sceneBudget = precipitation ? 1240000 : 1380000;
       const pathBudget = precipitation ? 11200 : 12800;
-      sceneScale = driving ? Math.min(1, Math.sqrt(sceneBudget / pixels)) : 1;
+      // The backdrop and projection stay at nominal detail. Resizing
+      // either would invalidate the cached horizon and lake mirror.
+      viewScale = driving ? Math.min(1, Math.sqrt(sceneBudget / pixels)) : 1;
+      sceneScale = inputBudget.reduced ? Math.sqrt(1220000 / pixels) : viewScale;
       lightingScale = Math.min(1, Math.sqrt((driving ? pathBudget : 951000) / pixels));
       if (!useCinematic) beauty.setResolutionScale(1);
       method.value = mode === 'software' ? 0 : mode === 'voxel' ? 1 : 2;

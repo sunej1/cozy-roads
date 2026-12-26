@@ -1,6 +1,8 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { Box2, Box3, Float32BufferAttribute, RenderTarget, Scene, Frustum, Matrix4, Mesh, PerspectiveCamera, WebGPUCoordinateSystem, Vector2, Vector3 } from 'three/webgpu';
+import { texture, float, velocity } from 'three/tsl';
+import { cinematicFinish } from '../src/cinematic.js';
 import { waterWaves } from '../src/trace-water.js';
 import { traceOffset } from '../src/trace-lighting.js';
 import { followTraceBounds } from '../src/trace-range.js';
@@ -20,6 +22,36 @@ test('lighting strata cover both axes with zero mean and no viewport overrun', (
     assert.ok(offsets.every(p => Math.abs(p[axis]) < 0.5));
   }
   assert.deepEqual(traceOffset(8, new Vector2()), offsets[0]);
+});
+
+test('changing the driving input preserves the mirror projection and subpixel jitter', () => {
+  const width = 2205, height = 1434;
+  const renderer = { domElement: { width, height }, backend: { isWebGPUBackend: true } };
+  const camera = new PerspectiveCamera();
+  const buffer = new RenderTarget(1, 1);
+  const source = texture(buffer.texture);
+  const beauty = { getTextureNode: () => source, setResolutionScale() {} };
+  const finish = cinematicFinish(renderer, camera, { night: float(0) }, beauty, source.rgb, source, { source });
+  const full = Math.sqrt(1380000 / (width * height));
+  const reduced = Math.sqrt(1220000 / (width * height));
+  let captures = 0;
+  const mirror = { updateBefore() { captures++; this.hasOutput = true; } };
+  followPlane(mirror, { value: 0 }).setMotion('dusk');
+  try {
+    for (const [scale, x, y] of [[full, 0.125, -0.375], [reduced, 0.375, 0.125], [full, -0.125, 0.375]]) {
+      finish.setScale(scale, 'fsr1-aa', scale < full);
+      finish.jitter(scale, full);
+      const view = camera.view;
+      assert.ok(Math.abs(view.offsetX * Math.floor(width * scale) / view.fullWidth - x) < 1e-8);
+      assert.ok(Math.abs(view.offsetY * Math.floor(height * scale) / view.fullHeight - y) < 1e-8);
+      mirror.updateBefore({ camera, renderer });
+      camera.clearViewOffset();
+    }
+    assert.equal(captures, 1);
+  } finally {
+    velocity.setProjectionMatrix(null);
+    buffer.dispose();
+  }
 });
 
 test('plane reuse is bounded and responds to camera, climate, resize and pause', () => {

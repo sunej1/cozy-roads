@@ -10,11 +10,42 @@ import { WorldView, puddleGeometry, roadGeometry } from '../src/world-view.js';
 import { Box3, DynamicDrawUsage, Frustum, OrthographicCamera, Scene } from 'three/webgpu';
 import { coveredStrips, Horizon, mountainPage } from '../src/horizon.js';
 import { VEHICLES, vehicleId } from '../src/vehicles.js';
-import { RecentFrames, ResolutionBudget, summarize } from '../src/timing.js';
+import { DrivingInputBudget, RecentFrames, ResolutionBudget, summarize } from '../src/timing.js';
 
 const raster = readFileSync(new URL('../assets/shuksan.u16', import.meta.url));
 const elevations = carveBedrock(new Uint16Array(raster.buffer, raster.byteOffset, raster.byteLength / 2));
 const createWorld = seed => seededWorld(seed, elevations);
+
+test('driving input resists isolated hitches and recovers only after sustained headroom', () => {
+  const budget = new DrivingInputBudget();
+  let now = 0;
+  function frames(count, ms) {
+    for (let i = 0; i < count; i++) budget.update(now += ms);
+  }
+  frames(60, 25);
+  frames(1, 140);
+  frames(24, 25);
+  assert.equal(budget.reduced, false);
+  frames(12, 35);
+  assert.equal(budget.reduced, true);
+  frames(80, 24);
+  assert.equal(budget.reduced, true);
+  frames(150, 29);
+  assert.equal(budget.reduced, true);
+  frames(75, 25);
+  assert.equal(budget.reduced, false);
+  frames(12, 36);
+  assert.equal(budget.reduced, false);
+  frames(45, 36);
+  assert.equal(budget.reduced, true);
+  budget.reset();
+  assert.equal(budget.reduced, false);
+  frames(30, 36);
+  assert.equal(budget.reduced, false);
+  frames(1, 1000);
+  frames(25, 36);
+  assert.equal(budget.reduced, false);
+});
 
 test('adaptive resolution ignores an isolated long frame and responds to sustained pressure', () => {
   const budget = new ResolutionBudget();
