@@ -257,6 +257,49 @@ test('regrouping a trimmed patch keeps each planted transform paired with its ti
   shape.dispose();
 });
 
+test('blade culling contains full gusts and pressed tips on a slope as tufts fade', () => {
+  const geometry = new PlaneGeometry();
+  const batch = new InstancedMesh(geometry, bladeMaterial, 1);
+  batch.setColorAt(0, new Color());
+  const scene = new Scene();
+  scene.add(batch);
+  const center = meadowCenter.value.clone(), range = bladeRange.value.clone();
+  try {
+    meadowCenter.value.set(0, 0);
+    bladeRange.value.set(14, 29);
+    const width = 1.72, slope = 0.65;
+    for (const height of [0.2, 1, 2]) {
+      for (const [x, fade] of [[0, 1], [21.5, 0.5], [29, 0]]) {
+        const matrix = new Matrix4().makeScale(width, height, width).setPosition(x, 0, 0);
+        matrix.elements[1] = slope;
+        batch.setMatrixAt(0, matrix);
+        let bound;
+        visibleMeadow(batch, {
+          intersectsObject: () => true,
+          intersectsSphere: sphere => { bound = sphere.clone(); return true; },
+        }, 5);
+        assert.ok(bound.containsPoint(new Vector3(x, 0, 0)));
+        // The mesh test checks the local extrema. Align the blade, track
+        // bend and gust to put the tip as far outside the view as possible.
+        for (const pressure of [0, 0.5, 1]) {
+          const gust = 0.26 * 1.005 * height * (1 - 0.78 * pressure);
+          const reach = 0.71 * width + 0.65 * Math.hypot(0.22, 0.24) * pressure + gust;
+          const rise = 0.65 * height * (1 - 0.97 * pressure);
+          for (const tilt of [-1, 1]) {
+            const y = rise + tilt * 0.71 * slope - 0.12 * gust;
+            assert.ok(bound.containsPoint(new Vector3(x + reach * fade, y * fade, 0)));
+          }
+        }
+      }
+    }
+  } finally {
+    meadowCenter.value.copy(center);
+    bladeRange.value.copy(range);
+    batch.dispose();
+    geometry.dispose();
+  }
+});
+
 test('blade batches follow the screen edge with stable tints and an untouched source', () => {
   const scene = new Scene(), meadow = new Meadow(scene, { seed: 42 }, () => 0);
   const geometry = new PlaneGeometry();

@@ -690,7 +690,7 @@ test('meadow grass varies from two to four feet and clears sloping pavement and 
   for (const name of ['Meadow', 'MeadowMid', 'MeadowFar']) {
     const p = scene.getObjectByName(name).geometry.attributes.position;
     for (let i = 0; i < p.count; i++) {
-      assert.ok(Math.hypot(p.getX(i), p.getZ(i)) <= 0.82);
+      assert.ok(Math.hypot(p.getX(i), p.getZ(i)) <= 0.71);
       assert.ok(p.getY(i) >= -0.05 && p.getY(i) <= 0.65);
     }
   }

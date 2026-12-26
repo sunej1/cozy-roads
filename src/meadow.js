@@ -86,13 +86,14 @@ export function visibleMeadow(batch, view, layer) {
     if (d2 > reach2) continue;
     if (blade) {
       const fade = 1 - smooth(range.x, range.y, Math.sqrt(d2));
-      // Local XZ radius < 0.82 m, Y in [-0.05, 0.65]. The first
-      // and third matrix columns include the slope of the root plane.
-      // Allow 0.22 m of sideways flattening plus a full gust. All
-      // displacements fade together, including wind and track bend.
+      // All blade meshes fit within 0.71 m of the root in XZ. The first
+      // and third matrix columns also lift the tuft on sloped ground.
+      // Track pressure adds at most 0.22 m laterally and reduces the
+      // gust to 22%. Both are linear in pressure, so bound both endpoints.
       const height = src[m + 5];
-      const side = 0.82 * Math.sqrt(src[m] ** 2 + src[m + 2] ** 2) + 0.22 + 0.27 * height;
-      const up = 0.82 * Math.sqrt(src[m + 1] ** 2 + src[m + 9] ** 2) + 0.39 * height;
+      const wind = 0.27 * height;
+      const side = 0.71 * Math.sqrt(src[m] ** 2 + src[m + 2] ** 2) + Math.max(wind, 0.22 + wind * 0.22);
+      const up = 0.71 * Math.sqrt(src[m + 1] ** 2 + src[m + 9] ** 2) + 0.39 * height;
       root.y += 0.3 * height * fade;
       bound.radius = Math.sqrt(side * side + up * up) * fade + 0.03;
     } else {
