@@ -145,9 +145,8 @@ export function leadBackdrop(source, width, turn) {
   source.projectionMatrixInverse.copy(source.projectionMatrix).invert();
 }
 
-// At 20–28 FPS a steady view can reach the time limit after only
-// six to eight frames. Require six frames even after a long stall.
-// A turn or an early refresh still gets the full overscan.
+// Steady driving can exhaust the time or distance budget in six to
+// eight frames. Keep full overscan after shorter runs or during turns.
 export function steadyBackdrop(count, expired, turn, rotation) {
   return count >= (expired ? 6 : 9) && Math.abs(turn) <= 0.003 && rotation <= 0.03;
 }
@@ -369,9 +368,10 @@ export function distantShading(renderer, scene, camera, landscape, traced = fals
       const { horizon, sky, skyLight, sun } = landscape;
       const version = [width, height, key, camera.fov, renderer.domElement.width, renderer.domElement.height].join('/');
       const expired = Math.abs(time - lastTime) > 0.28;
+      const travelSq = camera.position.distanceToSquared(source.position);
+      const travelled = travelSq > maxTravel * maxTravel;
       const redraw = previous !== version ||
-        (masked && !mask.valid(landscape.chunks, camera.position)) || count >= 10 || expired ||
-        camera.position.distanceToSquared(source.position) > maxTravel * maxTravel ||
+        (masked && !mask.valid(landscape.chunks, camera.position)) || count >= 10 || expired || travelled ||
         !fits(camera, source, clip.value, target.width, target.height, target.scissor);
       screen.update(landscape.chunks, camera.position);
       for (const water of landscape.waterStrips.values()) {
@@ -393,12 +393,12 @@ export function distantShading(renderer, scene, camera, landscape, traced = fals
         sun.layers.enable(distant);
         // A camera cut has no turn velocity to extrapolate. Centre the
         // overscan again and check the cropped view before each reuse.
-        const cut = previous === version && camera.position.distanceToSquared(source.position) > (2 * maxTravel) ** 2;
+        const cut = previous === version && travelSq > (2 * maxTravel) ** 2;
         const turn = previous === version && !cut
           ? forward.set(0, 0, -1).applyQuaternion(camera.quaternion).applyQuaternion(lastView).x : 0;
         // A change in direction still triggers the exact corner check every frame.
         const calm = renderer.backend?.isWebGPUBackend && previous === version &&
-          (cut || steadyBackdrop(count, expired, turn, camera.quaternion.angleTo(source.quaternion)));
+          (cut || steadyBackdrop(count, expired || travelled, turn, camera.quaternion.angleTo(source.quaternion)));
         capture(width, height, context, turn, calm);
         previous = version;
         lastTime = time;

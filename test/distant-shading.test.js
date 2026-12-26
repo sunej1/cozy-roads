@@ -303,7 +303,7 @@ test('distant reuse checks the current rotation before the renderer updates came
   assert.ok(!covered());
 });
 
-test('a recovery centres the sky crop and rejects a subsequent turn past its edge', () => {
+function backdropRig() {
   const renderer = new WebGPURenderer({ canvas: { width: 2205, height: 1434 } });
   const camera = new PerspectiveCamera(59, 2205 / 1434, 0.25, 16800);
   const reflector = { getVirtualCamera: () => camera.clone() };
@@ -324,6 +324,20 @@ test('a recovery centres the sky crop and rejects a subsequent turn past its edg
     background.begin(1456, 947, 'night', null);
     background.end();
   }
+  return { frame, captures };
+}
+
+test('steady travel trims at six frames while short runs and turns keep full overscan', () => {
+  for (const [frames, yaw, trimmed] of [[6, 0, true], [5, 0, false], [6, 0.006, false]]) {
+    const { frame, captures } = backdropRig();
+    for (let i = 0; i < frames; i++) frame(i, 0);
+    frame(6, yaw);
+    assert.deepEqual(captures.map(([trim]) => trim), [false, trimmed]);
+  }
+});
+
+test('a recovery centres the sky crop and rejects a subsequent turn past its edge', () => {
+  const { frame, captures } = backdropRig();
   frame(52, 0.8);
   frame(0, 0);
   frame(0, 0.01);
