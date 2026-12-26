@@ -1463,15 +1463,15 @@ async function checkWater(renderer) {
   material.fragmentNode = Fn(() => {
     const sun = vec3(0.6, 0.8, 0);
     const bed = screenUV.mul(3).toVar();
-    const link = connectSun(bed, 0.65, sun, 4, strength).toVar();
+    const { entry, gain, length } = connectSun(bed, 0.65, sun, 4, strength);
     // Reconstruct the forward ray without calling the solver again.
-    const incident = waveNormal(bed.add(link.xy), 4, strength);
+    const incident = waveNormal(bed.add(entry), 4, strength);
     const ray = sun.negate().refract(incident, 1/1.333);
-    const miss = vec3(link.x, 0.65, link.y).add(ray.mul(link.w)).length();
+    const miss = vec3(entry.x, 0.65, entry.y).add(ray.mul(length)).length();
     // Check the analytical derivative independently. Perturb the entry
     // by half a millimetre each way and measure the footprint on the bed.
     const project = delta => {
-      const n = waveNormal(bed.add(link.xy).add(delta), 4, strength);
+      const n = waveNormal(bed.add(entry).add(delta), 4, strength);
       const r = sun.negate().refract(n, 1/1.333).toVar();
       return delta.add(r.xz.mul(0.65).div(r.y.negate()));
     };
@@ -1482,8 +1482,8 @@ async function checkWater(renderer) {
     const dx = column(vec2(1, 0)), dz = column(vec2(0, 1));
     const determinant = dx.x.mul(dz.y).sub(dx.y.mul(dz.x));
     const expected = determinant.pow2().add(0.026).sqrt().reciprocal();
-    const error = link.z.sub(expected).abs().mul(10);
-    return vec4(link.x, link.z.mul(0.25), miss.mul(100), error);
+    const error = gain.sub(expected).abs().mul(10);
+    return vec4(entry.x, gain.mul(0.25), miss.mul(100), error);
   })();
   const quad = new QuadMesh(material);
   const target = new RenderTarget(32, 32, { depthBuffer: false });
@@ -1509,6 +1509,28 @@ async function checkWater(renderer) {
       }
       log((height ? 'Ripples' : 'Flat water') + ' gain ' + [min, max] + ', misses ' + misses.length + '/1024');
     }
+
+    // Compare against the original independent wave evaluation. Far from
+    // the origin, applying flow before the entry offset can lose precision.
+    const drift = uniform(new Vector2());
+    material.fragmentNode = Fn(() => {
+      const bed = screenUV.mul(16).add(vec2(37, -6651)).toVar();
+      const sun = vec3(0.6, 0.8, 0);
+      const link = connectSun(bed, 0.65, sun, 4, strength, drift);
+      const normal = waveNormal(bed.add(link.entry).sub(drift), 4, strength);
+      const error = link.cosine.sub(sun.dot(normal)).abs();
+      return vec4(error.lessThan(0.00001).select(1, 0), 0, 0, 1);
+    })();
+    material.needsUpdate = true;
+    for (const [x, z] of [[0, 0], [0.17, 0], [0, -0.29], [0.31, -0.13]]) {
+      drift.value.set(x, z);
+      quad.render(renderer);
+      const pixels = await renderer.readRenderTargetPixelsAsync(target, 0, 0, 32, 32);
+      for (let i = 0; i < pixels.length; i += 4) {
+        if (pixels[i] !== 255) throw Error('Water incidence mismatch ' + [x, z, i/4]);
+      }
+    }
+    log('Water incidence matched the independent wave normal with and without flow');
 
     // Move the local field across the same water in a single row.
     // Only the geometry weight may change in motion. A still view
@@ -1542,10 +1564,10 @@ async function checkWater(renderer) {
     material.fragmentNode = Fn(() => {
       const bed = screenUV.sub(0.5).mul(192).add(centre).toVar();
       const skip = ridge.inShadow(bed, waterY, 16);
-      const link = connectSun(bed, 9.99, vec3(-1, 0.25, 0).normalize(), 4, strength).toVar();
-      const entry = bed.add(link.xy).toVar();
+      const link = connectSun(bed, 9.99, vec3(-1, 0.25, 0).normalize(), 4, strength);
+      const entry = link.point;
       const light = ridge.visibilityAt(vec3(entry.x, waterY, entry.y));
-      return vec4(skip.select(1,0), skip.select(light,0), link.xy.length().greaterThan(12).select(1,0), 1);
+      return vec4(skip.select(1,0), skip.select(light,0), link.entry.length().greaterThan(12).select(1,0), 1);
     })();
     material.needsUpdate = true;
     for (const [s, height, expected] of [[48,0,676], [96,0,0], [48,81,0], [48,0,676]]) {

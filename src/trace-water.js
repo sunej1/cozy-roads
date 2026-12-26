@@ -69,7 +69,12 @@ const offset = ray => ray.xz.div(ray.y.negate().max(0.25));
 
 // Solve for the entry point connecting a bed sample to the sun. Work in
 // offsets from the bed so the Jacobian stays accurate far along the route.
-export const connectSun = traceFunction(([bed, depth, sun, time, strength]) => {
+export function connectSun(floor, depth, sun, time, strength, drift = vec2(0)) {
+  depth = float(depth);
+  time = float(time);
+  strength = float(strength);
+  const bed = floor.sub(drift).toVar();
+  const cosine = float(0).toVar();
   const entry = offset(bend(sun, up)).mul(depth).negate().toVar();
   const gain = float(1).toVar(), length = float(0).toVar();
   Loop(4, ({ i }) => {
@@ -106,12 +111,21 @@ export const connectSun = traceFunction(([bed, depth, sun, time, strength]) => {
     }).Else(() => {
       const focused = det.pow2().add(0.026).sqrt().reciprocal();
       const valid = smoothstep(0.004, 0.025, error.length()).oneMinus();
+      cosine.assign(sun.dot(n));
       gain.assign(mix(1, focused, valid));
       length.assign(depth.div(ray.y.negate().max(0.25)));
     });
   });
-  return vec4(entry, gain, length);
-}, { bed: 'vec2', depth: 'float', sun: 'vec3', time: 'float', strength: 'float', return: 'vec4' });
+  // The last Newton step leaves entry unchanged. On still water its
+  // normal is exactly the one needed for Fresnel transmission. In a
+  // current, preserve the original order of the two offsets because
+  // changing it can shift a crest far from the world origin.
+  const point = floor.add(entry).toVar();
+  If(drift.x.notEqual(0).or(drift.y.notEqual(0)), () => {
+    cosine.assign(sun.dot(waveNormal(point.sub(drift), time, strength)));
+  });
+  return { entry, point, gain, length, cosine };
+}
 
 function fresnel(cosine) {
   const c = cosine.clamp(0, 1);
@@ -179,24 +193,23 @@ export function waterLighting(landscape, mesh, sunRGB, skyRGB, shadow, drivingCo
       // keep the final entry within 12 m. Allow another 4 m for rounding.
       const dark = mountainLight.inShadow(floor.xz, position.y, 16);
       If(drop.lessThan(10).and(sunRGB.r.greaterThan(0.001)).and(dark.not()), () => {
-        const link = connectSun(floor.xz.sub(drift), drop, sun, clock, strength).toVar();
-        const entry = vec3(floor.x.add(link.x), position.y, floor.z.add(link.y)).toVar();
-        const incident = waveNormal(entry.xz.sub(drift), clock, strength);
-        const focus = mix(1, link.z, smoothstep(1.3, 4.5, drop).oneMinus());
+        const link = connectSun(floor.xz, drop, sun, clock, strength, drift);
+        const entry = vec3(link.point.x, position.y, link.point.y).toVar();
+        const focus = mix(1, link.gain, smoothstep(1.3, 4.5, drop).oneMinus());
         // Project the horizontal footprint onto the sloping bed. Trace the
         // submerged leg separately so a rock can occlude a neighbouring shoal.
-        const toward = entry.sub(floor).div(link.w.max(0.0001)).toVar();
+        const toward = entry.sub(floor).div(link.length.max(0.0001)).toVar();
         const slope = toward.dot(surface).max(0).div(toward.y.max(0.25));
         const obstruction = float(0).toVar(), shade = float(0).toVar();
         const entryLight = mountainLight.visibilityAt(entry).toVar();
         If(geometry.greaterThan(0).and(entryLight.greaterThan(0)), () => {
           obstruction.assign(mesh.blocked(floor.sub(traceCenter).add(surface.mul(0.006)),
-            toward, link.w.sub(0.01).max(0)).mul(geometry));
+            toward, link.length.sub(0.01).max(0)).mul(geometry));
           shade.assign(shadow(entry.sub(traceCenter), up, sun, false).mul(geometry));
         });
         const visible = entryLight.mul(clouds.shadowAt(entry), shade.oneMinus());
-        direct.assign(sunRGB.mul(visible, obstruction.oneMinus(), slope, sun.y.max(0), fresnel(sun.dot(incident)).oneMinus(), focus,
-          extinction.mul(link.w).exp(), smoothstep(8, 10, drop).oneMinus()));
+        direct.assign(sunRGB.mul(visible, obstruction.oneMinus(), slope, sun.y.max(0), fresnel(link.cosine).oneMinus(), focus,
+          extinction.mul(link.length).exp(), smoothstep(8, 10, drop).oneMinus()));
       });
       const ambient = skyRGB.mul(surface.y.mul(0.5).add(0.5), extinction.mul(drop, 1.32).exp());
       const shade = float(0).toVar();
