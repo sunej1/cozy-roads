@@ -894,7 +894,7 @@ export function makeTraceLighting(renderer, scene, camera, landscape, requestFra
       const coverage = smoothstep(50, 63, end.x.max(end.y, end.z, local.x.abs(), local.y.abs(), local.z.abs())).oneMinus();
       const blocker = float(0).toVar();
       const exact = () => { blocker.assign(mesh.blocked(local, offset.div(distance), distance.sub(0.10))); };
-      if (beams) {
+      if (beams && !builder.context.headlightsOff) {
         const { aim, headlights, beam: power } = landscape.weather;
         const forward = offset.dot(aim);
         const fromFront = source.sub(headlights[0].origin).dot(aim).abs().lessThan(0.5);
@@ -934,7 +934,10 @@ export function makeTraceLighting(renderer, scene, camera, landscape, requestFra
     return visible.clamp(0, 1);
   }, { local: 'vec3', return: 'float' });
   const illuminated = mesh.relitHit((point, normal, material, direction) => {
-    const light = lampReturn(point, normal, material, direction).toVar();
+    // The water pass bakes the active light set into its shader. Keep
+    // the compute kernel dynamic so it can be reused after a time change.
+    const light = Fn((_, { context }) => context.headlightsOff
+      ? vec3(0) : lampReturn(point, normal, material, direction), 'vec3')().toVar();
     light.addAssign(rear.bounce(point, normal, material, direction));
     If(material.w.lessThan(-1), () => {
       light.addAssign(material.rgb.mul(sunRGB, normal.dot(sun).max(0), secondarySun(point)));
@@ -1501,12 +1504,14 @@ export function makeTraceLighting(renderer, scene, camera, landscape, requestFra
   const background = temporal ? distantShading(renderer, scene, camera, landscape, true) : null;
   const atmosphere = beauty.contextNode;
   const clearAir = temporal ? context({ ...atmosphere.getFlowContextData(), clearAir: true }) : null;
+  const clearDay = temporal ? context({ ...clearAir.getFlowContextData(), headlightsOff: true }) : null;
   const horizonContext = temporal ? context({ ...atmosphere.getFlowContextData(), distantTerrain: true }) : null;
   const draw = async (useCinematic, reset, generate, upscaling, vehicle) => {
     if (reset) sampleIndex = 0;
     // Omit the camera, sunlight and headlight fog marches from clear
     // WebGPU scene shaders. PassNode caches its merged context by version.
-    const air = clearAir && !landscape.weather.fog.value ? clearAir : atmosphere;
+    const air = !clearAir || landscape.weather.fog.value ? atmosphere
+      : landscape.weather.beam.value ? clearAir : clearDay;
     if (beauty.contextNode !== air) {
       beauty.contextNode = air;
       beauty.needsUpdate = true;
