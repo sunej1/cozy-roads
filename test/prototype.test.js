@@ -33,6 +33,8 @@ test('driving input resists isolated hitches and recovers only after sustained h
   frames(150, 29);
   assert.equal(budget.reduced, true);
   frames(75, 25);
+  assert.equal(budget.reduced, true);
+  frames(24, 25);
   assert.equal(budget.reduced, false);
   frames(12, 36);
   assert.equal(budget.reduced, false);
@@ -45,6 +47,23 @@ test('driving input resists isolated hitches and recovers only after sustained h
   frames(1, 1000);
   frames(25, 36);
   assert.equal(budget.reduced, false);
+});
+
+test('driving input leaves room for a resize before falling below 30 FPS', () => {
+  const budget = new DrivingInputBudget();
+  let now = 0;
+  for (let i = 0; i < 50; i++) budget.update(now += 1000 / 32);
+  assert.equal(budget.reduced, false);
+  for (let i = 0; i < 12; i++) budget.update(now += 32);
+  assert.equal(budget.reduced, true);
+
+  // A burst of slow frames with a high mean still needs eight slow samples.
+  budget.reset();
+  for (let i = 0; i < 40; i++) budget.update(now += 22);
+  for (let i = 0; i < 7; i++) budget.update(now += 44);
+  assert.equal(budget.reduced, false);
+  budget.update(now += 44);
+  assert.equal(budget.reduced, true);
 });
 
 test('adaptive resolution ignores an isolated long frame and responds to sustained pressure', () => {

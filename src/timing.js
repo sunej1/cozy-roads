@@ -90,10 +90,12 @@ export class DrivingInputBudget {
     }
     const mean = sum / samples.length;
     this.fast = mean < 26.8 ? this.fast + 1 : 0;
-    if (!this.reduced && mean > 32.5 && slow >= 8) {
+    // Start at 32 FPS so the 12-frame window and the resize have
+    // some headroom before the 30 FPS target is crossed.
+    if (!this.reduced && mean > 1000 / 32 && slow >= 8) {
       this.reduced = true;
       this.clear(45);
-    } else if (this.reduced && this.fast >= 60) {
+    } else if (this.reduced && this.fast >= 90) {
       this.reduced = false;
       this.clear(24);
     }
