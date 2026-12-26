@@ -78,6 +78,24 @@ test('shore queries used by streamed vegetation match the full terrain section',
   }
 });
 
+test('meadow shore ceiling bounds the full stream between the edges of each planting cell', () => {
+  for (const seed of [275, 83472]) {
+    const world = createWorld(seed);
+    let bounded = 0;
+    for (let start = -8192; start < 8192; start += 16) {
+      const ceiling = world.shoreCeiling(start + 8, 8);
+      if (!Number.isFinite(ceiling)) continue;
+      bounded++;
+      for (const offset of [0, 0.001, 4, 8, 12, 15.999, 16]) {
+        const row = world.shoreSection(start + offset, 0);
+        assert.ok((row.water?.level ?? 0) <= ceiling);
+      }
+    }
+    assert.ok(bounded > 512);
+    assert.equal(world.shoreCeiling(0, 8), Infinity);
+  }
+});
+
 test('autumn leaf water cutoffs match the full level on banks, streams and dry ground', () => {
   let wet = 0, dry = 0;
   for (const seed of [1001, 83472]) {

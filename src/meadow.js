@@ -174,7 +174,10 @@ export class Meadow {
         plant.matrix.toArray(blooms[kind], blooms[kind].length);
       }
     };
-    const woodsCenter = this.world.aspenWoodsCenter?.((cs + 0.5) * CELL);
+    const station = (cs + 0.5) * CELL;
+    const woodsCenter = this.world.aspenWoodsCenter?.(station);
+    const margin = 2;
+    const cutoff = (this.world.shoreCeiling?.(station, CELL / 2) ?? Infinity) + margin;
     for (let i = 0; i < grid * grid; i++) {
       // Shuffle each cell’s stratified samples deterministically.
       const slot = (i * 47) % (grid * grid);
@@ -185,10 +188,11 @@ export class Meadow {
       if (verge < 0.48) continue;
       const y = this.height(s, x, offset);
       if (y < 0.2 || y > 220) continue;
-      const margin = 2;
-      const row = this.world.shoreSection ? this.world.shoreSection(s, center, y, margin) : this.world.section(s);
-      if (row && y <= (row.water?.level ?? 0) + margin &&
-          this.world.shoreDistance(row, x - row.x) > -3 - 2 * noise(x / 8, s / 8)) continue;
+      if (y <= cutoff) {
+        const row = this.world.shoreSection ? this.world.shoreSection(s, center, y, margin) : this.world.section(s);
+        if (row && y <= (row.water?.level ?? 0) + margin &&
+            this.world.shoreDistance(row, x - row.x) > -3 - 2 * noise(x / 8, s / 8)) continue;
+      }
       const dx = this.height(s, x + 0.8, x + 0.8 - center) - y,
         ds = this.height(s + 0.8, x) - y;
       const grade = Math.hypot(dx, ds) / 0.8;

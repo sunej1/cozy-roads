@@ -311,6 +311,20 @@ export function createWorld(seed = DEFAULT_SEED, elevations) {
     return roadRelative(row, center);
   }
 
+  // Between a lake and the divide, both the stream datum and the
+  // mountain lift increase toward the divide. The higher endpoint
+  // bounds a cell within one basin. Keep the per-plant checks at dry
+  // springs, basin changes and drainage group boundaries.
+  function shoreCeiling(s, reach) {
+    const start = s - reach, end = s + reach;
+    const group = Math.floor(start / (4 * REGION_LENGTH));
+    if (group !== Math.floor(end / (4 * REGION_LENGTH))) return Infinity;
+    const home = lakeIn(group);
+    if (start <= home.s && home.s <= end) return Infinity;
+    const a = drainage(start).water, b = drainage(end).water;
+    return a && b && a.basin === b.basin ? Math.max(a.level, b.level) : Infinity;
+  }
+
   // Vegetation already has a ground height. Shore tests need the same
   // drainage relative to the road, without computing the terrain or grade.
   // A supplied planting height lets drainage reject high ground before
@@ -548,7 +562,7 @@ export function createWorld(seed = DEFAULT_SEED, elevations) {
   }
 
   return {
-    seed, centerX, roadHeight, turnoutWidth, aspenWoodsCenter, section, shoreSection, naturalHeight, sampleTerrain, reliefCoordinates, shoreDistance, waterLevel, belowWaterMargin, terrainHeight, routePose,
+    seed, centerX, roadHeight, turnoutWidth, aspenWoodsCenter, section, shoreSection, shoreCeiling, naturalHeight, sampleTerrain, reliefCoordinates, shoreDistance, waterLevel, belowWaterMargin, terrainHeight, routePose,
     biomeAt: s => region(Math.floor(s / REGION_LENGTH + 0.5)),
   };
 }
