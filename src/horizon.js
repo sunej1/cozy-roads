@@ -4,6 +4,15 @@ import { LENGTH, STRIPS, footprint, mountainPage } from './mountain-page.js';
 
 export { mountainPage };
 
+// World-space pages are wide and shallow. Test their existing sphere
+// first, then reject boxes outside the camera or its lake reflection.
+function pageInView(frustum) {
+  const g = this.geometry;
+  if (!frustum.intersectsSphere(g.boundingSphere)) return false;
+  if (!g.boundingBox) g.computeBoundingBox();
+  return frustum.intersectsBox(g.boundingBox);
+}
+
 const CELL = 96;
 const NEAR = 3150, NEAR_EXIT = 3600;
 
@@ -150,6 +159,7 @@ export class Horizon {
             geometry.setIndex(new THREE.BufferAttribute(new Uint16Array(capacity), 1));
             geometry.computeBoundingSphere();
             const mesh = new THREE.Mesh(geometry, this.material);
+            mesh.intersectsFrustum = pageInView;
             mesh.matrixAutoUpdate = false; // Page vertices are in world space.
             mesh.receiveShadow = true;
             this.scene.add(mesh);

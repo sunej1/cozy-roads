@@ -7,7 +7,7 @@ import { createWorld as seededWorld, DEFAULT_SEED, parseSeed, REGION_LENGTH } fr
 import { carveBedrock } from '../src/highlands.js';
 import { updateOutcrops } from '../src/outcrops.js';
 import { WorldView, puddleGeometry, roadGeometry } from '../src/world-view.js';
-import { DynamicDrawUsage, Scene } from 'three/webgpu';
+import { Box3, DynamicDrawUsage, Frustum, OrthographicCamera, Scene } from 'three/webgpu';
 import { coveredStrips, Horizon, mountainPage } from '../src/horizon.js';
 import { VEHICLES, vehicleId } from '../src/vehicles.js';
 import { RecentFrames, ResolutionBudget, summarize } from '../src/timing.js';
@@ -320,6 +320,19 @@ test('terrain coverage keeps signed road stations and adjacent bands separate', 
   assert.deepEqual(coverage.get(1), new Map([[-1, 128]]));
   chunks.delete('-1:0');
   assert.equal(coveredStrips(chunks).get(0).get(-1), 1);
+});
+
+test('horizon culling keeps grazing views but rejects empty space inside the bounding sphere', () => {
+  const world = createWorld(83472);
+  const horizon = new Horizon(new Scene(), world, undefined, new Map());
+  horizon.update({ s: 512, x: world.centerX(512) }, true, 0, false);
+  const mesh = horizon.pages.get('0:0').mesh;
+  const { max } = new Box3().setFromBufferAttribute(mesh.geometry.attributes.position);
+  const view = left => new Frustum().setFromProjectionMatrix(
+    new OrthographicCamera(left, left + 20, 2000, -2000, 0, 2000).projectionMatrix);
+  assert.equal(view(max.x + 1).intersectsObject(mesh), true);
+  assert.equal(mesh.intersectsFrustum(view(max.x + 1)), false);
+  assert.equal(mesh.intersectsFrustum(view(max.x - 1)), true);
 });
 
 test('mountain indices upload on a strip change and survive repeated draws', () => {
