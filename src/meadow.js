@@ -181,6 +181,31 @@ export function bladeDraws(scene, layer) {
   };
 }
 
+// The three levels in meadow-leaves.glb share vertex buffers. The
+// coarser meshes index scattered blades. Keep the original triangle
+// order and bounds, but fetch only their vertices in draw order.
+function packBladeGeometry(geometry) {
+  const { index, attributes } = geometry;
+  if (!index || geometry.groups.length || Object.keys(geometry.morphAttributes).length ||
+      Object.values(attributes).some(a => a.isInterleavedBufferAttribute)) return geometry;
+  const order = [...new Set(index.array)];
+  if (order.length === attributes.position.count) return geometry;
+  const remap = new Uint32Array(attributes.position.count);
+  order.forEach((old, i) => { remap[old] = i; });
+  const packed = new THREE.BufferGeometry();
+  packed.setIndex(new THREE.BufferAttribute(index.array.map(i => remap[i]), 1));
+  for (const [name, source] of Object.entries(attributes)) {
+    const array = new source.array.constructor(order.length * source.itemSize);
+    const attr = new THREE.BufferAttribute(array, source.itemSize, source.normalized);
+    order.forEach((old, i) => attr.copyAt(i, source, old));
+    packed.setAttribute(name, attr);
+  }
+  packed.setDrawRange(geometry.drawRange.start, geometry.drawRange.count);
+  packed.boundingBox = geometry.boundingBox?.clone() ?? null;
+  packed.boundingSphere = geometry.boundingSphere?.clone() ?? null;
+  return packed;
+}
+
 // A cell owns its samples in world space, so turning around reproduces each blade.
 export class Meadow {
   constructor(scene, world, height, leafLevels = [], cameraPosition, footslope, impostor) {
@@ -190,7 +215,7 @@ export class Meadow {
     this.patchX = random() * 1024;
     this.patchS = random() * 1024;
     this.height = height;
-    this.leafLevels = leafLevels;
+    this.leafLevels = leafLevels.map(packBladeGeometry);
     this.cameraPosition = cameraPosition;
     this.footslope = footslope;
     this.cells = new Map();

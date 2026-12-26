@@ -9,6 +9,33 @@ import { meadowImpostor } from '../src/meadow-impostor.js';
 import { ROAD_EDGE } from '../src/route.js';
 import { gravelWidth } from '../src/terrain.js';
 
+test('packed meadow levels preserve every indexed blade attribute and the original bounds', async () => {
+  const { readFileSync } = await import('node:fs');
+  const { GLTFLoader } = await import('three/addons/loaders/GLTFLoader.js');
+  const bytes = readFileSync(new URL('../assets/meadow-leaves.glb', import.meta.url));
+  const { scene } = await new GLTFLoader().parseAsync(Uint8Array.from(bytes).buffer, '');
+  const levels = ['Meadow', 'MeadowMid', 'MeadowFar'].map(name => scene.getObjectByName(name).geometry);
+  const meadow = new Meadow(new Scene(), { seed: 42 }, () => 0, levels);
+  assert.equal(meadow.leafLevels[0], levels[0]);
+  for (const [level, source] of levels.entries()) {
+    const packed = meadow.leafLevels[level];
+    assert.deepEqual(packed.boundingSphere, source.boundingSphere);
+    assert.deepEqual(packed.boundingBox, source.boundingBox);
+    assert.equal(packed.index.count, source.index.count);
+    assert.equal(packed.attributes.position.count, new Set(source.index.array).size);
+    for (const [key, attribute] of Object.entries(source.attributes)) {
+      const result = packed.attributes[key];
+      assert.equal(result.normalized, attribute.normalized);
+      assert.equal(result.itemSize, attribute.itemSize);
+      for (let i = 0; i < source.index.count; i++) {
+        for (let j = 0; j < attribute.itemSize; j++) {
+          assert.equal(result.getComponent(packed.index.getX(i), j), attribute.getComponent(source.index.getX(i), j));
+        }
+      }
+    }
+  }
+});
+
 test('lake warmup retains a separate distant grass batch for the mirror', () => {
   const scene = new Scene();
   const proxy = meadowImpostor(new Texture(), { plantPressure: () => float(0) }, { coverAt: () => float(0) });
