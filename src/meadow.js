@@ -221,8 +221,10 @@ export class Meadow {
         plant.rotation.set(lean, yaw, tilt, 'YXZ');
         plant.scale.setScalar(scale);
         plant.updateMatrix();
-        // Copy the transform before the next stem reuses the planting pose.
-        plant.matrix.toArray(blooms[kind], blooms[kind].length);
+        // Append to the growable list here so Three's matrix writer
+        // keeps using typed instance buffers throughout planting.
+        const stems = blooms[kind], elements = plant.matrix.elements;
+        for (let i = 0; i < 16; i++) stems.push(elements[i]);
       }
     };
     const station = (cs + 0.5) * CELL;

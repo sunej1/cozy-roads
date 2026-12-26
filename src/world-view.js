@@ -474,6 +474,16 @@ function railing(world, tile, id, start, end) {
   return [beams, posts];
 }
 
+// Grass height, nearby debris and tire contacts often use the same
+// tile. A revision invalidates both removed and replaced tiles.
+function surfaceChunk(view, id, band) {
+  const chunk = view.heightChunk;
+  if (chunk && chunk.id === id && chunk.band === band && view.heightRevision === view.terrainRevision) return chunk;
+  view.heightChunk = view.chunks.get(id + ':' + band);
+  view.heightRevision = view.terrainRevision;
+  return view.heightChunk;
+}
+
 export class WorldView {
   constructor(scene, assets, world, camera, renderer) {
     this.renderer = renderer;
@@ -516,7 +526,7 @@ export class WorldView {
     const grassImpostor = meadowImpostor(assets.meadowAtlasMap, this.tracks, this.canopy);
     this.meadow = new Meadow(scene, world, (s, x, lateral) => this.surfaceHeight(s, x, lateral),
       assets.leafLevels, camera.position, (s, x, lateral) => {
-        const chunk = this.chunks.get(Math.floor(s / CHUNK_LENGTH) + ':' + terrainBand(lateral));
+        const chunk = surfaceChunk(this, Math.floor(s / CHUNK_LENGTH), terrainBand(lateral));
         return chunk ? tileSurface(chunk.tile, chunk.id, s, x, chunk.band, chunk.tile.footslope) : 0;
       }, grassImpostor);
     this.cozy = uniform(1);
@@ -874,14 +884,7 @@ export class WorldView {
   surfaceHeight(s, x, lateral = x - this.world.centerX(s)) {
     const id = Math.floor(s / CHUNK_LENGTH);
     const band = terrainBand(lateral);
-    // Grass, loose leaves and tire contacts query many points in one
-    // tile. A terrain revision invalidates any removed or replaced tile.
-    let chunk = this.heightChunk;
-    if (!chunk || chunk.id !== id || chunk.band !== band || this.heightRevision !== this.terrainRevision) {
-      chunk = this.chunks.get(id + ':' + band);
-      this.heightChunk = chunk;
-      this.heightRevision = this.terrainRevision;
-    }
+    const chunk = surfaceChunk(this, id, band);
     if (!chunk) return this.world.terrainHeight(s, lateral);
     const ground = tileSurface(chunk.tile, id, s, x, band);
     const patch = chunk.outcrops.get(Math.floor(x / CHUNK_LENGTH));
