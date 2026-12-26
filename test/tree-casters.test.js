@@ -7,7 +7,7 @@ import { CASTER_LAYER, makeCrownDepth, primeSolidShadow, primeTreeShadow, shadow
 const right = new Vector3(1, 0, 0), up = new Vector3(0, 1, 0);
 
 test('woodland depth shares only the visible prefix and leaves the original colour pass intact', () => {
-  const update = makeCrownDepth();
+  const { update } = makeCrownDepth();
   const copy = new InstancedMesh(new BoxGeometry(), aspenMaterial, 4);
   copy.layers.set(5);
   const eye = new Vector3(10, 60, -200);
@@ -52,6 +52,33 @@ test('woodland depth shares only the visible prefix and leaves the original colo
   assert.equal(releases, 1);
 });
 
+test('a cancelled preview retries the hidden crown draw before the first woodland', () => {
+  const { warm, update } = makeCrownDepth();
+  const scene = new Group(), camera = new PerspectiveCamera();
+  camera.position.set(7, 12, 18);
+  camera.lookAt(17, 3, 9);
+  const batch = new InstancedMesh(new BoxGeometry(), aspenMaterial, 1);
+  const chunks = [{ broadleaves: [new InstancedMesh(new PlaneGeometry(), aspenMaterial, 1)] }];
+  assert.equal(warm(chunks, scene, camera, 1), undefined);
+  chunks.push({ broadleaves: [batch] });
+  const cancel = warm(chunks, scene, camera, 1);
+  const [primer] = scene.children;
+  assert.equal(primer.frustumCulled, false);
+  assert.equal(primer.layers.mask, 2);
+  assert.equal(primer.count, 1);
+  assert.ok(camera.worldToLocal(primer.position.clone()).z > 190);
+  cancel(false);
+  assert.equal(scene.children.length, 0);
+  const finish = warm(chunks, scene, camera, 1);
+  assert.equal(scene.children[0], primer);
+  finish(true);
+  assert.equal(scene.children.length, 0);
+  assert.equal(warm(chunks, scene, camera, 1), undefined);
+  const record = { copy: batch };
+  update(record, camera.position);
+  assert.equal(record.depth.material, primer.material);
+});
+
 test('the driving view packs only visible crowns without changing the source forest', () => {
   const mesh = new InstancedMesh(new BoxGeometry(1, 1, 1), undefined, 4);
   new Group().add(mesh);
@@ -75,7 +102,11 @@ test('the driving view packs only visible crowns without changing the source for
   assert.equal(copy.instanceColor.getX(1), 2);
   assert.ok(copy.layers.isEnabled(5) && !copy.layers.isEnabled(0));
   const version = copy.instanceMatrix.version;
+  const record = cull(0);
+  makeCrownDepth().update(record, camera.position);
+  assert.equal(record.depth.visible, true);
   assert.equal(cull(0).copy, copy);
+  assert.equal(record.depth.visible, false);
   assert.equal(copy.instanceMatrix.version, version);
   cull(25);
   assert.equal(copy.count, 1);

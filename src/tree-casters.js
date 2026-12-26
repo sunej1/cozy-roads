@@ -53,7 +53,10 @@ export function visibleCrowns(batch, view, layer) {
     record = { batch, copy, ids: new Int32Array(batch.instanceMatrix.count) };
     views.set(batch, record);
   }
-  const { copy, ids } = record;
+  const { copy, ids, depth } = record;
+  // The ordinary cinematic view also reuses this packed batch.
+  // Only the traced pass can opt back into the depth draw.
+  if (depth) depth.visible = false;
   copy.geometry = g;
   copy.material = batch.material;
   if (!g.boundingSphere) g.computeBoundingSphere();
@@ -100,8 +103,49 @@ export function visibleCrowns(batch, view, layer) {
 // Share the packed prefix through the last nearby tree. Distant trees
 // beyond it cover too few pixels to justify a second draw.
 export function makeCrownDepth() {
-  let material;
-  return (record, eye) => {
+  let material, primer, ready = false;
+  function depthMaterial(source) {
+    if (!material) {
+      // All three broadleaf species use the same spray atlas and wind.
+      // Only write the interior of each cutout. Slope and constant bias
+      // keep rounding differences from hiding the shaded surface.
+      material = new MeshBasicNodeMaterial({
+        colorWrite: false, fog: false, side: source.side, map: source.map,
+        polygonOffset: true, polygonOffsetUnits: 4, polygonOffsetFactor: 1,
+        alphaTest: source.alphaTest + 0.04,
+      });
+      material.userData.cameraOnlyMotion = true;
+      material.positionNode = source.positionNode;
+      material.maskNode = source.maskNode;
+      material.alphaTestNode = source.alphaTestNode;
+    }
+    return material;
+  }
+
+  // A sparse start can defer the first pipeline compilation until a
+  // woodland comes into view. Retain a detached instance across unloads.
+  function warm(chunks, scene, camera, layer) {
+    if (ready) return;
+    if (!primer) {
+      for (const { broadleaves } of chunks.values()) {
+        const batch = broadleaves.find(mesh => mesh.geometry.type !== 'PlaneGeometry');
+        if (!batch) continue;
+        primer = new InstancedMesh(batch.geometry, depthMaterial(batch.material), 1);
+        primer.frustumCulled = false;
+        primer.layers.set(layer);
+        break;
+      }
+      if (!primer) return;
+    }
+    camera.getWorldDirection(primer.position).multiplyScalar(-200).add(camera.position);
+    scene.add(primer);
+    return rendered => {
+      primer.removeFromParent();
+      ready = rendered;
+    };
+  }
+
+  function update(record, eye) {
     const { copy } = record;
     const matrices = copy.instanceMatrix.array;
     let count = eye ? copy.count : 0;
@@ -115,24 +159,9 @@ export function makeCrownDepth() {
       if (record.depth) record.depth.visible = false;
       return;
     }
-    if (!material) {
-      // All three broadleaf species use the same spray atlas and wind.
-      // Only write the interior of each cutout. Slope and constant bias
-      // keep rounding differences from hiding the shaded surface.
-      const source = copy.material;
-      material = new MeshBasicNodeMaterial({
-        colorWrite: false, fog: false, side: source.side, map: source.map,
-        polygonOffset: true, polygonOffsetUnits: 4, polygonOffsetFactor: 1,
-        alphaTest: source.alphaTest + 0.04,
-      });
-      material.userData.cameraOnlyMotion = true;
-      material.positionNode = source.positionNode;
-      material.maskNode = source.maskNode;
-      material.alphaTestNode = source.alphaTestNode;
-    }
     let depth = record.depth;
     if (!depth) {
-      depth = record.depth = new InstancedMesh(copy.geometry, material, 0);
+      depth = record.depth = new InstancedMesh(copy.geometry, depthMaterial(copy.material), 0);
       depth.matrixAutoUpdate = false;
       depth.renderOrder = -1;
       depth.layers.mask = copy.layers.mask;
@@ -150,7 +179,8 @@ export function makeCrownDepth() {
     depth.geometry = copy.geometry;
     depth.count = count;
     depth.visible = true;
-  };
+  }
+  return { update, warm };
 }
 
 // A tree outside the view can cast a shadow into it. Test the sphere

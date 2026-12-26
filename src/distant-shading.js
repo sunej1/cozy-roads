@@ -1,4 +1,4 @@
-import { visibleMeadow } from './meadow.js';
+import { MEADOW_DETAIL_LAYER, visibleMeadow } from './meadow.js';
 import { makeCrownDepth, visibleCrowns } from './tree-casters.js';
 import { Box3, BufferAttribute, BufferGeometry, Color, Sphere, Frustum, InstancedMesh, BackSide, DepthTexture, HalfFloatType, Matrix4, Mesh, MeshBasicNodeMaterial, Quaternion, RenderTarget,
   RendererUtils, Vector3, Vector4 } from 'three/webgpu';
@@ -199,7 +199,7 @@ export function makeHiddenFirTest(view, screen, proxy) {
 // Only terrain outside the local light volume and the sky enter this
 // buffer. Keep depth so the live water, treeline and ground can intersect
 // the same slopes as in the original view.
-export function distantShading(renderer, scene, camera, landscape) {
+export function distantShading(renderer, scene, camera, landscape, traced = false) {
   const source = camera.clone(), fits = makeBackdropTest();
   source.layers.set(distant);
   const target = new RenderTarget(1, 1, {
@@ -250,7 +250,7 @@ export function distantShading(renderer, scene, camera, landscape) {
   let masked = false;
   let previous, lastTime, count = 0;
   const plants = [], view = new Frustum(), matrix = new Matrix4();
-  const updateCrownDepth = makeCrownDepth();
+  const crowns = traced ? makeCrownDepth() : null;
   const hiddenFir = makeHiddenFirTest(view, screen, landscape.treeImpostors.fir);
   function drawVisible(record, reflect = true) {
     if (!record) return;
@@ -307,6 +307,9 @@ export function distantShading(renderer, scene, camera, landscape) {
     }
   }
   return {
+    warmCrowns() {
+      return crowns?.warm(landscape.chunks, scene, camera, MEADOW_DETAIL_LAYER);
+    },
     waterScreen(eye) {
       return eye === camera && masked && mask.coversBank(camera.position) ? screen : null;
     },
@@ -363,8 +366,8 @@ export function distantShading(renderer, scene, camera, landscape) {
         for (const batch of broadleaves) {
           const record = visibleCrowns(batch, view, replay);
           drawVisible(record);
-          if (record?.copy.visible && batch.userData.woodland) {
-            updateCrownDepth(record, landscape.winter.value ? null : camera.position);
+          if (crowns && record?.copy.visible && batch.userData.woodland) {
+            crowns.update(record, landscape.winter.value ? null : camera.position);
           }
         }
       }

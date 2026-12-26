@@ -1498,7 +1498,7 @@ export function makeTraceLighting(renderer, scene, camera, landscape, requestFra
   let powder, cinematic, generator, lakeVehicle, lakeSeason;
   let shrubReady = false, grassReady = false, flowersReady = false;
   let sampleIndex = 0;
-  const background = temporal ? distantShading(renderer, scene, camera, landscape) : null;
+  const background = temporal ? distantShading(renderer, scene, camera, landscape, true) : null;
   const atmosphere = beauty.contextNode;
   const clearAir = temporal ? context({ ...atmosphere.getFlowContextData(), clearAir: true }) : null;
   const horizonContext = temporal ? context({ ...atmosphere.getFlowContextData(), distantTerrain: true }) : null;
@@ -1558,6 +1558,8 @@ export function makeTraceLighting(renderer, scene, camera, landscape, requestFra
     const needGrass = !grassReady || (!flowersReady && landscape.meadow.showFlowers);
     const clearGrass = needGrass && temporal && useCinematic && !landscape.winter.value
       ? landscape.meadow.warmGrass(camera) : null;
+    const clearCrowns = temporal && useCinematic && !landscape.winter.value
+      ? background.warmCrowns() : null;
     let clearLake, clearReturn, clearLitter;
     let rendered = false;
     const culling = shrub?.frustumCulled;
@@ -1602,6 +1604,7 @@ export function makeTraceLighting(renderer, scene, camera, landscape, requestFra
       clearReturn?.();
       clearLake?.();
       clearGrass?.();
+      clearCrowns?.(rendered);
       litter?.removeFromParent();
       if (flight) flight.count = 0;
       if (shrub) shrub.frustumCulled = culling;
