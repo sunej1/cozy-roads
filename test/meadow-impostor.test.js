@@ -201,14 +201,17 @@ test('return preparation leaves plants unchanged and spreads work over multiple 
     const added = missing.filter(cell => cell.blades);
     assert.ok(added.length <= 1);
     created += added.length;
-    const staged = patches.filter(mesh => !mesh.frustumCulled);
+    const staged = meadow.scene.children.filter(mesh =>
+      (mesh.material === flowerMaterial || mesh.material === grassMaterial) && !mesh.frustumCulled);
     assert.ok(staged.length <= 2);
     for (const mesh of staged) {
-      assert.equal(original[patches.indexOf(mesh)][0], false);
+      if (patches.includes(mesh)) assert.equal(original[patches.indexOf(mesh)][0], false);
+      else assert.equal(mesh.material, flowerMaterial);
       assert.ok(!prepared.has(mesh) && mesh.visible && mesh.count === 0);
       prepared.add(mesh);
     }
     restore?.();
+    assert.ok(staged.every(mesh => !mesh.visible && mesh.frustumCulled));
     assert.deepEqual(patches.map(state), original);
     assert.ok(added.every(cell => cell.blades.every(mesh => !mesh.visible)));
   }
@@ -225,6 +228,21 @@ test('return preparation leaves plants unchanged and spreads work over multiple 
       assert.deepEqual(batches[i].instanceMatrix.array, mesh.instanceMatrix.array);
     }
   }
+  // On recovery, partially visible flowers must use the warmed buffer,
+  // even though the mirror still needs all the original transforms.
+  const flower = patches.find(mesh => mesh.material === flowerMaterial && mesh.visible &&
+    mesh.count > 1 && prepared.has(mesh));
+  assert.ok(flower);
+  let n = 0;
+  const { copy } = visibleMeadow(flower, {
+    intersectsObject: () => true, intersectsSphere: () => n++ === 0,
+  }, 5);
+  assert.ok(prepared.has(copy) && copy.visible);
+  assert.equal(copy.layers.mask, 1 << 5);
+  assert.equal(copy.count, 1);
+  assert.ok(flower.count > copy.count);
+  meadow.remove(cells.find(cell => cell.flowers.includes(flower)));
+  assert.equal(copy.parent, null);
   for (const geometry of levels) geometry.dispose();
 });
 

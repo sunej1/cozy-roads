@@ -60,21 +60,26 @@ function trimCollapsed(group, radius, count = group.instanceMatrix.count) {
 // copy while the lake retains the whole patch and its original IDs.
 const plantViews = new WeakMap();
 const bound = new THREE.Sphere();
-export function visibleMeadow(batch, view, layer) {
-  if (!batch.visible || !batch.count || !view.intersectsObject(batch)) return;
-  const blade = batch.material === bladeMaterial;
+function meadowView(batch, layer) {
   let record = plantViews.get(batch);
   if (!record) {
     const copy = new THREE.InstancedMesh(batch.geometry, batch.material, batch.instanceMatrix.count);
     copy.boundingSphere = batch.boundingSphere;
-    if (blade) copy.instanceColor = batch.instanceColor.clone();
-    copy.layers.set(layer);
+    if (batch.material === bladeMaterial) copy.instanceColor = batch.instanceColor.clone();
+    copy.visible = false;
     copy.receiveShadow = batch.receiveShadow;
     copy.matrixAutoUpdate = false;
     batch.parent.add(copy);
     record = { batch, copy, ids: new Int32Array(batch.instanceMatrix.count).fill(-1) };
     plantViews.set(batch, record);
   }
+  record.copy.layers.set(layer);
+  return record;
+}
+
+export function visibleMeadow(batch, view, layer) {
+  if (!batch.visible || !batch.count || !view.intersectsObject(batch)) return;
+  const record = meadowView(batch, layer);
   const { copy, ids } = record;
   copy.geometry = batch.geometry;
   const n = copyVisible(batch, view, copy, 0, ids);
@@ -490,7 +495,12 @@ export class Meadow {
       if (patches < 2 && prepare(cell.mesh, cell.mesh.geometry)) patches++;
       if (this.showFlowers && patches < 2) {
         for (const flower of cell.flowers) {
-          if (prepare(flower, flower.userData.flower.far) && ++patches === 2) break;
+          if (flower.visible) continue;
+          // Partly visible cells use a different instance buffer in the
+          // main view. Warm that draw within the same two-patch budget.
+          const far = flower.userData.flower.far;
+          if (prepare(meadowView(flower, MEADOW_DETAIL_LAYER).copy, far) && ++patches === 2) break;
+          if (prepare(flower, far) && ++patches === 2) break;
         }
       }
       if (d2 >= reach2 || !this.leafLevels.length) continue;
