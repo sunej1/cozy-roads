@@ -197,6 +197,7 @@ export class Meadow {
     this.farCells = new Map();
     this.impostor = impostor;
     this.showFlowers = true;
+    this.stems = species.map(() => ({ buffer: new Float32Array(16 * 40), length: 0 }));
   }
 
   sampleCell(cx, cs, low, blooms, place) {
@@ -224,10 +225,14 @@ export class Meadow {
         plant.rotation.set(lean, yaw, tilt, 'YXZ');
         plant.scale.setScalar(scale);
         plant.updateMatrix();
-        // Append to the growable list here so Three's matrix writer
-        // keeps using typed instance buffers throughout planting.
-        const stems = blooms[kind], elements = plant.matrix.elements;
-        for (let i = 0; i < 16; i++) stems.push(elements[i]);
+        const stems = blooms[kind];
+        if (stems.length === stems.buffer.length) {
+          const grown = new Float32Array(stems.length * 2);
+          grown.set(stems.buffer);
+          stems.buffer = grown;
+        }
+        plant.matrix.toArray(stems.buffer, stems.length);
+        stems.length += 16;
       }
     };
     const station = (cs + 0.5) * CELL;
@@ -249,15 +254,19 @@ export class Meadow {
         if (row && y <= (row.water?.level ?? 0) + margin &&
             this.world.shoreDistance(row, x - row.x) > -3 - 2 * noise(x / 8, s / 8)) continue;
       }
+      const cover = noise(x / 17, s / 21);
+      const woods = woodsFloor(s, woodsCenter, offset);
+      hasWoods ||= woods > 0;
+      // The slope contribution is nonnegative. Reject guaranteed bare
+      // spots before sampling the two neighboring terrain heights.
+      const base = 0.035 + 0.16 * (1 - cover);
+      const roll = random();
+      if (roll < base + woods * 0.75) continue;
       const dx = this.height(s, x + 0.8, x + 0.8 - center) - y,
         ds = this.height(s + 0.8, x) - y;
       const grade = Math.hypot(dx, ds) / 0.8;
-      const cover = noise(x / 17, s / 21);
       const bare = 1 - 1 / Math.hypot(1, grade) + 0.23 * smooth(145, 510, y) + (0.5 - cover) * 0.34;
-      const woods = woodsFloor(s, woodsCenter, offset);
-      hasWoods ||= woods > 0;
-      const bareChance = 0.035 + 0.16 * (1 - cover) + 0.99 * smooth(0.10, 0.43, bare);
-      const roll = random();
+      const bareChance = base + 0.99 * smooth(0.10, 0.43, bare);
       if (roll < bareChance + woods * 0.75) continue;
       // Consume the same placement draws in every season, including cells straddling the woods.
       const heading = random() * Math.PI * 2, jitter = random(), shade = 0.95 + random() * 0.10;
@@ -317,7 +326,9 @@ export class Meadow {
     const grid = far ? PATCHES_PER_TILE * TILES_PER_PAGE : low ? 10 : 17;
     const mesh = new THREE.InstancedMesh(far ? this.impostor.geometry : patch,
       far ? this.impostor.material : grassMaterial, grid * grid);
-    const blooms = species.map(() => []);
+    // Only distant cells yield during construction, and those skip flowers.
+    const blooms = far ? [] : this.stems;
+    for (const batch of blooms) batch.length = 0;
     let count = 0, hasWoods = false;
     if (far) {
       // Let the nearby grass cards write depth before the distant
@@ -391,7 +402,7 @@ export class Meadow {
       const group = new THREE.InstancedMesh(species[kind].near, flowerMaterial, matrices.length / 16);
       group.matrixAutoUpdate = false;
       group.userData.flower = species[kind];
-      group.instanceMatrix.array.set(matrices);
+      group.instanceMatrix.array.set(matrices.buffer.subarray(0, matrices.length));
       group.computeBoundingSphere();
       group.receiveShadow = true;
       group.visible = this.showFlowers;

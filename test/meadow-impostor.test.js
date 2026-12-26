@@ -214,6 +214,23 @@ test('wind and track deformation stay inside the visible flower bounds at both d
   }
 });
 
+test('planting sparse and empty cells leaves earlier flower transforms intact', () => {
+  const world = { seed: 17, centerX: () => 0, turnoutWidth: () => 0, section: () => ({ x: 0 }) };
+  const meadow = new Meadow(new Scene(), world, () => 30);
+  const dense = meadow.plant(3, 2, false);
+  const snapshot = cell => cell.flowers.map(mesh => mesh.instanceMatrix.array.slice());
+  const expected = snapshot(dense);
+  assert.ok(dense.flowers.some(mesh => mesh.count > 100));
+  const sparse = meadow.plant(4, 2, false);
+  const empty = meadow.plant(1, 2, false);
+  assert.ok(sparse.flowers.length > 0 && sparse.flowers.length < dense.flowers.length);
+  assert.equal(empty.flowers.length, 0);
+  assert.deepEqual(snapshot(dense), expected);
+  const replay = meadow.plant(3, 2, false);
+  assert.deepEqual(snapshot(replay), expected);
+  for (const cell of [dense, sparse, empty, replay]) meadow.remove(cell);
+});
+
 test('sloped planting leaves the growth axis vertical for cards and individual blades', () => {
   const world = { seed: 17, centerX: () => 0, turnoutWidth: () => 0, section: () => ({ x: 0 }) };
   const geometry = new PlaneGeometry();
