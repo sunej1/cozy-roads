@@ -147,10 +147,12 @@ function* sceneSteps(landscape, origin, chunks, moving = false) {
       next.set(data);
       data = next;
     }
-    a.toArray(data, cursor);
-    b.toArray(data, cursor + 3);
-    c.toArray(data, cursor + 6);
-    albedo.toArray(data, cursor + 9);
+    // Vector and color helpers also write growable JS arrays elsewhere.
+    // Keep the hot triangle loop specialized for the Float32 transfer buffer.
+    data[cursor] = a.x; data[cursor + 1] = a.y; data[cursor + 2] = a.z;
+    data[cursor + 3] = b.x; data[cursor + 4] = b.y; data[cursor + 5] = b.z;
+    data[cursor + 6] = c.x; data[cursor + 7] = c.y; data[cursor + 8] = c.z;
+    data[cursor + 9] = albedo.r; data[cursor + 10] = albedo.g; data[cursor + 11] = albedo.b;
     cursor += 12;
   }
   const tint = new Color(), reflected = new Color(), pigment = new Color(), sample = new Vector2();
