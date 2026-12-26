@@ -114,7 +114,10 @@ export function fsrRcas(input, sharpness = 0.5) {
 // differences at newly visible edges. Streaks have no reliable velocity.
 export function stabilizeInput(display, motion, previous, ready, smoothing = 0.10) {
   return Fn(() => {
-    const { tap } = fsrPixel(display);
+    // Here the source and destination have identical dimensions. Sampling
+    // at the pixel centre avoids a one-texel shift if a rounded UV lands
+    // just below an integer after conversion back to texel coordinates.
+    const tap = (x, y) => display.sample(screenUV).level(0).offset(ivec2(x, y)).rgb.toVar();
     const center = tap(0, 0);
     const a = tap(-1, 0), b = tap(0, 1), c = tap(0, -1), d = tap(1, 0);
     const ring = a.add(b, c, d).mul(0.25).toVar();
