@@ -108,15 +108,27 @@ export function createWorld(seed = DEFAULT_SEED, elevations) {
     }
   }
 
+  function pastHead(s, lake) {
+    return Math.abs(s - lake.s) - lake.length;
+  }
+
+  // A distant water strip only needs to know if it can reach a lake.
+  // Use the same two shores as drainage, without placing the road or stream.
+  function lakeWithin(s, reach) {
+    const group = Math.floor(s / (4 * REGION_LENGTH));
+    const home = lakeIn(group);
+    return pastHead(s, home) <= reach || pastHead(s, lakeIn(group + (s < home.s ? -1 : 1))) <= reach;
+  }
+
   // Tributaries drain toward the nearer lakeshore and taper into springs at the divide.
   function drainage(s, height = -Infinity, margin = 0) {
     const group = Math.floor(s / (4 * REGION_LENGTH));
     const home = lakeIn(group);
     const neighbor = lakeIn(group + (s < home.s ? -1 : 1));
     const shoreGap = Math.abs(neighbor.s - home.s) - home.length - neighbor.length;
-    const lake = Math.abs(s - home.s) - home.length < Math.abs(s - neighbor.s) - neighbor.length ? home : neighbor;
+    const lake = pastHead(s, home) < pastHead(s, neighbor) ? home : neighbor;
     const t = (s - lake.s) / lake.length;
-    const fromShore = Math.abs(s - lake.s) - lake.length;
+    const fromShore = pastHead(s, lake);
     const toDivide = shoreGap * 0.5 - fromShore;
     // Both tributaries meet the same ground elevation at their common divide.
     const head = Math.max(1, shoreGap * 0.5);
@@ -562,7 +574,7 @@ export function createWorld(seed = DEFAULT_SEED, elevations) {
   }
 
   return {
-    seed, centerX, roadHeight, turnoutWidth, aspenWoodsCenter, section, shoreSection, shoreCeiling, naturalHeight, sampleTerrain, reliefCoordinates, shoreDistance, waterLevel, belowWaterMargin, terrainHeight, routePose,
+    seed, centerX, roadHeight, turnoutWidth, aspenWoodsCenter, section, shoreSection, shoreCeiling, lakeWithin, naturalHeight, sampleTerrain, reliefCoordinates, shoreDistance, waterLevel, belowWaterMargin, terrainHeight, routePose,
     biomeAt: s => region(Math.floor(s / REGION_LENGTH + 0.5)),
   };
 }

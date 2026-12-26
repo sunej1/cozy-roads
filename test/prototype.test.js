@@ -78,6 +78,18 @@ test('shore queries used by streamed vegetation match the full terrain section',
   }
 });
 
+test('distant water strips match the full shoreline at both ends of each lake', () => {
+  for (const seed of [275, 83472, 1001]) {
+    const world = createWorld(seed);
+    const reach = CHUNK_LENGTH / 2;
+    for (let id = -256; id <= 256; id++) {
+      const s = (id + 0.5) * CHUNK_LENGTH;
+      const { lakes } = world.shoreSection(s);
+      assert.equal(world.lakeWithin(s, reach), lakes.some(lake => lake.pastHead <= reach));
+    }
+  }
+});
+
 test('meadow shore ceiling bounds the full stream between the edges of each planting cell', () => {
   for (const seed of [275, 83472]) {
     const world = createWorld(seed);

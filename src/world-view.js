@@ -889,10 +889,7 @@ export class WorldView {
     this.waterLast = last;
     for (let id = current - range; id <= current + range; id++) {
       if (this.waterStrips.has(id)) continue;
-      if (!near(id)) {
-        const row = this.world.shoreSection((id + 0.5) * CHUNK_LENGTH);
-        if (!row.lakes.some(lake => lake.pastHead <= CHUNK_LENGTH / 2)) continue;
-      }
+      if (!near(id) && !this.world.lakeWithin((id + 0.5) * CHUNK_LENGTH, CHUNK_LENGTH / 2)) continue;
       const data = buildWater(this.world, id);
       let mesh = null;
       if (data) {
