@@ -1,9 +1,56 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { StaticDrawUsage, BoxGeometry, Color, DirectionalLight, Frustum, Group, InstancedMesh, Matrix4, PerspectiveCamera, PlaneGeometry, Vector3 } from 'three/webgpu';
-import { CASTER_LAYER, primeSolidShadow, primeTreeShadow, shadowReceivers, updateTreeCasters, visibleCrowns } from '../src/tree-casters.js';
+import { aspenMaterial } from '../src/forest.js';
+import { CASTER_LAYER, makeCrownDepth, primeSolidShadow, primeTreeShadow, shadowReceivers, updateTreeCasters, visibleCrowns } from '../src/tree-casters.js';
 
 const right = new Vector3(1, 0, 0), up = new Vector3(0, 1, 0);
+
+test('woodland depth shares only the visible prefix and leaves the original colour pass intact', () => {
+  const update = makeCrownDepth();
+  const copy = new InstancedMesh(new BoxGeometry(), aspenMaterial, 4);
+  copy.layers.set(5);
+  const eye = new Vector3(10, 60, -200);
+  for (const [i, dx] of [80, -64, 65, 0].entries()) {
+    copy.setMatrixAt(i, new Matrix4().makeTranslation(eye.x + dx, 0, eye.z));
+  }
+  copy.count = 3;
+  const record = { copy };
+  update(record, new Vector3());
+  assert.equal(record.depth, undefined);
+  update(record, eye);
+  const { depth } = record;
+  assert.equal(depth.parent, copy);
+  assert.equal(depth.instanceMatrix, copy.instanceMatrix);
+  assert.equal(depth.count, 2);
+  assert.equal(copy.count, 3);
+  assert.equal(depth.layers.mask, copy.layers.mask);
+  assert.ok(depth.renderOrder < copy.renderOrder);
+  const material = depth.material;
+  assert.equal(material.colorWrite, false);
+  assert.equal(material.depthWrite, true);
+  assert.equal(material.side, aspenMaterial.side);
+  assert.equal(material.positionNode, aspenMaterial.positionNode);
+  assert.equal(material.alphaTestNode, aspenMaterial.alphaTestNode);
+  assert.ok(material.alphaTest > aspenMaterial.alphaTest);
+  assert.ok(material.polygonOffset && material.polygonOffsetUnits > 0 && material.polygonOffsetFactor > 0);
+  update(record, null);
+  assert.equal(depth.visible, false);
+  copy.geometry = new BoxGeometry(2, 2, 2);
+  copy.count = 4;
+  update(record, eye);
+  assert.equal(record.depth, depth);
+  assert.equal(depth.visible, true);
+  assert.equal(depth.geometry, copy.geometry);
+  assert.equal(depth.count, 4);
+  update(record, new Vector3());
+  assert.equal(depth.visible, false);
+  let releases = 0;
+  copy.instanceMatrix.addEventListener('dispose', () => releases++);
+  copy.dispose();
+  assert.equal(depth.parent, null);
+  assert.equal(releases, 1);
+});
 
 test('the driving view packs only visible crowns without changing the source forest', () => {
   const mesh = new InstancedMesh(new BoxGeometry(1, 1, 1), undefined, 4);

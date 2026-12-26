@@ -1,4 +1,4 @@
-import { DataTexture, InstancedMesh, Matrix4, NodeMaterial, RedFormat, Sphere, Vector3 } from 'three/webgpu';
+import { DataTexture, InstancedMesh, Matrix4, MeshBasicNodeMaterial, NodeMaterial, RedFormat, Sphere, Vector3 } from 'three/webgpu';
 import { texture, vec4 } from 'three/tsl';
 import { imagePixels } from './trace-scene.js';
 
@@ -94,6 +94,63 @@ export function visibleCrowns(batch, view, layer) {
     uploadInstances(copy.instanceColor, first, end);
   }
   return record;
+}
+
+// Dense woods have several overlapping layers of expensive leaf shading.
+// Share the packed prefix through the last nearby tree. Distant trees
+// beyond it cover too few pixels to justify a second draw.
+export function makeCrownDepth() {
+  let material;
+  return (record, eye) => {
+    const { copy } = record;
+    const matrices = copy.instanceMatrix.array;
+    let count = eye ? copy.count : 0;
+    while (count) {
+      const i = (count - 1) * 16;
+      const dx = eye.x - matrices[i + 12], dz = eye.z - matrices[i + 14];
+      if (dx * dx + dz * dz <= 64 ** 2) break;
+      count--;
+    }
+    if (!count) {
+      if (record.depth) record.depth.visible = false;
+      return;
+    }
+    if (!material) {
+      // All three broadleaf species use the same spray atlas and wind.
+      // Only write the interior of each cutout. Slope and constant bias
+      // keep rounding differences from hiding the shaded surface.
+      const source = copy.material;
+      material = new MeshBasicNodeMaterial({
+        colorWrite: false, fog: false, side: source.side, map: source.map,
+        polygonOffset: true, polygonOffsetUnits: 4, polygonOffsetFactor: 1,
+        alphaTest: source.alphaTest + 0.04,
+      });
+      material.userData.cameraOnlyMotion = true;
+      material.positionNode = source.positionNode;
+      material.maskNode = source.maskNode;
+      material.alphaTestNode = source.alphaTestNode;
+    }
+    let depth = record.depth;
+    if (!depth) {
+      depth = record.depth = new InstancedMesh(copy.geometry, material, 0);
+      depth.matrixAutoUpdate = false;
+      depth.renderOrder = -1;
+      depth.layers.mask = copy.layers.mask;
+      depth.boundingSphere = copy.boundingSphere;
+      const empty = depth.instanceMatrix;
+      depth.instanceMatrix = copy.instanceMatrix;
+      copy.add(depth);
+      copy.addEventListener('dispose', () => {
+        depth.removeFromParent();
+        // The colour draw owns the shared matrix buffer.
+        depth.instanceMatrix = empty;
+        depth.dispose();
+      });
+    }
+    depth.geometry = copy.geometry;
+    depth.count = count;
+    depth.visible = true;
+  };
 }
 
 // A tree outside the view can cast a shadow into it. Test the sphere

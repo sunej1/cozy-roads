@@ -1,5 +1,5 @@
 import { visibleMeadow } from './meadow.js';
-import { visibleCrowns } from './tree-casters.js';
+import { makeCrownDepth, visibleCrowns } from './tree-casters.js';
 import { Box3, BufferAttribute, BufferGeometry, Color, Sphere, Frustum, InstancedMesh, BackSide, DepthTexture, HalfFloatType, Matrix4, Mesh, MeshBasicNodeMaterial, Quaternion, RenderTarget,
   RendererUtils, Vector3, Vector4 } from 'three/webgpu';
 import { cameraPosition, cameraViewMatrix, float, normalGeometry, perspectiveDepthToViewZ, positionGeometry,
@@ -250,6 +250,7 @@ export function distantShading(renderer, scene, camera, landscape) {
   let masked = false;
   let previous, lastTime, count = 0;
   const plants = [], view = new Frustum(), matrix = new Matrix4();
+  const updateCrownDepth = makeCrownDepth();
   const hiddenFir = makeHiddenFirTest(view, screen, landscape.treeImpostors.fir);
   function drawVisible(record, reflect = true) {
     if (!record) return;
@@ -359,7 +360,13 @@ export function distantShading(renderer, scene, camera, landscape) {
       for (const { trees, broadleaves } of landscape.chunks.values()) {
         if (hiddenFir(trees)) move(trees, reflected);
         // Reflections need the original batches, including off-camera plants.
-        for (const batch of broadleaves) drawVisible(visibleCrowns(batch, view, replay));
+        for (const batch of broadleaves) {
+          const record = visibleCrowns(batch, view, replay);
+          drawVisible(record);
+          if (record?.copy.visible && batch.userData.woodland) {
+            updateCrownDepth(record, landscape.winter.value ? null : camera.position);
+          }
+        }
       }
       const meadow = landscape.meadow;
       for (const { flowers, blades } of meadow.cells.values()) {

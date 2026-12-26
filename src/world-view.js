@@ -233,6 +233,7 @@ function scatter(world, tile, chunkId, band, start, scans, conifer, rockMaterial
     const wild = species === 'aspen' ? (band === 0 ? 155 : 80) : 0;
     const mesh = new THREE.InstancedMesh(crowns[species], aspenMaterial, wild + (inWoods ? WOODS_TREES : 0));
     mesh.name = species;
+    mesh.userData.woodland = inWoods;
     mesh.count = 0;
     mesh.castShadow = mesh.receiveShadow = true;
     return mesh;
