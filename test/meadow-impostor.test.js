@@ -479,7 +479,12 @@ test('collapsed grass and flower instances reappear without rewriting the batche
       for (const group of flowers) save(group, 'flowers', low ? 35 : 55);
       for (const group of blades ?? []) save(group, 'blades', low ? 16 : 29);
     }
-    for (const { mesh, planted } of meadow.farCells.values()) save(mesh, 'far', proxy.range.value.y, planted);
+    const lastCard = Math.max(...Array.from(meadow.cells.values(), cell => cell.mesh.renderOrder));
+    for (const { mesh, planted } of meadow.farCells.values()) {
+      assert.ok(mesh.renderOrder > lastCard);
+      assert.ok(mesh.material.depthWrite && !mesh.material.transparent);
+      save(mesh, 'far', proxy.range.value.y, planted);
+    }
     const away = { x: 0.25, s: 0.25 };
     meadow.update(away, low, true);
     const trimmed = new Set();

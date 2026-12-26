@@ -266,6 +266,9 @@ export class Meadow {
     const blooms = species.map(() => []);
     let count = 0, hasWoods = false;
     if (far) {
+      // Let the nearby grass cards write depth before the distant
+      // clumps sample and blend three views of the meadow atlas.
+      mesh.renderOrder = 2;
       // Nine detailed cells share this draw. Each impostor summarizes the tufts in one 2.67 m square.
       const bins = new Array(grid * grid);
       const binWidth = FAR_CELL / grid;
