@@ -135,14 +135,23 @@ export function terrainReflections(landscape, sunRGB, skyRGB, groundRGB, air) {
         if (idle) {
           if (!spread || !vehicle || fresh) return;
           const s = -vehicle.z, world = landscape.world;
-          if (vehicle.y > world.waterLevel(s, vehicle.x) + 0.5) return;
+          const water = world.waterLevel(s, vehicle.x);
+          if (vehicle.y > water + 0.5) return;
           const lane = world.centerX(s) + LANE_CENTER;
           if (Math.abs(vehicle.x - lane) < 28) return;
-          // The car keeps its station on recovery. Its chase camera
-          // trails by six metres, allowing for travel during capture.
-          camera.position.set(lane, world.roadHeight(s) + 2.1, -s);
-          preparingReturn = true;
-          startedReturn = time;
+          // Both captures use the same spare cube. If the live eye is
+          // already halfway to its 18 m refresh, update it first so it
+          // won't overwrite the roadside faces as the car enters water.
+          // Once submerged, the return can happen on the very next tick.
+          if (vehicle.y > water && eye.value.distanceToSquared(position) > 9 ** 2) {
+            camera.position.copy(position);
+          } else {
+            // Recovery keeps the car's station. The chase camera trails
+            // by six metres, allowing for travel during capture.
+            camera.position.set(lane, world.roadHeight(s) + 2.1, -s);
+            preparingReturn = true;
+            startedReturn = time;
+          }
           returnTime = -Infinity;
         } else {
           camera.position.copy(position);

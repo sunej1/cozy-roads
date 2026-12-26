@@ -1815,6 +1815,26 @@ async function checkHorizon(renderer) {
     await checkRidge(shore, true);
     capture(road, road, 0);
     await checkRidge(road, false);
+    // Move halfway out of the live cube before entering the water.
+    // Refresh it while the car is still above the surface so a later
+    // 20 m move cannot overwrite the prepared roadside texture.
+    const approaching = shore.clone().add(new Vector3(0, 0.25, 12));
+    const landing = road.clone().add(new Vector3(0, 0, 12));
+    capture(shore, shore, 6);
+    for (let i = 0; i < 12; i++) capture(approaching, approaching, 1);
+    capture(shore.clone().add(new Vector3(0, 0, 20)), approaching, 0);
+    capture(landing, landing, 0);
+    await checkRidge(landing, false);
+    // A submerged vehicle can be rescued immediately. Even at the same
+    // distance, capture the road first and finish only the missing faces.
+    capture(shore, shore, 6);
+    const submerged = approaching.clone();
+    submerged.y = -0.1;
+    for (let i = 0; i < 3; i++) capture(approaching, submerged, 1);
+    capture(landing, landing, 3);
+    await checkRidge(landing, false);
+    log('Shoreline reflection priority before and after submersion passed');
+
     for (const count of [1, 3, 5]) {
       // Put the ridge in the live cube, then move it out of the return view.
       geometry.translate(0, 0, 118);
