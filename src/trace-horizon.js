@@ -72,7 +72,7 @@ export function terrainReflections(landscape, sunRGB, skyRGB, groundRGB, air) {
 
   const state = {}, eye = uniform(new Vector3());
   let previous, lastCloudTime = -Infinity;
-  let preparingReturn = false, returnTime = -Infinity;
+  let preparingReturn = false, returnTime = -Infinity, startedReturn = -Infinity;
   const returnEye = new Vector3();
 
   function publish(key, time) {
@@ -110,9 +110,14 @@ export function terrainReflections(landscape, sunRGB, skyRGB, groundRGB, air) {
       const spread = incremental && eye.value.distanceToSquared(position) < 32 ** 2;
       const idle = (key === previous || spread) &&
         eye.value.distanceToSquared(position) < (moving ? 324 : 4) && Math.abs(time - lastCloudTime) < 2;
-      // A deep-water recovery cuts straight to the road. Reuse only a
-      // finished cube well inside the normal 18 m reprojection radius.
+      // A deep-water recovery cuts straight to the road. Reuse only
+      // faces well inside the normal 18 m reprojection radius.
       const fresh = incremental && time >= returnTime && time - returnTime < 1;
+      // A cut can arrive midway through preparing the roadside cube.
+      // Finish from its original eye only within the same time and
+      // distance limits. Never publish until all six faces exist.
+      const finishReturn = !spread && incremental && preparingReturn && face > 0 &&
+        time >= startedReturn && time - startedReturn < 1 && camera.position.distanceToSquared(position) < 9 ** 2;
       const recover = !spread && fresh && returnEye.distanceToSquared(position) < 9 ** 2;
       if (recover) {
         camera.position.copy(returnEye);
@@ -122,7 +127,7 @@ export function terrainReflections(landscape, sunRGB, skyRGB, groundRGB, air) {
         }
       }
       // The live reflection always takes priority over speculative work.
-      if ((!spread && !recover) || (preparingReturn && !idle)) {
+      if (!recover && !finishReturn && (!spread || (preparingReturn && !idle))) {
         face = 0;
         preparingReturn = false;
       }
@@ -137,6 +142,7 @@ export function terrainReflections(landscape, sunRGB, skyRGB, groundRGB, air) {
           // trails by six metres, allowing for travel during capture.
           camera.position.set(lane, world.roadHeight(s) + 2.1, -s);
           preparingReturn = true;
+          startedReturn = time;
           returnTime = -Infinity;
         } else {
           camera.position.copy(position);
@@ -178,17 +184,20 @@ export function terrainReflections(landscape, sunRGB, skyRGB, groundRGB, air) {
           const before = capture.onBeforeRender;
           capture.onBeforeRender = cullFace;
           try {
-            if (recover) {
-              // Only the first 'face' views have been overwritten. Restore
-              // them at the original eye before filtering the entire cube.
+            if (recover || finishReturn) {
+              // An interrupted return lacks the suffix. A live refresh
+              // of a completed return has overwritten only the prefix.
+              const first = finishReturn ? face : 0;
+              const end = finishReturn ? 6 : face;
               camera.updateMatrixWorld();
-              for (let i = 0; i < face; i++) {
-                nextTarget.texture.mipmapsAutoUpdate = i === face - 1;
+              for (let i = first; i < end; i++) {
+                nextTarget.texture.mipmapsAutoUpdate = i === end - 1;
                 renderer.setRenderTarget(nextTarget, i);
                 renderer.render(capture, camera.children[i]);
               }
               face = 0;
-              publish(key, returnTime);
+              preparingReturn = false;
+              publish(key, finishReturn ? startedReturn : returnTime);
               return;
             }
             camera.update(renderer, capture);

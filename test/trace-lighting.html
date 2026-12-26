@@ -1793,9 +1793,25 @@ async function checkHorizon(renderer) {
     await checkRidge(shore, true);
     capture(road, road, 0);
     await checkRidge(road, false);
-    capture(shore, shore, 6);
-    for (let i = 0; i < 5; i++) capture(shore, shore, 1);
-    capture(road, road, 6);
+    for (const count of [1, 3, 5]) {
+      // Put the ridge in the live cube, then move it out of the return view.
+      geometry.translate(0, 0, 118);
+      capture(shore, shore, 6);
+      geometry.translate(0, 0, -118);
+      for (let i = 0; i < count; i++) capture(shore, shore, 1);
+      await checkRidge(shore, true);
+      capture(road, road, 6 - count);
+      await checkRidge(road, false);
+    }
+    // An unfinished return must also reject a stale origin, a large
+    // change in position, or a new climate before publishing any face.
+    for (const reason of ['age', 'distance', 'climate']) {
+      capture(shore, shore, 6);
+      for (let i = 0; i < 5; i++) capture(shore, shore, 1);
+      if (reason === 'age') view.clouds.clock.value += 1.1;
+      const eye = reason === 'distance' ? road.clone().add(new Vector3(0, 0, 10)) : road;
+      capture(eye, eye, 6, reason === 'climate' ? 'night' : 'day');
+    }
 
     // The ridge fills +X from the new live eye, but misses it from the
     // road. A mixed cube or repairs from the wrong eye would show red.
