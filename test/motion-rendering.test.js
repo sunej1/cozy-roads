@@ -78,6 +78,41 @@ test('distant lake bounds include the jittered reflection, allow offscreen geome
   assert.equal(area(), null);
 });
 
+test('remote water keeps every long-wave tap and restores the full margin for a closer strip', () => {
+  const camera = new PerspectiveCamera(59, 1.54, 0.25, 16800);
+  camera.coordinateSystem = WebGPUCoordinateSystem;
+  camera.setViewOffset(1456, 947, 0.375, -0.125, 1456, 947);
+  camera.updateMatrixWorld();
+  const scissor = new Box2(), footprint = lakeFootprint(scissor);
+  const far = new Mesh(), near = new Mesh(undefined, far.material);
+  for (const [mesh, z] of [[far, -364], [near, -362]]) {
+    mesh.geometry.setAttribute('position', new Float32BufferAttribute([-25,-3,z, 0,-3,z-6, 25,-3,z], 3));
+    mesh.geometry.setIndex([0, 1, 2]);
+  }
+  const draw = strips => footprint(camera, strips, far.material).clone();
+  const viewport = draw([far]);
+  const tight = scissor.clone();
+  assert.ok(viewport.containsBox(tight));
+  assert.ok(tight.getSize(new Vector2()).y < 0.07);
+  for (let i = 0; i < 3; i++) {
+    const p = new Vector3().fromBufferAttribute(far.geometry.attributes.position, i).project(camera);
+    for (const signX of [-1, 1]) for (const signY of [-1, 1]) {
+      const dx = (0.044 + 0.037) * 1.33 * 0.28 * 0.105 + 0.6 * 0.012;
+      const dy = (0.065 + 0.024) * 1.33 * 0.28 * 0.17 + 0.012;
+      assert.ok(tight.containsPoint(new Vector2(0.5 - p.x / 2 + signX * dx, 0.5 - p.y / 2 + signY * dy)));
+    }
+  }
+  // The expanded near box reaches 361.75 m. Require the larger margin
+  // regardless of traversal order, then check a fresh distant capture.
+  const mixed = draw([near, far]);
+  assert.ok(scissor.isEmpty());
+  assert.ok(mixed.getSize(new Vector2()).y > 0.26);
+  assert.ok(mixed.equals(draw([far, near])));
+  assert.ok(mixed.containsBox(tight));
+  assert.ok(draw([far]).equals(viewport));
+  assert.ok(scissor.equals(tight));
+});
+
 test('still lake bounds contain wave rays and blur taps after a turn', () => {
   // A sum of waves with coefficients in [-1,1] has its largest norm
   // at a corner of that box. Check every combination at peak wind.
@@ -304,6 +339,8 @@ test('lake viewport preserves projected texels, clip depth and renderer callback
     target.setSize(1103, 717);
     const view = target.viewport;
     assert.ok(view.width < 600 && view.height < 360);
+    assert.ok(target.scissorTest);
+    assert.deepEqual(target.scissor.toArray(), [440, 214, 223, 146]);
     virtual.projectionMatrix.elements[2] = -0.04;
     virtual.projectionMatrix.elements[6] = 0.12;
     const point = new Vector3(2, 1, -18);
@@ -314,8 +351,10 @@ test('lake viewport preserves projected texels, clip depth and renderer callback
     assert.ok(Math.abs(view.x + (actual.x+1)*view.width/2 - (expected.x+1)*target.width/2) < 1e-9);
     assert.ok(Math.abs(view.y + (1-actual.y)*view.height/2 - (1-expected.y)*target.height/2) < 1e-9);
     throw new Error('capture interrupted');
-  }, region);
+  }, region, new Box2(new Vector2(0.4, 0.3), new Vector2(0.6, 0.5)));
   assert.throws(run, /capture interrupted/);
+  assert.equal(target.scissorTest, false);
+  assert.deepEqual(target.scissor.toArray(), [0, 0, 1103, 717]);
   assert.equal(scene.onBeforeRender, before);
   assert.equal(target.setSize, resize);
   target.setSize(1103, 717);

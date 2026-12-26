@@ -195,7 +195,8 @@ export function followPlane(mirror, clock) {
   const mirrorView = uniform(new THREE.Matrix4()), mirrorClip = uniform(new THREE.Matrix4());
   const lastEye = new THREE.Vector3(), lastRotation = new THREE.Quaternion();
   const capture = mirror.updateBefore.bind(mirror);
-  const footprint = lakeFootprint();
+  const scissor = new THREE.Box2();
+  const footprint = lakeFootprint(scissor);
   let strips, capturedArea, waterScreen;
   let capturedAt = -Infinity, motionKey, lastKey, reuse = 0;
   mirror.updateBefore = frame => {
@@ -214,7 +215,8 @@ export function followPlane(mirror, clock) {
       lastKey = undefined;
       return;
     }
-    if (reusable && (!capturedArea || (demand && capturedArea.containsBox(demand)))) {
+    const clipped = demand && !scissor.isEmpty();
+    if (reusable && (!capturedArea || (demand && capturedArea.containsBox(clipped ? scissor : demand)))) {
       reuse++;
       return;
     }
@@ -229,9 +231,12 @@ export function followPlane(mirror, clock) {
       // They can contain dense terrain and trees on the opposite bank.
       if (fullHeight && Math.min(1, area.max.x) - Math.max(0, area.min.x) >= 0.94) area = null;
     }
-    const result = area ? captureLake(mirror, frame, capture, area) : capture(frame);
+    // Keep the projection stable. Shrinking the viewport shifts
+    // subpixel edges in the mirror, even with the same pixel centres.
+    const painted = area && clipped && scissor.clone().expandByScalar(0.055);
+    const result = area ? captureLake(mirror, frame, capture, area, painted) : capture(frame);
     if (result === false) return false;
-    capturedArea = area;
+    capturedArea = painted || area;
     mirrorView.value.copy(camera.matrixWorldInverse);
     mirrorClip.value.copy(camera.projectionMatrix);
     lastEye.copy(camera.position);

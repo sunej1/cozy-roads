@@ -206,13 +206,13 @@ export function terrainScreen() {
 // The far lake reads only screenUV.flipX() plus distortion and three
 // filter taps. Nearby lake rays also use the wave normals, while nearby
 // flowing water keeps the full mirror. Test every strip again before reusing a cropped capture.
-export function lakeFootprint() {
+export function lakeFootprint(scissor) {
   const clip = new Matrix4(), frustum = new Frustum();
   const bounds = new Box3(), projected = new Box3();
   const area = new Box2(), identity = new Matrix4();
   const chunks = new WeakMap(), point = new Vector3();
   const prior = new Matrix4();
-  let reach, eyeY, padX, padW, margin, xScale, wScale;
+  let reach, eyeY, padX, padW, margin, xScale, wScale, distantOnly;
   // A strip can span hundreds of metres behind the driver while only
   // its remote tip is visible. Refine that case in six-triangle groups.
   // The indexed water strips are static and already in world space.
@@ -239,6 +239,9 @@ export function lakeFootprint() {
     const { min, max } = projected, m = clip.elements;
     const depth = m[3] * (m[3] > 0 ? min.x : max.x) + m[7] * (m[7] > 0 ? min.y : max.y)
       + m[11] * (m[11] > 0 ? min.z : max.z) + m[15];
+    // The wave falloff in makeWater reaches zero at 360 m. View
+    // depth bounds distance from below. Keep two metres of clearance.
+    if (!(depth >= 362)) distantOnly = false;
     // Clip w is positive view depth. Keep 2 m beyond the traced
     // transition before relying on the screen-space fallback alone.
     if (depth >= TRACE_RADIUS + MOVING_TRACE_STEP + 2) {
@@ -270,6 +273,7 @@ export function lakeFootprint() {
     return true;
   }
   return (camera, strips, material, lastProjection, lastView, screen) => {
+    scissor?.makeEmpty();
     let matched = false;
     clip.multiplyMatrices(camera.projectionMatrix, camera.matrixWorldInverse);
     const p = camera.projectionMatrix.elements;
@@ -290,6 +294,7 @@ export function lakeFootprint() {
     padW = 0.002 + reach * Math.hypot(m[3] - q[3], m[7] - q[7], m[11] - q[11]);
     frustum.setFromProjectionMatrix(clip, camera.coordinateSystem, camera.reversedDepth);
     bounds.makeEmpty();
+    distantOnly = true;
     for (const mesh of strips.values()) {
       if (!mesh?.visible || mesh.material !== material || !camera.layers.test(mesh.layers)) continue;
       const geometry = mesh.geometry;
@@ -309,6 +314,14 @@ export function lakeFootprint() {
     // An empty box proves that the sphere test admitted a strip with
     // no visible water. Null still requests the full mirror when uncertain.
     if (bounds.isEmpty()) return matched ? area.makeEmpty() : null;
+    if (scissor && distantOnly) {
+      // With no fine ripples or current slopes the two long waves
+      // contribute at most (.081, .089) * 1.33 * .28. Distortion and
+      // the outer filter tap then move UV by at most (.011, .018).
+      // Leave room for edge clamping and bilinear filtering too.
+      scissor.min.set(Math.max(0, 0.48 - bounds.max.x * 0.5), Math.max(0, 0.47 - bounds.max.y * 0.5));
+      scissor.max.set(Math.min(1, 0.52 - bounds.min.x * 0.5), Math.min(1, 0.53 - bounds.min.y * 0.5));
+    }
     // Both axes flip from NDC to mirror texture coordinates. Include
     // the largest ripple, current and filter spread, even in shallow water.
     // With current c in [0,1], each disturbance component is bounded
@@ -320,21 +333,29 @@ export function lakeFootprint() {
   };
 }
 
+function lakeRect(rect, region, width, height) {
+  const x = Math.max(0, Math.floor(region.min.x * width) - 1);
+  const y = Math.max(0, Math.floor(region.min.y * height) - 1);
+  const right = Math.min(width, Math.ceil(region.max.x * width) + 1);
+  const bottom = Math.min(height, Math.ceil(region.max.y * height) + 1);
+  rect.set(x, y, right - x, bottom - y);
+}
+
 // Three resets the viewport on setSize and then builds the oblique
 // clip plane. Apply the crop after each step. The same pixel centres
 // map to the same world rays, and the depth and w rows stay intact.
-export function captureLake(mirror, frame, capture, region) {
+export function captureLake(mirror, frame, capture, region, scissor) {
   const { scene, camera } = frame;
   const virtual = mirror.getVirtualCamera(camera);
   const target = mirror.getRenderTarget(virtual);
   const resize = target.setSize, before = scene.onBeforeRender;
   target.setSize = function (width, height, depth) {
     resize.call(this, width, height, depth);
-    const x = Math.max(0, Math.floor(region.min.x * width) - 1);
-    const y = Math.max(0, Math.floor(region.min.y * height) - 1);
-    const right = Math.min(width, Math.ceil(region.max.x * width) + 1);
-    const bottom = Math.min(height, Math.ceil(region.max.y * height) + 1);
-    this.viewport.set(x, y, right - x, bottom - y);
+    lakeRect(this.viewport, region, width, height);
+    if (scissor) {
+      lakeRect(this.scissor, scissor, width, height);
+      this.scissorTest = true;
+    }
   };
   scene.onBeforeRender = function (renderer, world, eye, output) {
     before.call(this, renderer, world, eye, output);
@@ -352,6 +373,10 @@ export function captureLake(mirror, frame, capture, region) {
   } finally {
     scene.onBeforeRender = before;
     target.setSize = resize;
+    if (scissor) {
+      target.scissorTest = false;
+      target.scissor.set(0, 0, target.width, target.height);
+    }
   }
 }
 
