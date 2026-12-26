@@ -182,22 +182,28 @@ async function checkSpatialCentres(renderer) {
     for (let x = 0; x < w; x++) pixels[4 * (y * w + x)] = 255 * ((x + y) & 1);
   }
   const source = new DataTexture(pixels, w, h);
+  source.minFilter = source.magFilter = LinearFilter;
   const zero = new DataTexture(new Uint8Array(4), 1, 1);
   source.needsUpdate = zero.needsUpdate = true;
   const target = new RenderTarget(w, h);
-  const material = new NodeMaterial();
-  material.fragmentNode = stabilizeInput(texture(source), texture(zero), texture(zero), uniform(0), 0);
+  const input = new NodeMaterial(), sharpen = new NodeMaterial();
+  input.fragmentNode = stabilizeInput(texture(source), texture(zero), texture(zero), uniform(0), 0);
+  // The RCAS limiter is zero on this black/red pattern. A texel shift
+  // or a stray blend with an adjacent pixel will change the output.
+  sharpen.fragmentNode = fsrRcas(texture(source), 0.05);
   try {
     renderer.setRenderTarget(target);
-    new QuadMesh(material).render(renderer);
-    const result = await renderer.readRenderTargetPixelsAsync(target, 0, 0, w, h);
-    for (let i = 0; i < pixels.length; i += 4) {
-      if (result[i] !== pixels[i]) throw new Error('FSR input shifted at texel ' + i / 4);
+    for (const [name, material] of [['input', input], ['sharpening', sharpen]]) {
+      new QuadMesh(material).render(renderer);
+      const result = await renderer.readRenderTargetPixelsAsync(target, 0, 0, w, h);
+      for (let i = 0; i < pixels.length; i += 4) {
+        if (result[i] !== pixels[i]) throw new Error('FSR ' + name + ' shifted at texel ' + i / 4);
+      }
+      log('FSR ' + name + ' preserved every checkerboard texel');
     }
-    log('FSR input preserved every checkerboard texel');
   } finally {
     renderer.setRenderTarget(null);
-    for (const resource of [material, source, zero, target]) resource.dispose();
+    for (const resource of [input, sharpen, source, zero, target]) resource.dispose();
   }
 }
 
