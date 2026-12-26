@@ -1,7 +1,7 @@
 import * as THREE from 'three/webgpu';
 import { Fn, attribute, color, materialNormal, materialColor, mix as blend, positionGeometry, smoothstep, uniform, vec3 } from 'three/tsl';
 import { driftNormal } from './snow-optics.js';
-import { clamp, mix, noise, ROAD_EDGE, smooth } from './route.js';
+import { CHUNK_LENGTH, LANE_CENTER, clamp, mix, noise, ROAD_EDGE, smooth } from './route.js';
 
 const STEP = 0.2,
   CELLS = 40,
@@ -160,6 +160,7 @@ export class SnowSurface {
     this.height = height;
     this.pack = new Snowpack();
     this.meshes = new Map();
+    this.returnTiles = new Map();
     this.wheels = [];
     this.travel = [];
     this.blank = new THREE.DataTexture(new Uint8Array([255]), 1, 1, THREE.RedFormat);
@@ -218,7 +219,42 @@ export class SnowSurface {
     return base + Math.max(0, Math.min(depth * 0.65, depth + this.pack.offset(x, -s)));
   }
 
+  // A rescue can replace every tile in one frame. During the approach
+  // prepare one detached tile per GPU wait. Only cache terrain and snow
+  // depth here. Tracks, displacements and normals are applied on arrival.
+  prepareReturn(car) {
+    const lane = this.world.centerX(car.s) + LANE_CENTER;
+    const distance = Math.abs(car.x - lane);
+    // Include the extra half metre used for slope. The tile and its
+    // neighbours must already have the same outcrops as the road camera.
+    if (distance < TILE || distance + (RADIUS + 1) * TILE + 0.5 >= CHUNK_LENGTH ||
+        this.height(car.s, car.x) > this.world.waterLevel(car.s, car.x) + 1.5) {
+      this.returnTiles.clear();
+      return;
+    }
+    const cx = Math.floor(lane / TILE), cz = Math.floor(-car.s / TILE);
+    for (const [id, tile] of this.returnTiles) {
+      if (Math.max(Math.abs(tile.cx - cx), Math.abs(tile.cz - cz)) > RADIUS) this.returnTiles.delete(id);
+    }
+    for (let j = cz - RADIUS; j <= cz + RADIUS; j++) {
+      for (let i = cx - RADIUS; i <= cx + RADIUS; i++) {
+        const id = key(i, j);
+        if (this.meshes.has(id) || this.returnTiles.has(id)) continue;
+        this.returnTiles.set(id, this.buildTile(i, j));
+        return;
+      }
+    }
+  }
+
   tile(cx, cz) {
+    const id = key(cx, cz);
+    const tile = this.returnTiles.get(id) ?? this.buildTile(cx, cz);
+    this.returnTiles.delete(id);
+    this.scene.add(tile.mesh);
+    return tile;
+  }
+
+  buildTile(cx, cz) {
     const count = (CELLS + 1) ** 2,
       pos = new Float32Array(count * 3),
       shades = new Float32Array(count * 3);
@@ -247,7 +283,6 @@ export class SnowSurface {
     g.setIndex(new THREE.BufferAttribute(tileIndices, 1));
     const mesh = new THREE.Mesh(g, this.material);
     mesh.receiveShadow = true;
-    this.scene.add(mesh);
     return { mesh, cx, cz, base, depth };
   }
 
@@ -397,6 +432,7 @@ export class SnowSurface {
       this.release(mesh);
     }
     this.meshes.clear();
+    this.returnTiles.clear();
     this.wheels.length = 0;
     this.travel.length = 0;
     this.pack = new Snowpack();

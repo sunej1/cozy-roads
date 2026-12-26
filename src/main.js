@@ -711,8 +711,9 @@ async function frame(now) {
   const slot = mode === 'driving' && ui.lighting.value !== 'current' && ui.quality.value === 'cinematic'
     ? traceLighting?.takeFrameSlot() : null;
   if (slot) {
-    // The last frame can leave a shoreline crossing in progress. Prepare
-    // one more detached leaf patch while the GPU finishes that frame.
+    // A shoreline crossing may still be in progress. Prepare one more
+    // detached patch while the GPU finishes the previous frame.
+    if (!freecam && landscape.winter.value) landscape.snow.prepareReturn(car);
     if (!freecam && landscape.season === 'autumn') {
       landscape.seasonalGround.continueReturn(car, landscape.chunks);
     }
