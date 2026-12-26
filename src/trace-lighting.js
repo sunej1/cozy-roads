@@ -1504,15 +1504,23 @@ export function makeTraceLighting(renderer, scene, camera, landscape, requestFra
   let sampleIndex = 0;
   const background = temporal ? distantShading(renderer, scene, camera, landscape, true) : null;
   const atmosphere = beauty.contextNode;
-  const clearAir = temporal ? context({ ...atmosphere.getFlowContextData(), clearAir: true }) : null;
-  const clearDay = temporal ? context({ ...clearAir.getFlowContextData(), headlightsOff: true }) : null;
+  // A shower still attenuates reflections even when the fog marches
+  // are off. Specialize the water shader only for the active weather.
+  const clearAir = dryWeather => {
+    const data = { ...atmosphere.getFlowContextData(), clearAir: true, dryWeather };
+    return { night: context(data), day: context({ ...data, headlightsOff: true }) };
+  };
+  const dryAir = temporal ? clearAir(true) : null;
+  const rainAir = temporal ? clearAir(false) : null;
   const horizonContext = temporal ? context({ ...atmosphere.getFlowContextData(), distantTerrain: true }) : null;
   const draw = async (useCinematic, reset, generate, upscaling, vehicle) => {
     if (reset) sampleIndex = 0;
     // Omit the camera, sunlight and headlight fog marches from clear
     // WebGPU scene shaders. PassNode caches its merged context by version.
-    const air = !clearAir || landscape.weather.fog.value ? atmosphere
-      : landscape.weather.beam.value ? clearAir : clearDay;
+    const dry = !landscape.weather.fog.value && !landscape.weather.rain.value;
+    const clear = dry ? dryAir : rainAir;
+    const air = !clear || landscape.weather.fog.value ? atmosphere
+      : landscape.weather.beam.value ? clear.night : clear.day;
     if (beauty.contextNode !== air) {
       beauty.contextNode = air;
       beauty.needsUpdate = true;
@@ -1549,7 +1557,6 @@ export function makeTraceLighting(renderer, scene, camera, landscape, requestFra
     // With the headlamps on, leaf and reflective surfaces have more
     // divergent light paths. Keep the smaller daytime dispatch otherwise.
     const groupRays = method.value === 2 && landscape.weather.beam.value > 0;
-    const dry = !landscape.weather.fog.value && !landscape.weather.rain.value;
     // The first understory draw can stall Metal for hundreds of milliseconds
     // at a chunk crossing. Submit one active batch on the start screen even
     // if it's behind the camera. The GPU still clips offscreen triangles.
