@@ -93,7 +93,8 @@ function resetTime() {
   accumulator = 0;
   Object.assign(previousPose, car, { wheelTurn });
   recent.clear();
-  resetGeneration();
+  // A benchmark or camera cut must start with its own frame timings.
+  traceLighting?.resetHistory();
   nextUi = 0;
 }
 
@@ -332,14 +333,14 @@ function poseScene(blend) {
 }
 
 function applyLook() {
-  resetGeneration();
+  traceLighting?.resetHistory();
   document.body.dataset.look = ui.look.value;
   landscape.setLook(ui.look.value === 'cozy');
   needsRender = true;
 }
 
 function applyClimate(persist) {
-  resetGeneration();
+  traceLighting?.resetHistory();
   landscape.haze.value = Number(ui.haze.value !== 'off');
   landscape.weather.set(ui.fog.value === 'on', ui.rain.value === 'on');
   if (freecam && landscape.season !== ui.season.value) freecam.parkedGround = null;
@@ -450,6 +451,7 @@ function resize() {
   const pixelRatio = Math.min(window.devicePixelRatio || 1, 1.5) * (low ? 0.68 : 1);
   renderer.setPixelRatio(pixelRatio);
   renderer.setSize(width, height, false);
+  if (canvas.width !== drawingBuffer.x || canvas.height !== drawingBuffer.y) traceLighting?.resetHistory();
   renderer.getDrawingBufferSize(drawingBuffer);
   landscape.horizon.focal = drawingBuffer.y / (2 * Math.tan(THREE.MathUtils.degToRad(camera.fov / 2)));
   showResolution();
