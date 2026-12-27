@@ -196,7 +196,9 @@ export function followPlane(mirror, clock) {
   const lastEye = new THREE.Vector3(), lastRotation = new THREE.Quaternion();
   const capture = mirror.updateBefore.bind(mirror);
   const scissor = new THREE.Box2();
-  const footprint = lakeFootprint(scissor);
+  const approach = { step: 0 };
+  const footprint = lakeFootprint(scissor, approach);
+  let prepared = 0;
   let strips, capturedArea, waterScreen;
   let capturedAt = -Infinity, motionKey, lastKey, reuse = 0;
   mirror.updateBefore = frame => {
@@ -234,8 +236,12 @@ export function followPlane(mirror, clock) {
     // Keep the projection stable. Shrinking the viewport shifts
     // subpixel edges in the mirror, even with the same pixel centres.
     const painted = area && clipped && scissor.clone().expandByScalar(0.055);
-    const result = area ? captureLake(mirror, frame, capture, area, painted) : capture(frame);
+    // Widen once per approach step, never on a reused capture.
+    const step = area && !painted ? approach.step : 0;
+    const widen = step > prepared ? step / 3 : 0;
+    const result = area ? captureLake(mirror, frame, capture, area, painted, widen) : capture(frame);
     if (result === false) return false;
+    prepared = step ? Math.max(prepared, step) : 0;
     capturedArea = painted || area;
     mirrorView.value.copy(camera.matrixWorldInverse);
     mirrorClip.value.copy(camera.projectionMatrix);

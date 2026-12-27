@@ -206,13 +206,14 @@ export function terrainScreen() {
 // The far lake reads only screenUV.flipX() plus distortion and three
 // filter taps. Nearby lake rays also use the wave normals, while nearby
 // flowing water keeps the full mirror. Test every strip again before reusing a cropped capture.
-export function lakeFootprint(scissor) {
+export function lakeFootprint(scissor, approach) {
   const clip = new Matrix4(), frustum = new Frustum();
   const bounds = new Box3(), projected = new Box3();
   const area = new Box2(), identity = new Matrix4();
   const chunks = new WeakMap(), point = new Vector3();
   const prior = new Matrix4();
-  let reach, eyeY, padX, padW, margin, xScale, wScale, distantOnly;
+  const localDepth = TRACE_RADIUS + MOVING_TRACE_STEP + 2;
+  let reach, eyeY, padX, padW, margin, xScale, wScale, distantOnly, nearest;
   // A strip can span hundreds of metres behind the driver while only
   // its remote tip is visible. Refine that case in six-triangle groups.
   // The indexed water strips are static and already in world space.
@@ -244,7 +245,8 @@ export function lakeFootprint(scissor) {
     if (!(depth >= 362)) distantOnly = false;
     // Clip w is positive view depth. Keep 2 m beyond the traced
     // transition before relying on the screen-space fallback alone.
-    if (depth >= TRACE_RADIUS + MOVING_TRACE_STEP + 2) {
+    if (depth >= localDepth) {
+      nearest = Math.min(nearest, depth);
       bounds.union(projected.applyMatrix4(clip));
       return true;
     }
@@ -295,6 +297,7 @@ export function lakeFootprint(scissor) {
     frustum.setFromProjectionMatrix(clip, camera.coordinateSystem, camera.reversedDepth);
     bounds.makeEmpty();
     distantOnly = true;
+    nearest = Infinity;
     for (const mesh of strips.values()) {
       if (!mesh?.visible || mesh.material !== material || !camera.layers.test(mesh.layers)) continue;
       const geometry = mesh.geometry;
@@ -314,6 +317,10 @@ export function lakeFootprint(scissor) {
     // An empty box proves that the sphere test admitted a strip with
     // no visible water. Null still requests the full mirror when uncertain.
     if (bounds.isEmpty()) return matched ? area.makeEmpty() : null;
+    // A flowing strip can require the entire mirror as soon as it
+    // enters the local trace range. Allow two captures to prepare the
+    // missing scenery at roughly 8 m of travel per capture.
+    if (approach) approach.step = nearest < localDepth + 8 ? 2 : nearest < localDepth + 16 ? 1 : 0;
     if (scissor && distantOnly) {
       // With no fine ripples or current slopes the two long waves
       // contribute at most (.081, .089) * 1.33 * .28. Distortion and
@@ -354,12 +361,12 @@ function cropLakeProjection(matrix, target, rect) {
 // Three resets the viewport on setSize and then builds the oblique
 // clip plane. Apply the crop after each step. The same pixel centres
 // map to the same world rays, and the depth and w rows stay intact.
-export function captureLake(mirror, frame, capture, region, scissor) {
+export function captureLake(mirror, frame, capture, region, scissor, widen = 0) {
   const { scene, camera } = frame;
   const virtual = mirror.getVirtualCamera(camera);
   const target = mirror.getRenderTarget(virtual);
   const resize = target.setSize, before = scene.onBeforeRender;
-  const pipeline = scissor && frame.renderer?.drawingPipeline;
+  const pipeline = (scissor || widen) && frame.renderer?.drawingPipeline;
   const begin = pipeline?.begin;
   let cull;
   target.setSize = function (width, height, depth) {
@@ -374,11 +381,14 @@ export function captureLake(mirror, frame, capture, region, scissor) {
     before.call(this, renderer, world, eye, output);
     if (eye !== virtual || output !== target) return;
     // Distant water samples a smaller rectangle than the stable viewport.
-    // Three builds its CPU frustum in begin(). Restrict that frustum to
-    // the painted pixels, then restore the projection before rendering.
+    // Near the bank, widen the CPU frustum briefly to prepare objects
+    // before the next full reflection. Three builds it in begin(). Keep
+    // the raster projection and viewport unchanged in both cases.
     if (begin) {
       cull = eye.projectionMatrix.clone();
-      cropLakeProjection(cull, target, target.scissor);
+      const rect = scissor ? target.scissor : target.viewport.clone().lerp(
+        target.viewport.clone().set(0, 0, target.width, target.height), widen);
+      cropLakeProjection(cull, target, rect);
       pipeline.begin = function (camera, context) {
         if (camera !== virtual) return begin.call(this, camera, context);
         const original = camera.projectionMatrix;

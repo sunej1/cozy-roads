@@ -393,6 +393,44 @@ test('lake viewport preserves projected texels, clip depth and renderer callback
   assert.deepEqual(target.viewport.toArray(), [0, 0, 1103, 717]);
 });
 
+test('approaching a lake prepares two wider views without moving a reflection texel', () => {
+  const camera = new PerspectiveCamera(60, 1.5, 0.25, 16800);
+  camera.coordinateSystem = WebGPUCoordinateSystem;
+  camera.updateProjectionMatrix();
+  const scene = new Scene(), virtual = camera.clone(), target = new RenderTarget();
+  const lake = new Mesh(), clock = { value: 0 };
+  lake.geometry.setAttribute('position', new Float32BufferAttribute([-9,-3,-100, 8,-3,-100, 6,-3,-102], 3));
+  lake.geometry.setIndex([0, 1, 2]);
+  const pipeline = { begin: eye => eye.projectionMatrix.elements[0] };
+  const renderer = { drawingPipeline: pipeline, domElement: { width: 2205, height: 1434 } };
+  const widths = [];
+  const mirror = {
+    getVirtualCamera: () => virtual, getRenderTarget: () => target,
+    updateBefore() {
+      target.setSize(1103, 717);
+      virtual.projectionMatrix.copy(camera.projectionMatrix);
+      scene.onBeforeRender(renderer, scene, virtual, target);
+      const focal = camera.projectionMatrix.elements[0] * target.width;
+      const width = target.viewport.width;
+      const extra = focal / pipeline.begin(virtual) - width;
+      assert.ok(Math.abs(focal / virtual.projectionMatrix.elements[0] - width) < 1e-9);
+      widths.push(3 * extra / (target.width - width));
+      this.hasOutput = true;
+    },
+  };
+  const { setMotion } = followPlane(mirror, clock);
+  setMotion('day', [lake]);
+  for (const z of [0, -6, -6, -14, -14, -10, -14, 0, -6]) {
+    camera.position.z = z;
+    camera.updateMatrixWorld();
+    clock.value++;
+    mirror.updateBefore({ scene, camera, material: lake.material, renderer });
+  }
+  const expected = [0, 1, 0, 2, 0, 0, 0, 0, 1];
+  assert.equal(widths.length, expected.length);
+  widths.forEach((width, i) => assert.ok(Math.abs(width - expected[i]) < 1e-9));
+});
+
 test('only mirror culling uses the scissor and restores the camera even if projection fails', () => {
   const camera = new PerspectiveCamera(), virtual = camera.clone(), scene = new Scene();
   const target = new RenderTarget(), matrix = virtual.projectionMatrix;
