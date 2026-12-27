@@ -99,6 +99,21 @@ Apply the cap in the test harness only. At the start of a visible driving animat
 
 Log the scene input size and GPU performance state alongside the two frame rates. A cap can delay resolution recovery because the input controller includes the wait between frames. Compare the same positions and check for repeated frames, long gaps and lower input detail. A clock change can affect both averages and lows, so avoid attributing differences to pacing alone.
 
+### M2 results for the 40 FPS experiment
+
+The four runs on `f5b25ab` used the pacing build with the deadline replaced in the test harness. Disable the trial entirely for uncapped runs. For this comparison lock the input to 1456 × 947 in both modes. Keep the output at 2205 × 1434, the ray grid at 140 × 91 and frame generation off. Count main scene starts separately from headless Chrome compositor swaps. Each run spent about 84 seconds off road. Positions matched at the sampled simulation ticks.
+
+| Run | Setting | Mean game FPS | Lowest game FPS¹ | Lowest browser FPS¹ | Browser gaps over 50 ms | GPU state at browser low |
+| --- | --- | ---: | ---: | ---: | ---: | --- |
+| 1 | 40 FPS | 39.76 | 35.17 | 34.96 | 2 | P8 |
+| 2 | Uncapped | 39.53 | 28.08 | 27.97 | 3 | P5 |
+| 3 | Uncapped | 37.52 | 27.99 | 27.89 | 6 | P5 |
+| 4 | 40 FPS | 36.20 | 28.52 | 28.61 | 8 | P5 |
+
+¹ Lowest rate over 30 consecutive intervals. These measurements exclude screen refresh timing and input latency.
+
+The GPU stayed at its highest observed state throughout the first run. On the three warm runs, the lowest browser rate occurred at 64.7–65.0 seconds near stations 4413–4419 m. The 40 FPS cap missed the 30 FPS target there and did not consistently reduce long gaps. The difference in GPU state makes the first run a poor estimate of sustained speed.
+
 ### Test the 30 ms deadline with GPU idle correction
 
 Run `npm run dev -- --mode pacing` for a separate local trial. For production timings, build with `npm run build -- --mode pacing --outDir node_modules/.cache/pace-preview` and start `npm run preview -- --outDir node_modules/.cache/pace-preview`. Keep the regular build in a separate directory. Use `?lighting=hybrid&upscale=fsr1-aa` with frame generation off. Only the pacing build limits interactive driving. Ordinary builds stay uncapped.
