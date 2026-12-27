@@ -150,6 +150,18 @@ Use the [summer meadow](#summer-meadow-detail-check) and [spring night](#dense-s
 
 For cache profiling, drive summer night for 100 seconds. Count new entries inside the renderer backend's `get` on a cache miss. Record the start and duration of insertions longer than 1 ms. In a separate count, group newly initialized render bindings by material and count sampler entries, excluding sampled textures. Compare with the longest browser swap intervals on the same clock. Fewer allocations can shift a stall to a later turn. Check all 100 seconds, then repeat without those counters.
 
+### Distant grass and steep banks
+
+On the same summer night route, count distinct distant grass plantings and new sampler entries in a fresh renderer. Compare a second run with page reuse disabled. For a deterministic check, replay the same positions over sloped terrain. Compare all transforms, colors, draw counts and bounds after a step and after a jump. Cancel a partially planted page and check that the next visible page has all nine tiles.
+
+The M2 runs saw 222 distinct plantings each. Reusing detached meshes reduced new distant grass sampler entries from 3,328 to 1,443. A 17.4 ms insertion still occurred at 77.3 seconds. The GPU speed and input sizes differed between runs, so these counts alone cannot establish an FPS gain.
+
+Run `node --test test/motion-rendering.test.js` for the terrain mask. On the hillside drive log invalidations from `mask.valid` separately from captures. A turn, a camera cut, elapsed time or travel can force a capture on the same frame. Check for stale terrain at 86–88 seconds and for an unobstructed view through gaps in a ridge.
+
+With 1456 × 947 input and the GPU at P8 in both 100-second runs, checking the two triangle planes over the camera footprint reduced mask invalidations from 51 to 3 and captures from 398 to 372. Consecutive captures fell from 16 to zero. Both runs averaged 32.26 browser FPS. The longest gap increased from 53.57 to 58.91 ms.
+
+In the separate 31 ms pacing build at `ece8035`, the 16 dry routes covered 467 seconds including 352 off road. At 2205 × 1434 output with Combined lighting, FSR 1 Stabilized and frame generation off, the browser averaged 32.27 FPS. The slowest 30 intervals measured 31.58 FPS for game renders and 31.47 FPS for browser swaps. One swap gap exceeded 50 ms (59.86 ms at 76.9 seconds on summer night). The scene stayed at 1456 × 947. P8 dominated every GPU sample. This headless run leaves sustained display timing under thermal load unverified.
+
 ## Dense spring meadow check
 
 Use seed `83472`, start `0`, spring at night, dry weather, Wayfarer, Cinematic, Combined, FSR 1 Stabilized and frame generation off. Begin the drive from rest. Use the same 120 Hz tick convention and continuous throttle as the summer night check. Let rendering run in real time.
