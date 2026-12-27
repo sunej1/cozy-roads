@@ -1,5 +1,5 @@
 import * as THREE from 'three/webgpu';
-import { cameraPosition, diffuseColor, dot, float, Fn, If, instanceColor, interleavedGradientNoise, mat3, materialReference, materialColor, modelWorldMatrix, normalLocal, normalViewGeometry, positionGeometry, positionLocal, positionPrevious, positionWorld, referenceAttribute, renderGroup, screenCoordinate, smoothstep, subBuild, transformNormal, uniform, uv, varying, varyingProperty, vec2, vec3, vec4 } from 'three/tsl';
+import { attribute, cameraPosition, diffuseColor, dot, float, Fn, If, instanceColor, interleavedGradientNoise, mat3, materialReference, materialColor, modelWorldMatrix, normalLocal, normalViewGeometry, positionGeometry, positionLocal, positionPrevious, positionWorld, referenceAttribute, renderGroup, screenCoordinate, smoothstep, subBuild, transformNormal, uniform, uv, varying, varyingProperty, vec2, vec3, vec4, vertexColor } from 'three/tsl';
 import { mergeGeometries } from 'three/addons/utils/BufferGeometryUtils.js';
 import { randomFor } from './route.js';
 
@@ -17,7 +17,7 @@ export const grassMaterial = new THREE.MeshStandardNodeMaterial({
   roughness: 0.95, alphaTest: 0.24, alphaToCoverage: true, side: THREE.DoubleSide,
 });
 export const bladeMaterial = new THREE.MeshStandardNodeMaterial({
-  roughness: 0.96, vertexColors: true, side: THREE.DoubleSide,
+  roughness: 0.96, side: THREE.DoubleSide,
 });
 // Both sides of a foliage card represent the same outward-facing canopy.
 bladeMaterial.normalNode = grassMaterial.normalNode = coniferMaterial.normalNode = normalViewGeometry;
@@ -176,7 +176,21 @@ export function pressedBladeNormal(normal, bend = vec4(0, blade.x, 0, blade.y)) 
 }
 
 const bladeColor = materialColor.rgb.mul(blade.z);
-bladeMaterial.colorNode = vec4(bladeColor, materialColor.a);
+// A tuft has one tint for all three vertices of each triangle. Multiplying
+// it into the RGB blade colors here saves a second interpolated color.
+// Three still applies instanceColor to the diffuse material in the fragment.
+const bladePosition = bladeMaterial.setupPosition;
+const combineBladeTint = ({ object, geometry }) =>
+  object.instanceColor && geometry.getAttribute('color')?.itemSize === 3;
+bladeMaterial.setupPosition = function (builder) {
+  const position = bladePosition.call(this, builder);
+  if (combineBladeTint(builder)) instanceColor.mulAssign(attribute('color', 'vec3'));
+  return position;
+};
+bladeMaterial.colorNode = Fn((_, builder) => {
+  const base = vec4(bladeColor, materialColor.a);
+  return combineBladeTint(builder) ? base : base.mul(vertexColor());
+})();
 // The grass cards have two rows. Derive their tint here to leave room for velocity attributes.
 const cardShade = varying(positionGeometry.y.greaterThan(0).select(1.16, 0.88));
 grassMaterial.colorNode = vec4(bladeColor.mul(cardShade), materialColor.a);

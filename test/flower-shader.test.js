@@ -66,6 +66,12 @@ test('traced plants use one instance matrix and retain normal, wind and colour i
       const shader = builder.vertexShader;
       if (material !== coniferMaterial) assert.match(shader, /sin\(/, 'wind still deforms the plant');
       if (!flower) assert.match(shader, /vInstanceColor = /);
+      if (material === bladeMaterial) {
+        assert.equal(geometry.getAttribute('color').itemSize, 3);
+        assert.match(shader, /vInstanceColor = \( varyings\.vInstanceColor \* color \)/, mode);
+        assert.doesNotMatch(shader, /vec4<f32>\( color, 1\.0 \)/, mode);
+        assert.match(builder.fragmentShader, /vec4<f32>\( vInstanceColor, 1\.0 \)/, mode);
+      }
       if (mode === 'camera') {
         const attributes = builder.getAttributesArray();
         assert.equal(attributes.filter(a => a.type === 'vec4').length, 4, 'one matrix');
