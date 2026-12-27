@@ -1,5 +1,5 @@
 import * as THREE from 'three/webgpu';
-import { cameraPosition, diffuseColor, dot, float, Fn, If, interleavedGradientNoise, materialReference, materialColor, modelWorldMatrix, normalLocal, normalViewGeometry, positionGeometry, positionLocal, positionPrevious, positionWorld, referenceAttribute, renderGroup, screenCoordinate, smoothstep, uniform, uv, varying, varyingProperty, vec2, vec3, vec4 } from 'three/tsl';
+import { cameraPosition, diffuseColor, dot, float, Fn, If, interleavedGradientNoise, mat3, materialReference, materialColor, modelWorldMatrix, normalLocal, normalViewGeometry, positionGeometry, positionLocal, positionPrevious, positionWorld, referenceAttribute, renderGroup, screenCoordinate, smoothstep, subBuild, uniform, uv, varying, varyingProperty, vec2, vec3, vec4 } from 'three/tsl';
 import { mergeGeometries } from 'three/addons/utils/BufferGeometryUtils.js';
 import { randomFor } from './route.js';
 
@@ -78,6 +78,25 @@ export const rootedPosition = Fn(([point], builder) => {
 const plantMatrix = referenceAttribute('instanceMatrix', 'mat4');
 const plantRoot = plantMatrix.element(3);
 const plantUp = plantMatrix.element(1).xyz;
+
+// Meadow.sampleCell plants flowers with rotation and a single positive scale.
+// Normalizing the rotated normal cancels that scale, even on tilted stems.
+// Reuse the wind shader's matrix. The traced camera reprojects the drawn
+// position, so it never needs a second stream of last frame's transforms.
+const standardFlowerPosition = flowerMaterial.setupPosition;
+flowerMaterial.setupPosition = function (builder) {
+  const { object, context, renderer } = builder;
+  if (!renderer.backend.isWebGPUBackend || !context.traceReflection || context.distantTerrain ||
+      !this.userData.cameraOnlyMotion || !builder.needsPreviousData() || this.isShadowPassMaterial ||
+      !object.isInstancedMesh || object.instanceColor || !this.positionNode) {
+    return standardFlowerPosition.call(this, builder);
+  }
+  positionLocal.assign(plantMatrix.mul(positionLocal).xyz);
+  normalLocal.assign(mat3(plantMatrix).mul(normalLocal).normalize());
+  positionLocal.assign(subBuild(this.positionNode, 'POSITION', 'vec3'));
+  return positionLocal;
+};
+
 export const CROWN_SWAY = 0.55;
 export const prevailingWind = new THREE.Vector2(0.84, -0.54).normalize();
 const windDirection = vec2(prevailingWind.x, prevailingWind.y);

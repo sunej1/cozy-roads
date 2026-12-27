@@ -1,0 +1,59 @@
+import assert from 'node:assert/strict';
+import test from 'node:test';
+import { InstancedMesh, Matrix3, Matrix4, PerspectiveCamera, Scene, Vector3, WebGPURenderer, WGSLNodeBuilder } from 'three/webgpu';
+import { context, float, mrt, vec4 } from 'three/tsl';
+import { applyMeadowWind, flowerMaterial } from '../src/forest.js';
+import { Meadow } from '../src/meadow.js';
+import { wildflower } from '../src/wildflowers.js';
+
+test('uniform scale preserves the normal of each planted flower on the summer turn', () => {
+  const world = { seed: 83472, centerX: () => 0, turnoutWidth: () => 0, section: () => ({ x: 0 }) };
+  const meadow = new Meadow(new Scene(), world, (s, x) => 30 + 0.1 * x);
+  const cell = meadow.plant(4, 276, false);
+  const matrix = new Matrix4(), normalMatrix = new Matrix3();
+  const standard = new Vector3(), rotated = new Vector3();
+  assert.equal(cell.flowers.length, 3);
+  for (const group of cell.flowers) {
+    for (let i = 0; i < group.count; i++) {
+      group.getMatrixAt(i, matrix);
+      normalMatrix.getNormalMatrix(matrix);
+      for (const geometry of Object.values(group.userData.flower)) {
+        const { normal } = geometry.attributes;
+        // Exercise a different stem or petal normal on each tilted instance.
+        rotated.fromBufferAttribute(normal, i % normal.count);
+        standard.copy(rotated).applyNormalMatrix(normalMatrix);
+        rotated.transformDirection(matrix);
+        assert.ok(rotated.distanceTo(standard) < 1e-6);
+      }
+    }
+  }
+  meadow.remove(cell);
+});
+
+test('only the traced camera shares one flower matrix with wind and skips instance history', () => {
+  applyMeadowWind({ plantPressure: () => float(0.35) }, { coverAt: () => float(0.15) });
+  const renderer = new WebGPURenderer({ canvas: { width: 1, height: 1 } });
+  // Build WGSL on the CPU without creating a GPU device or allocating bindings.
+  renderer._bindings = { getSharedBindGroup: group => group };
+  const mesh = new InstancedMesh(wildflower('lupine'), flowerMaterial, 1);
+  for (const mode of ['camera', 'moving', 'ordinary', 'mirror', 'distant']) {
+    flowerMaterial.userData.cameraOnlyMotion = mode !== 'moving';
+    renderer.setMRT(mode === 'mirror' ? null : mrt({ velocity: vec4(0) }));
+    renderer.contextNode = context({ traceReflection: mode !== 'ordinary', distantTerrain: mode === 'distant' });
+    const builder = new WGSLNodeBuilder(mesh, renderer);
+    builder.camera = new PerspectiveCamera();
+    builder.scene = new Scene();
+    builder.build();
+    const shader = builder.vertexShader;
+    assert.match(shader, /sin\(/, 'wind still deforms the plant');
+    if (mode === 'camera') {
+      assert.equal(builder.getAttributesArray().length, 7, 'position, normal, color and one matrix');
+      assert.doesNotMatch(shader, /tsl_inverse_mat3/);
+      assert.equal(builder.updateAfterNodes.length, 0, 'no per-frame instance copy');
+    } else {
+      assert.match(shader, /tsl_inverse_mat3/, mode);
+    }
+  }
+  mesh.geometry.dispose();
+  mesh.dispose();
+});
