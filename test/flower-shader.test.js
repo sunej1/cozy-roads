@@ -1,8 +1,8 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { InstancedMesh, Matrix3, Matrix4, PerspectiveCamera, Scene, Vector3, WebGPURenderer, WGSLNodeBuilder } from 'three/webgpu';
+import { Color, InstancedMesh, Matrix3, Matrix4, PerspectiveCamera, Scene, Vector3, WebGPURenderer, WGSLNodeBuilder } from 'three/webgpu';
 import { context, float, mrt, vec4 } from 'three/tsl';
-import { applyMeadowWind, flowerMaterial } from '../src/forest.js';
+import { applyMeadowWind, bladeMaterial, flowerMaterial, grassMaterial, grassTuft } from '../src/forest.js';
 import { Meadow } from '../src/meadow.js';
 import { wildflower } from '../src/wildflowers.js';
 
@@ -30,30 +30,36 @@ test('uniform scale preserves the normal of each planted flower on the summer tu
   meadow.remove(cell);
 });
 
-test('only the traced camera shares one flower matrix with wind and skips instance history', () => {
+test('traced meadow motion shares wind transforms without changing grass normals or instance colour', () => {
   applyMeadowWind({ plantPressure: () => float(0.35) }, { coverAt: () => float(0.15) });
   const renderer = new WebGPURenderer({ canvas: { width: 1, height: 1 } });
   // Build WGSL on the CPU without creating a GPU device or allocating bindings.
   renderer._bindings = { getSharedBindGroup: group => group };
-  const mesh = new InstancedMesh(wildflower('lupine'), flowerMaterial, 1);
-  for (const mode of ['camera', 'moving', 'ordinary', 'mirror', 'distant']) {
-    flowerMaterial.userData.cameraOnlyMotion = mode !== 'moving';
-    renderer.setMRT(mode === 'mirror' ? null : mrt({ velocity: vec4(0) }));
-    renderer.contextNode = context({ traceReflection: mode !== 'ordinary', distantTerrain: mode === 'distant' });
-    const builder = new WGSLNodeBuilder(mesh, renderer);
-    builder.camera = new PerspectiveCamera();
-    builder.scene = new Scene();
-    builder.build();
-    const shader = builder.vertexShader;
-    assert.match(shader, /sin\(/, 'wind still deforms the plant');
-    if (mode === 'camera') {
-      assert.equal(builder.getAttributesArray().length, 7, 'position, normal, color and one matrix');
-      assert.doesNotMatch(shader, /tsl_inverse_mat3/);
-      assert.equal(builder.updateAfterNodes.length, 0, 'no per-frame instance copy');
-    } else {
-      assert.match(shader, /tsl_inverse_mat3/, mode);
+  for (const material of [flowerMaterial, grassMaterial, bladeMaterial]) {
+    const flower = material === flowerMaterial;
+    const geometry = material === grassMaterial ? grassTuft() : wildflower('lupine');
+    const mesh = new InstancedMesh(geometry, material, 1);
+    if (!flower) mesh.setColorAt(0, new Color());
+    for (const mode of ['camera', 'moving', 'ordinary', 'mirror', 'distant']) {
+      material.userData.cameraOnlyMotion = mode !== 'moving';
+      renderer.setMRT(mode === 'mirror' ? null : mrt({ velocity: vec4(0) }));
+      renderer.contextNode = context({ traceReflection: mode !== 'ordinary', distantTerrain: mode === 'distant' });
+      const builder = new WGSLNodeBuilder(mesh, renderer);
+      builder.camera = new PerspectiveCamera();
+      builder.scene = new Scene();
+      builder.build();
+      const shader = builder.vertexShader;
+      assert.match(shader, /sin\(/, 'wind still deforms the plant');
+      if (!flower) assert.match(shader, /vInstanceColor = /);
+      if (mode === 'camera') {
+        const attributes = builder.getAttributesArray();
+        assert.equal(attributes.filter(a => a.type === 'vec4').length, 4, 'one matrix');
+        assert.equal(builder.updateAfterNodes.length, 0, 'no per-frame instance copy');
+      }
+      if (flower && mode === 'camera') assert.doesNotMatch(shader, /tsl_inverse_mat3/);
+      else assert.match(shader, /tsl_inverse_mat3/, mode);
     }
+    geometry.dispose();
+    mesh.dispose();
   }
-  mesh.geometry.dispose();
-  mesh.dispose();
 });

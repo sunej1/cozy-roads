@@ -1,5 +1,5 @@
 import * as THREE from 'three/webgpu';
-import { cameraPosition, diffuseColor, dot, float, Fn, If, interleavedGradientNoise, mat3, materialReference, materialColor, modelWorldMatrix, normalLocal, normalViewGeometry, positionGeometry, positionLocal, positionPrevious, positionWorld, referenceAttribute, renderGroup, screenCoordinate, smoothstep, subBuild, uniform, uv, varying, varyingProperty, vec2, vec3, vec4 } from 'three/tsl';
+import { cameraPosition, diffuseColor, dot, float, Fn, If, instanceColor, interleavedGradientNoise, mat3, materialReference, materialColor, modelWorldMatrix, normalLocal, normalViewGeometry, positionGeometry, positionLocal, positionPrevious, positionWorld, referenceAttribute, renderGroup, screenCoordinate, smoothstep, subBuild, transformNormal, uniform, uv, varying, varyingProperty, vec2, vec3, vec4 } from 'three/tsl';
 import { mergeGeometries } from 'three/addons/utils/BufferGeometryUtils.js';
 import { randomFor } from './route.js';
 
@@ -79,23 +79,28 @@ const plantMatrix = referenceAttribute('instanceMatrix', 'mat4');
 const plantRoot = plantMatrix.element(3);
 const plantUp = plantMatrix.element(1).xyz;
 
-// Meadow.sampleCell plants flowers with rotation and a single positive scale.
-// Normalizing the rotated normal cancels that scale, even on tilted stems.
-// Reuse the wind shader's matrix. The traced camera reprojects the drawn
-// position, so it never needs a second stream of last frame's transforms.
-const standardFlowerPosition = flowerMaterial.setupPosition;
-flowerMaterial.setupPosition = function (builder) {
-  const { object, context, renderer } = builder;
-  if (!renderer.backend.isWebGPUBackend || !context.traceReflection || context.distantTerrain ||
-      !this.userData.cameraOnlyMotion || !builder.needsPreviousData() || this.isShadowPassMaterial ||
-      !object.isInstancedMesh || object.instanceColor || !this.positionNode) {
-    return standardFlowerPosition.call(this, builder);
-  }
-  positionLocal.assign(plantMatrix.mul(positionLocal).xyz);
-  normalLocal.assign(mat3(plantMatrix).mul(normalLocal).normalize());
-  positionLocal.assign(subBuild(this.positionNode, 'POSITION', 'vec3'));
-  return positionLocal;
-};
+// The traced camera reprojects the drawn position. Reuse the wind
+// shader's matrix instead of copying an unused previous transform and
+// binding the current one twice. Mirrors retain Three's regular path.
+for (const material of [flowerMaterial, bladeMaterial, grassMaterial]) {
+  const standard = material.setupPosition;
+  material.setupPosition = function (builder) {
+    const { object, context, renderer } = builder;
+    const flower = this === flowerMaterial;
+    if (!renderer.backend.isWebGPUBackend || !context.traceReflection || context.distantTerrain ||
+        !this.userData.cameraOnlyMotion || !builder.needsPreviousData() || this.isShadowPassMaterial ||
+        !object.isInstancedMesh || !this.positionNode || (flower ? object.instanceColor : !object.instanceColor)) {
+      return standard.call(this, builder);
+    }
+    positionLocal.assign(plantMatrix.mul(positionLocal).xyz);
+    // Flower scale is uniform and cancels in normalization. Grass fits
+    // the hillside and needs the full inverse transpose, even when still.
+    normalLocal.assign(flower ? mat3(plantMatrix).mul(normalLocal).normalize() : transformNormal(normalLocal, plantMatrix));
+    if (!flower) instanceColor.assign(referenceAttribute('instanceColor', 'vec3'));
+    positionLocal.assign(subBuild(this.positionNode, 'POSITION', 'vec3'));
+    return positionLocal;
+  };
+}
 
 export const CROWN_SWAY = 0.55;
 export const prevailingWind = new THREE.Vector2(0.84, -0.54).normalize();
