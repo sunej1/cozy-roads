@@ -474,6 +474,42 @@ test('only mirror culling uses the scissor and restores the camera even if proje
   }
 });
 
+test('a high bank outside the near plane keeps the backdrop until the camera approaches the slope', () => {
+  const camera = new PerspectiveCamera(59, 2205 / 1434, 0.25, 16800);
+  const mask = terrainMask(), chunks = new Map();
+  for (let id = -1; id <= 4; id++) {
+    const position = [];
+    for (let row = 0; row <= CHUNK_LENGTH; row += TERRAIN_STEP) {
+      const z = -(id * CHUNK_LENGTH + row);
+      for (const lateral of TERRAIN_COLUMNS) {
+        const x = lateral + 0.25 * z;
+        position.push(x, 0.4 * x - 0.3 * z, z);
+      }
+    }
+    chunks.set(id + ':0', { id, tile: { position }, chunk: { visible: true }, groundMesh: { visible: true } });
+  }
+  camera.position.set(0, 2, -0.5);
+  assert.ok(mask.update(chunks, camera, 1631, 1061));
+  // Maximum height in the square is 0.85 m. The corner of the
+  // source cell is higher. Moving a metre uphill crosses the limit.
+  assert.ok(mask.valid(chunks, new Vector3(0, 1.9, -0.5)));
+  assert.ok(!mask.valid(chunks, new Vector3(1, 2, -0.5)));
+  assert.ok(!mask.valid(chunks, new Vector3(0, 1.9, -1.5)));
+  // A spike on either side of the diagonal must still invalidate the mask.
+  const p = chunks.get('0:0').tile.position;
+  const a = 3 * TERRAIN_COLUMNS.indexOf(300), d = a + 3 * (TERRAIN_COLUMNS.length + 1);
+  const eye = new Vector3((p[a] + p[d]) / 2, (p[a + 1] + p[d + 1]) / 2 + 2, -TERRAIN_STEP / 2);
+  assert.ok(mask.valid(chunks, eye));
+  for (const index of [a, d]) {
+    const y = p[index + 1];
+    p[index + 1] = y + 20;
+    assert.ok(!mask.valid(chunks, eye));
+    p[index + 1] = y;
+  }
+  mask.mesh.geometry.dispose();
+  mask.mesh.material.dispose();
+});
+
 test('cached terrain blocks only complete foreground ridges and retains an open notch during camera travel', () => {
   const camera = new PerspectiveCamera(59, 2205/1434, 0.25, 16800);
   camera.zoom = 1/1.12;

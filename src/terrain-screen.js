@@ -13,6 +13,17 @@ const slopeScale = half / 3;
 const rows = CHUNK_LENGTH / TERRAIN_STEP + 1;
 const bankStep = 32, bankRange = 384;
 
+// Vertices a and b have the same z. Bound the triangle's plane over
+// the 2 m square around the camera. Its highest corner is one metre
+// uphill on each axis from the centre. Keep an extra centimetre of
+// clearance for rounding.
+function clearsEye(p, a, b, c, eye) {
+  const dx = (p[b + 1] - p[a + 1]) / (p[b] - p[a]);
+  const dz = (p[c + 1] - p[a + 1] - dx * (p[c] - p[a])) / (p[c + 2] - p[a + 2]);
+  const y = p[a + 1] + dx * (eye.x - p[a]) + dz * (eye.z - p[a + 2]);
+  return y + Math.abs(dx) + Math.abs(dz) < eye.y - 1.01;
+}
+
 // During reprojection the eye moves at most 5 m. Keep the mask at
 // least 110 m behind its blockers, away from the nearest terrain allowed
 // in the background texture. Use only the forward, contiguous main strip.
@@ -38,8 +49,8 @@ export function terrainMask() {
     for (const entry of strip) {
       if (chunks.get(entry.id + ':0') !== entry || !entry.chunk.visible || !entry.groundMesh.visible) return false;
     }
-    // Keep the entire near plane above the terrain. Use both endpoints
-    // of every segment in the two rows containing a possible near pixel.
+    // A high corner of a wide terrain cell can be several metres
+    // outside the near plane. Check both faces before rejecting it.
     const s = -eye.z;
     for (let id = Math.floor((s - 1) / CHUNK_LENGTH); id <= Math.floor((s + 1) / CHUNK_LENGTH); id++) {
       const entry = chunks.get(id + ':0');
@@ -52,7 +63,10 @@ export function terrainMask() {
         for (let k = a; k < a + stride - 3; k += 3) {
           if (Math.max(p[k + 3], p[k + stride + 3]) < eye.x - 1) continue;
           if (Math.min(p[k], p[k+stride]) > eye.x + 1) break;
-          if (Math.max(p[k + 1], p[k + 4], p[k + stride + 1], p[k + stride + 4]) > eye.y - 1) return false;
+          const next = k + stride;
+          if (Math.max(p[k + 1], p[k + 4], p[next + 1], p[next + 4]) <= eye.y - 1) continue;
+          // Match the diagonal in buildTerrain, including sheared rows on turns.
+          if (!clearsEye(p, k, k + 3, next, eye) || !clearsEye(p, next + 3, next, k + 3, eye)) return false;
         }
       }
     }
