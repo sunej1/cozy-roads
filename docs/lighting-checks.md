@@ -128,6 +128,20 @@ Near a deep-water return the trial can use a callback that would otherwise be sk
 
 Use the [full seasonal run](#full-seasonal-run) and the five night repeats. Record the percentage of each drive spent at 1306 × 849. Watch for an unnecessary drop in winter day, winter dusk or autumn night. A lower average frame rate is expected on easy roads. Compare the slowest 30 intervals, single-frame gaps over 50 ms and the grass in motion before deciding whether the pacing helps.
 
+### M2 results for the 31 ms trial
+
+These are headless Chromium runs on the M2 at 2205 × 1434, Combined, Cinematic, FSR 1 Stabilized, 140 × 91 rays and no generated frames. The control changed the driving deadline to 31 ms in the harness. The other runs used the pacing build at `bb7f282`. Each row covers a separate session. The two scene inputs were 1456 × 947 and 1306 × 849.
+
+| Routes | Require a busy slot | Mean browser FPS | Lowest game FPS¹ | Lowest browser FPS¹ | Browser gaps over 50 ms | Time at smaller input | GPU samples at P8 |
+| --- | --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| 16 dry routes | No | 32.27 | 31.73 | 31.48 | 1 | 44.97% | 470/470 |
+| 16 dry routes | Yes | 32.27 | 31.73 | 31.41 | 4 | 0% | 440/469 |
+| Five night repeats | Yes | 32.26 | 31.46 | 31.25 | 3 | 25.51% | 203/341 |
+
+¹ Lowest rate over 30 consecutive intervals. The game column counts starts of the main scene pass. The browser column measures compositor swaps. Neither establishes physical display timing.
+
+The slot check kept the larger input throughout the seasonal run. Both guarded sessions still had a long gap near the summer night hillside, with a maximum of 58.87 ms in the seasonal run and 60.00 ms in the repeats. The fourth and fifth night drives switched to the smaller input about 7.6 and 27 seconds into the drive respectively. The GPU spent 58 of 341 sampled seconds at P5 on the repeats. The different clock histories limit comparisons of the gap counts. Check the summer turn again after warming the GPU and measure visible fullscreen separately.
+
 ## Meadow streaming and frame gaps
 
 Run `node --test test/meadow-impostor.test.js test/distant-shading.test.js`. When a near grass patch leaves the ring, its mesh can be reused during a one-cell step at the same quality. Compare the first `planted` transforms and colors against a newly planted patch. A hidden patch may retain the trimmed draw count from when it was last visible. Check its full bounds and compare the count when it reappears.
