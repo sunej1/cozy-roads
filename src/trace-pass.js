@@ -5,15 +5,16 @@ import { atomicAdd, Fn, If, globalId, localId, texture, textureStore, uint, unif
 // A finished full-resolution pixel has alpha one. Upsampling stores
 // negative view Z instead. A cleared texel has neither. Check the half
 // floats before an incomplete tile can enter the bloom or history buffers.
-export function incompleteRows(data, width, full) {
+export function incompleteRows(data, width, full, pitch = width * 4) {
   const result = [];
-  const stride = width*4;
-  for (let row = 0; row < data.length; row += stride) {
-    for (let i = row; i < row+stride; i += 4) {
+  // Pitch counts half floats, including any WebGPU row padding.
+  for (let row = 0; row < data.length; row += pitch) {
+    const end = row + width * 4;
+    for (let i = row; i < end; i += 4) {
       const a = data[i+3];
       if ((full ? a !== 0x3c00 : a <= 0x8000 || a >= 0xfc00) ||
           (data[i]&0x7c00) === 0x7c00 || (data[i+1]&0x7c00) === 0x7c00 || (data[i+2]&0x7c00) === 0x7c00) {
-        result.push(row/stride);
+        result.push(row / pitch);
         break;
       }
     }
@@ -100,6 +101,35 @@ export function makeTracePass(node, scale = 1, motionSample = null, classify = n
   // longer bands here without increasing the stationary GPU workload.
   const maxMotionPixels = 32768;
   let motionBudget = maxMotionPixels, cleanMotionFrames = 0, checking = false;
+  // Only one motion check can be pending. Reuse its staging buffer and
+  // inspect the padded RGBA16F rows directly while the buffer is mapped.
+  let readback, readDevice, confirmMotion = false;
+  async function checkMotion(renderer, width, height) {
+    const backend = renderer.backend;
+    const source = backend.isWebGPUBackend && backend.get(target.texture).texture;
+    if (source?.format !== 'rgba16float') {
+      const pixels = await renderer.readRenderTargetPixelsAsync(target, 0, 0, width, height);
+      return incompleteRows(pixels, width, false);
+    }
+    const { device } = backend;
+    const bytesPerRow = Math.ceil(width * 8 / 256) * 256;
+    const size = bytesPerRow * height;
+    if (!readback || device !== readDevice || readback.size < size) {
+      readback?.destroy();
+      readback = device.createBuffer({ size, usage: GPUBufferUsage.COPY_DST | GPUBufferUsage.MAP_READ });
+      readDevice = device;
+    }
+    const encoder = device.createCommandEncoder();
+    encoder.copyTextureToBuffer({ texture: source }, { buffer: readback, bytesPerRow }, [width, height, 1]);
+    device.queue.submit([encoder.finish()]);
+    await readback.mapAsync(GPUMapMode.READ);
+    try {
+      return incompleteRows(new Uint16Array(readback.getMappedRange(0, size)), width, false, bytesPerRow / 2);
+    } finally {
+      readback.unmap();
+    }
+  }
+
   function reduceMotionBudget() {
     motionBudget = Math.max(1024, motionBudget >> 1);
     cleanMotionFrames = 0;
@@ -109,6 +139,7 @@ export function makeTracePass(node, scale = 1, motionSample = null, classify = n
     output: texture(target.texture),
     dispose() {
       for (const program of [...direct, ...daylight, ...headlights]) program?.kernel.dispose();
+      readback?.destroy();
       material.dispose();
       target.dispose();
     },
@@ -153,14 +184,19 @@ export function makeTracePass(node, scale = 1, motionSample = null, classify = n
       // Motion reconstruction can reject invalid neighbours on the GPU.
       // Validate a copy concurrently, falling back to the synchronous
       // retry path on the next frame if even one strip failed.
-      if (moving && !full && rows >= height && motionBudget === maxMotionPixels) {
+      if (moving && !full && rows >= height && motionBudget === maxMotionPixels && !confirmMotion) {
         if (!checking) {
           checking = true;
-          renderer.readRenderTargetPixelsAsync(target, 0, 0, width, height)
-            .then(pixels => {
-              if (incompleteRows(pixels, width, false).length) reduceMotionBudget();
+          checkMotion(renderer, width, height)
+            .then(missing => { if (missing.length) reduceMotionBudget(); })
+            .catch(() => {
+              readback?.destroy();
+              readback = readDevice = undefined;
+              // A mapping error gives us no evidence of a failed dispatch.
+              // Verify the next motion grid with the renderer before
+              // switching to the much more expensive fragment fallback.
+              confirmMotion = true;
             })
-            .catch(reduceMotionBudget)
             .finally(() => { checking = false; });
         }
         return !invalidated();
@@ -172,6 +208,7 @@ export function makeTracePass(node, scale = 1, motionSample = null, classify = n
         const pixels = await renderer.readRenderTargetPixelsAsync(target, 0, 0, width, height);
         if (invalidated()) return false;
         const missing = incompleteRows(pixels, width, full);
+        if (moving && !full) confirmMotion = false;
         if (!missing.length) {
           // A failed check forces blocking readbacks even when the reduced
           // budget fits one strip. Restore one step per clean driving streak.

@@ -23,6 +23,17 @@ test('half resolution keeps negative corrections and finite negative view depth'
   assert.deepEqual(incompleteRows(pixels,5,false), [0,1,2]);
 });
 
+test('motion checks ignore padding and stale rows after the grid shrinks', () => {
+  const width = 140, height = 91, pitch = 1280 / 2;
+  const pixels = new Uint16Array(pitch * (height + 1));
+  for (let y = 0; y < height; y++) pixels.fill(0xbc00, y * pitch, y * pitch + width * 4);
+  const active = pixels.subarray(0, height * pitch);
+  assert.deepEqual(incompleteRows(active, width, false, pitch), []);
+  active[pitch + 3] = 0;
+  active[(height - 1) * pitch + (width - 1) * 4] = 0x7c00;
+  assert.deepEqual(incompleteRows(active, width, false, pitch), [1, height - 1]);
+});
+
 test('preview and driving share pending compute work by weather and ray ordering', async t => {
   const pass = makeTracePass(null, 1, () => null, () => null);
   t.after(() => pass.dispose());
@@ -61,7 +72,7 @@ test('motion readback recovers after consecutive clean driving frames', async t 
   const pass = makeTracePass(null, 1, () => null);
   t.after(() => pass.dispose());
   const pixels = new Uint16Array(140 * 91 * 4).fill(0xc000);
-  let missing = true, ready, reads;
+  let missing = true, failRead = false, ready, reads;
   const renderer = {
     backend: { device: { queue: { async onSubmittedWorkDone() {} } } },
     getDrawingBufferSize: size => size.set(140, 91),
@@ -87,6 +98,10 @@ test('motion readback recovers after consecutive clean driving frames', async t 
     async readRenderTargetPixelsAsync() {
       reads++;
       await Promise.resolve();
+      if (failRead) {
+        failRead = false;
+        throw new Error('Lost the staging buffer');
+      }
       pixels[3] = missing ? 0 : 0xc000;
       missing = false;
       ready = true;
@@ -127,4 +142,19 @@ test('motion readback recovers after consecutive clean driving frames', async t 
   for (let i = 0; i < 32; i++) assert.equal(await frame(), true);
   assert.equal(await frame(), false);
   assert.equal(dispatches.length, 3, 'compute resumes after recovery');
+
+  failRead = true;
+  const before = draws;
+  assert.equal(await frame(), false);
+  assert.equal(await frame(), true, 'the next dispatch must finish validation before presentation');
+  assert.equal(await frame(), false, 'a clean grid restores concurrent checks immediately');
+  assert.equal(dispatches.length, 6);
+  assert.equal(draws, before, 'losing a readback alone must not compile the fragment fallback');
+
+  failRead = true;
+  assert.equal(await frame(), false);
+  missing = true;
+  assert.equal(await frame(), true);
+  assert.equal(reads, 2, 'a confirmed bad row must still be retried');
+  assert.equal(draws, before + 1);
 });
