@@ -22,35 +22,27 @@ export function canopyVisibility(visibilityAt, phase = float(-1), vehicle = fals
     const scale = index.mul(0.41421356237).add(0.5).fract().mul(0.5).add(0.75).toVar();
     for (const sign of [-1, 1]) {
       const blocked = float(0).toVar();
-      const interval = (near, far) => {
-        // Two hardware depth comparisons at the same coordinates isolate
-        // first blockers inside this interval. Nearby branches can stay
-        // sharp beside a broad, distant penumbra in the same footprint.
+      // The padded tile bounds every tap along the light axis. Beyond
+      // the last possible caster, a comparison always returns one. Stop
+      // there, retaining the near comparison at the original midpoint.
+      // This builds a fixed branch tree in the shader, with no GPU recursion.
+      const boundaries = [0, 4, 10, 19, 34, 58, Infinity];
+      const interval = i => {
+        const near = boundaries[i], far = boundaries[i + 1];
         const mid = Number.isFinite(far) ? (near + far) / 2 : 76;
         const uv = offset.mul(sign * mid, scale).toVar();
-        const outside = Number.isFinite(far) ? visibilityAt(uv, scale.mul(far)) : float(1);
-        blocked.addAssign(outside.sub(visibilityAt(uv, scale.mul(near))));
+        const inside = visibilityAt(uv, scale.mul(near)).toVar();
+        const finish = () => { blocked.addAssign(inside.oneMinus()); };
+        if (!Number.isFinite(far)) return finish();
+        const end = scale.mul(far);
+        const more = () => {
+          blocked.addAssign(visibilityAt(uv, end).sub(inside));
+          interval(i + 1);
+        };
+        if (maxDistance) If(maxDistance.greaterThanEqual(end), more).Else(finish);
+        else more();
       };
-      // The tile includes every possible tap. Once the near plane of
-      // an interval is beyond all casters, both comparisons return 1.
-      // Keep the last comparison of each retained pair at its original UV.
-      interval(0, 4);
-      interval(4, 10);
-      const reach = maxDistance?.div(scale).toVar();
-      const beyond = (distance, sample) => {
-        if (reach) If(reach.greaterThanEqual(distance), sample);
-        else sample();
-      };
-      beyond(10, () => {
-        interval(10, 19);
-        beyond(19, () => {
-          interval(19, 34);
-          beyond(34, () => {
-            interval(34, 58);
-            interval(58, Infinity);
-          });
-        });
-      });
+      interval(0);
       light.addAssign(blocked.clamp(0, 1).oneMinus());
     }
   });
