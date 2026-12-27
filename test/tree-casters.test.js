@@ -355,6 +355,29 @@ test('each occupied tile keeps the nearest wind-expanded caster along the light 
   }
 });
 
+test('canopy depth uses the closest tile edge and excludes empty corners of the mask', () => {
+  const geometry = new BoxGeometry(2, 2, 2);
+  const tree = new InstancedMesh(geometry, undefined, 1);
+  tree.castShadow = true;
+  new Group().add(tree);
+  const rows = new Uint32Array(32), depths = new Float32Array(1024);
+  const light = { distance: 125, direction: new Vector3(0, 0, 1) };
+  for (const sign of [-1, 1]) {
+    rows.fill(0);
+    depths.fill(285);
+    tree.setMatrixAt(0, new Matrix4().makeTranslation(2 * sign, -2 * sign, 5));
+    updateTreeCasters(tree, new Vector3(), right, up, 56, null, rows, depths, light);
+    const c = sign === 1 ? 16 : 15, outer = c - sign;
+    const r = geometry.boundingSphere.radius + 0.8;
+    const edge = Math.fround(120 - Math.sqrt(r * r - 4));
+    assert.equal(depths[c * 32 + c], Math.fround(120 - r));
+    assert.equal(depths[c * 32 + outer], edge);
+    assert.equal(depths[outer * 32 + c], edge);
+    assert.ok(rows[outer] & (1 << outer));
+    assert.equal(depths[outer * 32 + outer], 285);
+  }
+});
+
 test('sway reaches neighbouring canopy tiles beyond the rigid shadow footprint', () => {
   const geometry = new BoxGeometry(0.1, 0.1, 0.1);
   const mesh = new InstancedMesh(geometry, undefined, 1);

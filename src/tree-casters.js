@@ -383,12 +383,22 @@ export function updateTreeCasters(source, target, right, up, radius, reachesView
       const bottom = Math.min(31, Math.floor(16 - (y - reach) * scale));
       // The wind-expanded sphere bounds the whole tree along the light
       // axis too. Retain the padding for quantization and float rounding.
-      const depth = depths && light.distance - delta.dot(light.direction) - reach;
+      const depth = depths && light.distance - delta.dot(light.direction);
+      const tileSize = radius / 16;
       for (let row = top; row <= bottom; row++) {
         rows[row] |= bits;
         if (depths) {
-          for (let i = row * 32 + left; i <= row * 32 + last; i++) {
-            depths[i] = Math.min(depths[i], depth);
+          // Nearest point of this tile to the projected sphere centre.
+          // Its chord along the light axis is the longest in the tile.
+          // A missing chord leaves the far-plane sentinel untouched.
+          const dy = Math.max(0, Math.abs((15.5 - row) * tileSize - y) - tileSize / 2);
+          const span2 = reach * reach - dy * dy;
+          for (let col = left; col <= last; col++) {
+            const dx = Math.max(0, Math.abs((col - 15.5) * tileSize - x) - tileSize / 2);
+            const half2 = span2 - dx * dx;
+            if (half2 < 0) continue;
+            const i = row * 32 + col;
+            depths[i] = Math.min(depths[i], depth - Math.sqrt(half2));
           }
         }
       }
