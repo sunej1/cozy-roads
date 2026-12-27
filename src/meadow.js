@@ -240,6 +240,7 @@ export class Meadow {
     this.cameraPosition = cameraPosition;
     this.footslope = footslope;
     this.cells = new Map();
+    this.spareCards = [];
     this.farCells = new Map();
     this.impostor = impostor;
     this.showFlowers = true;
@@ -370,7 +371,8 @@ export class Meadow {
 
   *buildCell(cx, cs, low, far) {
     const grid = far ? PATCHES_PER_TILE * TILES_PER_PAGE : low ? 10 : 17;
-    const mesh = new THREE.InstancedMesh(far ? this.impostor.geometry : patch,
+    const reuse = !far && low === this.low && this.spareCards.pop();
+    const mesh = reuse || new THREE.InstancedMesh(far ? this.impostor.geometry : patch,
       far ? this.impostor.material : grassMaterial, grid * grid);
     // Only distant cells yield during construction, and those skip flowers.
     const blooms = far ? [] : this.stems;
@@ -438,6 +440,13 @@ export class Meadow {
     // Placement comes from the instance matrices. Wind and tire tracks
     // move vertices in the shader, leaving the batch transform fixed.
     mesh.matrixAutoUpdate = false;
+    if (reuse) {
+      mesh.visible = true;
+      mesh.userData.prepared = false;
+      mesh.boundingBox = null;
+      mesh.instanceMatrix.needsUpdate = true;
+      if (mesh.instanceColor) mesh.instanceColor.needsUpdate = true;
+    }
     mesh.count = count;
     mesh.computeBoundingSphere();
     mesh.receiveShadow = true;
@@ -596,6 +605,11 @@ export class Meadow {
       if (this.cx !== undefined && this.low === low) {
         for (const job of this.pending) if (job.build) partial.set(job.key, job.build);
       }
+      const step = this.low === low && Math.abs(cx - this.cx) <= 1 && Math.abs(cs - this.cs) <= 1;
+      if (!step) {
+        for (const mesh of this.spareCards) mesh.dispose();
+        this.spareCards.length = 0;
+      }
       this.cx = cx;
       this.cs = cs;
       this.low = low;
@@ -614,7 +628,9 @@ export class Meadow {
         for (const [key, cell] of cells) {
           if (Math.hypot(cell.cx - col, cell.cs - row) <= reach + 0.6) continue;
           if (!far && crossing && Math.abs(cell.cx - road) <= 2 && cell.cs >= row - 1 && cell.cs <= row + 3) continue;
-          this.remove(cell);
+          // Retain enough detached grass cards for one diagonal cell step.
+          // Reusing their identity preserves main and mirror bindings.
+          this.remove(cell, step && !far && cell.low === low && this.spareCards.length < 16);
           cells.delete(key);
         }
         for (let x = col - reach; x <= col + reach; x++) {
@@ -704,9 +720,10 @@ export class Meadow {
     }
   }
 
-  remove(cell) {
+  remove(cell, recycle = false) {
     this.scene.remove(cell.mesh);
-    cell.mesh.dispose();
+    if (recycle) this.spareCards.push(cell.mesh);
+    else cell.mesh.dispose();
     for (const group of [...cell.flowers, ...(cell.blades ?? [])]) {
       const record = plantViews.get(group);
       if (record) {

@@ -140,6 +140,49 @@ test('shoreline preparation leaves individual blade batches untouched for the sh
   for (const geometry of levels) geometry.dispose();
 });
 
+test('streamed grass cards reuse bindings with fresh planting, bounds and colors', () => {
+  const world = { seed: 17, centerX: () => 0, turnoutWidth: () => 0, section: () => ({ x: 0 }) };
+  const make = () => new Meadow(new Scene(), world, (s, x) => 40 + 0.05 * x + 0.03 * s);
+  const meadow = make();
+  meadow.update({ x: 0, s: 0 }, false, true);
+  const old = new Map();
+  for (const [key, { mesh }] of meadow.cells) {
+    old.set(mesh, key);
+    mesh.userData.prepared = true;
+    mesh.computeBoundingBox();
+  }
+  const next = { x: 16, s: 16 }, fresh = make();
+  meadow.update(next, false);
+  while (meadow.pending.length) meadow.update(next, false);
+  fresh.update(next, false, true);
+  let reused = 0;
+  for (const [key, { mesh, planted }] of meadow.cells) {
+    const ref = fresh.cells.get(key);
+    assert.equal(planted, ref.planted);
+    assert.equal(mesh.visible, ref.mesh.visible);
+    // Hidden cells may retain a trimmed count from their last appearance.
+    if (mesh.visible || old.get(mesh) !== key) assert.equal(mesh.count, ref.mesh.count);
+    assert.deepEqual(mesh.boundingSphere, ref.mesh.boundingSphere);
+    if (!old.has(mesh) || key === old.get(mesh)) continue;
+    reused++;
+    assert.equal(mesh.parent, meadow.scene);
+    assert.equal(mesh.boundingBox, null);
+    assert.ok(!mesh.userData.prepared);
+    if (!planted) continue;
+    for (const name of ['instanceMatrix', 'instanceColor']) {
+      const attr = mesh[name], end = planted * attr.itemSize;
+      assert.ok(attr.version > 0);
+      assert.deepEqual(attr.array.subarray(0, end), ref.mesh[name].array.subarray(0, end));
+    }
+  }
+  assert.ok(reused > 0 && reused <= 16);
+  meadow.update(next, true, true);
+  for (const { mesh } of meadow.cells.values()) {
+    assert.ok(!old.has(mesh));
+    assert.equal(mesh.instanceMatrix.count, 100);
+  }
+});
+
 test('a distant shoreline stages the return lane without displacing visible plants', () => {
   let water = 0;
   const world = { seed: 17, centerX: () => 44, turnoutWidth: () => 0,
