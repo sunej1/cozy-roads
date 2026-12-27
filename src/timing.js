@@ -53,7 +53,7 @@ export class RecentFrames {
 export class PacingTrial {
   skip(timestamp, driving) {
     if (!driving) {
-      this.due = this.skippedAt = undefined;
+      this.due = this.skippedAt = this.resumedAt = undefined;
       return false;
     }
     const due = this.due ?? timestamp;
@@ -61,6 +61,9 @@ export class PacingTrial {
       this.skippedAt ??= performance.now();
       return true;
     }
+    // Stop timing the wait before physics, camera and terrain updates.
+    // The rAF timestamp and the GPU completion clock can differ.
+    this.resumedAt = performance.now();
     // A missed deadline should not trigger a burst of catch-up frames.
     this.due = Math.max(due + 30, timestamp + 13.5);
     return false;
@@ -79,8 +82,8 @@ export class PacingTrial {
     // Keep the normal long-pause reset and the original clock for the
     // next sample. A late completion from an older frame cannot count.
     const idle = Math.max(this.skippedAt, this.completedAt);
-    if (this.completedAt > budget.last && idle < now && now - budget.last <= 200) {
-      budget.last += now - idle;
+    if (this.completedAt > budget.last && idle < this.resumedAt && now - budget.last <= 200) {
+      budget.last += this.resumedAt - idle;
     }
     budget.update(now);
   }
