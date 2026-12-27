@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import test from 'node:test';
 import { Color, InstancedMesh, Matrix4, PerspectiveCamera, PlaneGeometry, Scene, Texture, Vector2, Vector3 } from 'three/webgpu';
 import { float } from 'three/tsl';
-import { Meadow, MEADOW_DETAIL_LAYER, bladeDraws, visibleMeadow } from '../src/meadow.js';
+import { Meadow, MEADOW_DETAIL_LAYER, meadowDraws, visibleMeadow } from '../src/meadow.js';
 import { grassMaterial, bladeMaterial, bladeRange, flowerMaterial, meadowCenter, meadowRange } from '../src/forest.js';
 import { wildflower } from '../src/wildflowers.js';
 import { meadowImpostor } from '../src/meadow-impostor.js';
@@ -397,8 +397,56 @@ test('blade culling contains full gusts and pressed tips on a slope as tufts fad
   }
 });
 
+test('shared flower draws preserve species, detail, and whole patches for mirrors', () => {
+  const scene = new Scene(), draws = meadowDraws(scene, 5);
+  const near = wildflower('lupine'), far = wildflower('lupine', true), other = wildflower('arnica');
+  const patch = (geometry, ...roots) => {
+    const mesh = new InstancedMesh(geometry, flowerMaterial, roots.length);
+    roots.forEach((x, i) => mesh.setMatrixAt(i, new Matrix4().makeTranslation(x, 0, 0)));
+    return mesh;
+  };
+  const a = patch(near, -1, 1), b = patch(near, 2), c = patch(other, 3), d = patch(far, 4);
+  const view = { intersectsObject: () => true, intersectsSphere: sphere => sphere.center.x > 0 };
+  const roots = mesh => Array.from({ length: mesh.count }, (_, i) => mesh.instanceMatrix.array[i * 16 + 12]);
+  const center = meadowCenter.value.clone();
+  try {
+    meadowCenter.value.set(0, 0);
+    for (const batch of [a, b, c, d]) assert.ok(draws.add(batch, view));
+    draws.submit();
+    const [close, arnica, distant] = scene.children;
+    assert.deepEqual(scene.children.map(roots), [[1, 2], [3], [4]]);
+    assert.equal(arnica.geometry, other);
+    assert.equal(distant.geometry, far);
+    assert.equal(close.geometry, near);
+    for (const draw of scene.children) {
+      assert.equal(draw.material, flowerMaterial);
+      assert.equal(draw.instanceColor, null);
+      assert.equal(draw.layers.mask, 1 << 5);
+      assert.ok(draw.visible && draw.receiveShadow && !draw.frustumCulled);
+    }
+    assert.deepEqual(roots(a), [-1, 1]);
+    assert.equal(a.layers.mask, 1);
+    draws.end();
+    b.geometry = far;
+    draws.add(b, view);
+    draws.add(d, view);
+    draws.submit();
+    assert.ok(!close.visible && !arnica.visible);
+    assert.deepEqual(roots(distant), [2, 4]);
+    const full = new InstancedMesh(far, flowerMaterial, distant.instanceMatrix.count);
+    assert.equal(draws.add(full, view), false);
+    assert.deepEqual(roots(distant), [2, 4]);
+    full.dispose();
+    draws.end();
+  } finally {
+    meadowCenter.value.copy(center);
+    for (const mesh of [a, b, c, d, ...scene.children]) mesh.dispose();
+    for (const geometry of [near, far, other]) geometry.dispose();
+  }
+});
+
 test('driving groups only visible blades at each detail level and restores the next frame', () => {
-  const scene = new Scene(), draws = bladeDraws(scene, 5);
+  const scene = new Scene(), draws = meadowDraws(scene, 5);
   const near = new PlaneGeometry(), far = new PlaneGeometry();
   function square(g, roots) {
     const batch = new InstancedMesh(g, bladeMaterial, roots.length);

@@ -1,4 +1,4 @@
-import { MEADOW_DETAIL_LAYER, bladeDraws, visibleMeadow } from './meadow.js';
+import { MEADOW_DETAIL_LAYER, meadowDraws, visibleMeadow } from './meadow.js';
 import { makeCrownDepth, visibleCrowns } from './tree-casters.js';
 import { Box3, BufferAttribute, BufferGeometry, Color, Sphere, Frustum, InstancedMesh, BackSide, DepthTexture, HalfFloatType, Matrix4, Mesh, MeshBasicNodeMaterial, Quaternion, RenderTarget,
   RendererUtils, Vector3, Vector4 } from 'three/webgpu';
@@ -333,7 +333,7 @@ export function distantShading(renderer, scene, camera, landscape, traced = fals
   const plants = [], view = new Frustum(), matrix = new Matrix4();
   const crowns = traced ? makeCrownDepth() : null;
   const warmScenery = traced ? makeSceneryWarmup(scene, landscape) : null;
-  const grass = traced ? bladeDraws(scene, replay) : null;
+  const meadowBatches = traced ? meadowDraws(scene, replay) : null;
   const hiddenFir = makeHiddenFirTest(view, screen, landscape.treeImpostors.fir);
   function drawVisible(record, reflect = true) {
     if (!record) return;
@@ -475,19 +475,23 @@ export function distantShading(renderer, scene, camera, landscape, traced = fals
       const meadow = landscape.meadow;
       for (const { flowers, blades } of meadow.cells.values()) {
         if (meadow.showFlowers) {
-          for (const batch of flowers) drawVisible(visibleMeadow(batch, view, replay));
+          for (const batch of flowers) {
+            // Keep the unculled patch for the independent mirror view.
+            if (meadowBatches?.add(batch, view)) move(batch, reflected);
+            else drawVisible(visibleMeadow(batch, view, replay));
+          }
         }
         if (blades) {
           // The mirror uses cards and never draws individual blades.
           for (const batch of blades) {
-            if (grass?.add(batch, view)) {
+            if (meadowBatches?.add(batch, view)) {
               changed.push(batch, batch.layers.mask);
               batch.layers.mask = 0;
             } else drawVisible(visibleMeadow(batch, view, replay), false);
           }
         }
       }
-      grass?.submit();
+      meadowBatches?.submit();
       camera.layers.enable(replay);
     },
     end() {
@@ -496,7 +500,7 @@ export function distantShading(renderer, scene, camera, landscape, traced = fals
         batch.layers.mask = mask;
         copy.visible = false;
       }
-      grass?.end();
+      meadowBatches?.end();
       plants.length = 0;
       camera.layers.disable(replay);
       backdrop.visible = false;

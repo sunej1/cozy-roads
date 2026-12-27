@@ -146,18 +146,19 @@ function copyVisible(batch, view, copy, n, ids, group) {
   return n;
 }
 
-// The four-metre squares choose the geometry and visibility. Only the
-// final draw is shared. Blade motion uses the drawn position, so moving
-// a tuft to a different instance slot cannot change its velocity.
-export function bladeDraws(scene, layer) {
+// Keep each patch's visibility and detail selection. The traced view
+// reprojects grass and flowers by position, independent of draw slot.
+// Each species and detail level has its own geometry.
+export function meadowDraws(scene, layer) {
   const draws = new Map();
   return {
     add(batch, view) {
       if (!batch.visible || !batch.count || !view.intersectsObject(batch)) return false;
       let group = draws.get(batch.geometry);
       if (!group) {
-        const draw = new THREE.InstancedMesh(batch.geometry, bladeMaterial, 1536);
-        draw.setColorAt(0, tint);
+        const blade = batch.material === bladeMaterial;
+        const draw = new THREE.InstancedMesh(batch.geometry, batch.material, blade ? 1536 : 4096);
+        if (blade) draw.setColorAt(0, tint);
         draw.matrixAutoUpdate = false;
         draw.receiveShadow = true;
         draw.frustumCulled = false;
@@ -185,7 +186,7 @@ export function bladeDraws(scene, layer) {
         if (!draw.count) continue;
         if (end) {
           uploadInstances(draw.instanceMatrix, first, end);
-          uploadInstances(draw.instanceColor, first, end);
+          if (draw.instanceColor) uploadInstances(draw.instanceColor, first, end);
           group.first = Infinity;
           group.end = 0;
         }
