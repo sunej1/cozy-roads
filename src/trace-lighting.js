@@ -1484,12 +1484,20 @@ export function makeTraceLighting(renderer, scene, camera, landscape, requestFra
       If(drivingCombined.and(barkReceiver(surface, pigment.a, motion)).and(view.z.lessThan(-4)), () => {
         const position = viewToWorld.mul(vec4(view, 1)).xyz;
         const sky = landscape.canopy.ambientAt(position.xz);
-        const { indirect } = unpackDiffuse(pigment.rgb, base.rgb, bool(false));
+        const { paint, indirect } = unpackDiffuse(pigment.rgb, base.rgb, bool(false));
         // The canopy map follows the world independently of the local
         // ray volume. Fade with view depth to avoid jumps at cache swaps.
         const depth = view.z.negate();
         const coverage = viewCoverage(depth, 0).mul(landscape.traceEnabled);
-        result.assign(barkLighting(base.rgb, result, indirect, decodeNormal(surface.xy).y, sky, depth, coverage));
+        const normal = decodeNormal(surface.xy);
+        result.assign(barkLighting(base.rgb, result, indirect, normal.y, sky, depth, coverage));
+        // The static field misses the headlight pool. Reuse live beam
+        // hits only for nearby night bark, preserving the dusk palette.
+        const local = viewToCar.mul(vec4(view, 1)).xyz;
+        const pool = headlightFootprint(local).mul(landscape.night, coverage);
+        If(pool.greaterThan(0), () => {
+          result.addAssign(beams.reflected(position, normal).mul(paint, pool, motion.z));
+        });
       });
     }).Else(() => {
       result.assign(full.output.level(0).rgb);

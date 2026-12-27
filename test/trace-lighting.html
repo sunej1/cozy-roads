@@ -42,6 +42,7 @@ import { cameraResponse, makeExposure } from '../src/exposure.js';
 import { makeSoftwareTrace, packTraceBVH, shortRayRanges, SHORT_RAY_FLOATS } from '../src/software-trace.js';
 import { receiverViewPosition, sceneVelocity, applyLightingStops, canopyConeShare, headlightFootprint, filterLightingStops, raySurfaceGuide, lightingSupport, resolveLightingStops, groundSkyShare, lightingStops, pavementNormal, sceneQuery, traceFacing } from '../src/trace-lighting.js';
 import { CAR_TRACE_SCALE } from '../src/trace-scene.js';
+import { beamDepths } from '../src/beam-depth.js';
 import { mistColumns, Weather } from '../src/weather.js';
 import { frontEmission, headlightBounce } from '../src/trace-lamps.js';
 import { bankDensity, bankSun } from '../src/trace-mist.js';
@@ -2774,6 +2775,30 @@ async function checkHeadlights(renderer) {
         throw new Error('Headlight bounce failed ' + [on, obstructed, r, g, b]);
       }
       log('Headlight bounce passed with RGB ' + [r, g, b]);
+    }
+    if (renderer.backend.isWebGPUBackend) {
+      const beams = beamDepths(mesh, weather, vec3(0));
+      const floor = [-32,0,-24, 0,0,8, 32,0,-24, 0.25,0,0];
+      const blocker = [-4,-4,-1, 4,-4,-1, 0,6,-1, 0,0,0];
+      const away = [-4,-4,1, 4,-4,1, 0,6,1, 0.25,0,0];
+      material.fragmentNode = Fn(() => {
+        const light = beams.reflected(vec3(0, 2, -12), vec3(0, 0, 1));
+        const below = beams.reflected(vec3(0, -2, -12), vec3(0, 0, 1));
+        return vec4(light.r, light.g.add(light.b), below.r, 1);
+      })();
+      material.needsUpdate = true;
+      for (const [id, faces] of [['floor', floor], ['blocked', [...blocker, ...floor]], ['miss', away]]) {
+        const triangles = new Float32Array(faces);
+        const data = bakeTraceScene({ triangles, light });
+        mesh.upload(data.mesh, data.materials);
+        renderer.compute(beams.build);
+        quad.render(renderer);
+        const [r, g, b] = await renderer.readRenderTargetPixelsAsync(target, 0, 0, 4, 4);
+        if ((id === 'floor' ? r < 3 : r > 0) || g || b) {
+          throw new Error('Reflected beam ' + [id, r, g, b]);
+        }
+      }
+      log('Beam hits preserve diffuse tint, orientation and occlusion and clear stale misses');
     }
     // A rear lens over a white floor, with a nonzero floating origin.
     // A half wall cuts the projected lens in two. Check partial occlusion

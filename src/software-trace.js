@@ -368,6 +368,16 @@ export function makeSoftwareTrace(useBuffer = false, shortRays = false) {
       return hit;
     }, { ...layout, return: 'vec4' });
   }
+  // Both refraction and reflected headlight samples use double-sided
+  // geometry. Read these attributes only after a valid first hit.
+  function hitSurface(address, direction) {
+    const p = int(address).toVar();
+    const n = load(p.add(1)).xyz.cross(load(p.add(2)).xyz).normalize().toVar();
+    return {
+      normal: direction.dot(n).greaterThan(0).select(n.negate(), n),
+      material: load(end.add(p.div(3))),
+    };
+  }
   // Refraction needs the bed orientation and distance instead of its dry
   // cached radiance. Orient double-sided triangles towards the incoming ray.
   function surfaceHit(origin, direction, reach, estimate) {
@@ -385,10 +395,9 @@ export function makeSoftwareTrace(useBuffer = false, shortRays = false) {
     }
     const normal = vec3(0, 1, 0).toVar(), material = vec4(0).toVar();
     If(result.x.greaterThanEqual(0), () => {
-      const p = int(result.x).toVar();
-      const n = load(p.add(1)).xyz.cross(load(p.add(2)).xyz).normalize().toVar();
-      normal.assign(direction.dot(n).greaterThan(0).select(n.negate(), n));
-      material.assign(load(end.add(p.div(3))));
+      const hit = hitSurface(result.x, direction);
+      normal.assign(hit.normal);
+      material.assign(hit.material);
     });
     return { normal, material, distance: result.x.greaterThanEqual(0).select(result.y, 0) };
   }
@@ -492,8 +501,9 @@ export function makeSoftwareTrace(useBuffer = false, shortRays = false) {
     closestHit, surfaceHit, upload, cabin: makeCabin(), relitCabin: makeCabin, updateVehicle, relitHit: makeHit,
     trace: opaque(closestHit),
     relitTrace: relight => opaque(makeHit(relight)),
-    firstDistance(origin, direction, reach) {
-      return intersect(origin, direction, 0, reach, false).y;
+    hitSurface,
+    firstHit(origin, direction, reach) {
+      return intersect(origin, direction, 0, reach, false);
     },
     blocked(origin, direction, reach, skipTrees = false) {
       return traverse(origin, direction, 0, reach, skipTrees, true).x.greaterThanEqual(0).select(1, 0);
