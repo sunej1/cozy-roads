@@ -64,12 +64,13 @@ export function makeTracePass(node, scale = 1, motionSample = null, classify = n
     return { kernel, groupX, groupY, started: false, ready: false };
   }
   // Compile each weather and ordering combination only on first use.
-  // An 8 × 8 tile spans two 32-lane groups on the M2.
+  // With headlights, sort 16 × 8 rays together so more lanes in each
+  // 32-lane group take the same branch. Tail cells still join the barrier.
   const direct = [], grouped = [];
   function programFor(groupRays, dry) {
     if (!motionSample) return null;
     const index = Number(dry);
-    if (groupRays && classify) return grouped[index] ??= makeKernel(8, 8, classify, dry);
+    if (groupRays && classify) return grouped[index] ??= makeKernel(16, 8, classify, dry);
     return direct[index] ??= makeKernel(4, 8, null, dry);
   }
   // The preview can start compilation while the main scene shaders build.

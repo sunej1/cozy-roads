@@ -1049,7 +1049,7 @@ async function checkRayGroups(renderer) {
   // Exercise the driving grid, including a partial column and row.
   const width = 140, height = 91;
   renderer.setSize(width, height, false);
-  const first = cell => cell.x.lessThan(8).or(cell.x.greaterThanEqual(16).and(cell.y.mod(2).equal(1)));
+  const first = cell => cell.x.lessThan(16).or(cell.x.greaterThanEqual(32).and(cell.y.mod(2).equal(1)));
   const pass = makeTracePass(vec4(0, 0, 0, -1), 1,
     pixel => Fn((_, { context }) => vec4(pixel, context.dryWeather ? 2 : 1, -1))(), first);
   const compile = renderer.compileComputeAsync;
