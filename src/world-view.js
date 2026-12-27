@@ -631,15 +631,18 @@ export class WorldView {
       .mul(width.mul(2).div(footprint).min(1));
 
     const binder = mixColor(vec3(luminance(pavement.rgb)), pavement.rgb, 0.21).mul(1.53, attribute('color', 'vec3'));
-    this.roadMaterial.colorNode = binder.mul(tracks.mul(-0.48).add(1), seal.mul(-0.58).add(1));
+    const worn = binder.mul(tracks.mul(-0.48).add(1), seal.mul(-0.58).add(1));
     const wetEdge = varying(smoothstep(2.1, ROAD_EDGE, lateral.abs()));
     const frostAtEdge = wetEdge.pow(4)
       .mul(smoothstep(0.42, 0.68, texture(assets.rough, positionWorld.xz.div(3.5)).r), this.winter, 0.58);
-    this.roadMaterial.colorNode = mixColor(this.roadMaterial.colorNode, color('#c2cbd0'), frostAtEdge);
+    const dryColor = mixColor(worn, color('#c2cbd0'), frostAtEdge);
     const edgeWet = wetEdge.mul(0.43);
     const puddles = smoothstep(0.28, 0.69, texture(assets.rough, positionWorld.xz.div(17)).g);
     const wet = this.weather.rain.mul(this.winter.oneMinus(), puddles.mul(0.52).add(edgeWet, 0.24).min(1));
-    this.roadMaterial.colorNode = this.roadMaterial.colorNode.mul(wet.mul(-0.55).add(1));
+    // The dry WebGPU context excludes rain, but can still have frost.
+    // Remove the puddle and ripple inputs from all three pavement outputs.
+    this.roadMaterial.colorNode = Fn((_, { context }) => context.dryWeather
+      ? dryColor : dryColor.mul(wet.mul(-0.55).add(1)), 'vec3')();
     const dryRoughness = mixColor(grain.mul(0.97, tracks.mul(-0.14).add(1)), 0.54, seal);
     // Water fills the fine aggregate valleys before it forms a puddle.
     // The surface normal must flatten together with the roughness change.
@@ -648,6 +651,7 @@ export class WorldView {
     const pool = poolCoverage().mul(this.weather.rain, this.winter.oneMinus());
     const normalTexture = texture(assets.normal);
     this.roadMaterial.normalNode = Fn((_, { context }) => {
+      if (context.dryWeather) return normalMap(normalTexture, vec2(0.58)).normalize();
       if (!context.traceReflection) return normalMap(normalTexture, vec2(scale));
       const base = normalMap(normalTexture, vec2(mixColor(scale, 0.022, pool)));
       const surface = film.mul(0.28).max(pool);
@@ -656,8 +660,10 @@ export class WorldView {
       return base.add(gradient).normalize();
     }, 'vec3')();
     const roadRough = mixColor(dryRoughness, 0.14, wet);
-    this.roadMaterial.roughnessNode = Fn((_, { context }) => context.traceReflection
-      ? mixColor(roadRough, 0.096, pool) : roadRough, 'float')();
+    this.roadMaterial.roughnessNode = Fn((_, { context }) => {
+      if (context.dryWeather) return dryRoughness;
+      return context.traceReflection ? mixColor(roadRough, 0.096, pool) : roadRough;
+    }, 'float')();
     const paintGrain = texture(assets.pavement, positionWorld.xz.div(5.8)).r;
     this.markingMaterial = new THREE.MeshStandardNodeMaterial({ vertexColors: true, roughness: 0.91 });
     this.roadMaterial.userData.pavement = true;

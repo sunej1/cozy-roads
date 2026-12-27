@@ -2,7 +2,8 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import { gunzipSync } from 'node:zlib';
-import { BoxGeometry, Color, PerspectiveCamera, Scene, Texture, Vector3, WebGPUCoordinateSystem } from 'three/webgpu';
+import { BoxGeometry, Color, Float32BufferAttribute, Mesh, PerspectiveCamera, Scene, Texture, Vector3, WebGPUCoordinateSystem, WebGPURenderer, WGSLNodeBuilder } from 'three/webgpu';
+import { context, vec4 } from 'three/tsl';
 import { starTexture } from '../src/night-sky.js';
 import { daylight } from '../src/climate.js';
 import { RELIEF_SIZE } from '../src/highlands.js';
@@ -88,6 +89,32 @@ test('fixed vegetation and stone inputs preserve wet surface roughness controls'
   for (const material of [...wet, view.snow.material]) {
     assert.ok(material.roughnessNode && !material.roughnessNode.isConstNode);
   }
+});
+
+test('dry road shading keeps frost but removes the three puddle reads and ripple loop', () => {
+  const { roadMaterial } = weatherView();
+  const renderer = new WebGPURenderer({ canvas: { width: 1, height: 1 } });
+  renderer.hasFeature = () => false;
+  renderer._bindings = { getSharedBindGroup: group => group };
+  const surface = new BoxGeometry();
+  for (const [name, channels] of [['roadOffset', 1], ['roadWear', 4], ['color', 3]]) {
+    surface.setAttribute(name, new Float32BufferAttribute(new Float32Array(surface.attributes.position.count * channels), channels));
+  }
+  // Keep every surface output live without a lighting setup or a GPU device.
+  roadMaterial.fragmentNode = vec4(roadMaterial.normalNode, roadMaterial.roughnessNode).add(vec4(roadMaterial.colorNode, 0));
+  const mesh = new Mesh(surface, roadMaterial);
+  for (const [dryWeather, expectedReads] of [[true, 4], [false, 7]]) {
+    renderer.contextNode = context({ traceReflection: base => base, dryWeather });
+    const builder = new WGSLNodeBuilder(mesh, renderer);
+    builder.camera = new PerspectiveCamera();
+    builder.scene = new Scene();
+    builder.build();
+    const shader = builder.fragmentShader;
+    assert.equal(shader.match(/textureSample\(/g).length, expectedReads);
+    assert.match(shader, /v_positionWorld.xz .*3\.5 /, 'frost remains on the shoulder');
+    assert.equal(shader.includes('for ('), !dryWeather);
+  }
+  surface.dispose();
 });
 
 test('rain hides the sun before capturing the sky and preserves the chosen time', () => {
