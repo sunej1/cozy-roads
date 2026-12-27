@@ -1,5 +1,5 @@
 import * as THREE from 'three/webgpu';
-import { CHUNK_LENGTH } from './route.js';
+import { CHUNK_LENGTH, LANE_CENTER } from './route.js';
 import { LENGTH, STRIPS, footprint, mountainPage } from './mountain-page.js';
 
 export { mountainPage };
@@ -103,14 +103,22 @@ export class Horizon {
     const center =
       Math.abs(x) < 960 ? Math.round(x / 640) : Math.sign(x) * (2 + Math.floor((Math.abs(x) - 960) / 768));
     const row = Math.floor(car.s / LENGTH);
+    // Returning from water can cross more than a cell sideways while
+    // the car travels up to one cell along the road. Allow at most one
+    // extra cell of worker lookahead in the direction of the lane.
+    const lateral = Math.abs(x - LANE_CENTER);
+    const reach = lateral > CELL ? Math.min(2 * CELL, Math.hypot(CELL, lateral)) : CELL;
     for (let col = center - radius; col <= center + radius; col++) {
       const { left, width, band } = footprint(col);
       const covered = this.coverage.get(band);
       const dx = Math.max(0, left - x, x - left - width);
+      const laneDistance = Math.max(0, left - LANE_CENTER, LANE_CENTER - left - width);
+      const approach = laneDistance < dx ? reach : CELL;
+      const recede = laneDistance > dx ? reach : CELL;
       for (let p = row - Math.ceil(range / LENGTH); p <= row + Math.ceil(range / LENGTH); p++) {
         const dz = Math.max(0, p * LENGTH - car.s, car.s - (p + 1) * LENGTH);
         const distance = Math.hypot(dx, dz);
-        if (distance > range + CELL) continue;
+        if (distance > range + approach) continue;
         const id = col + ':' + p;
         let entry = this.pages.get(id);
         const mask = covered?.get(p) ?? 0;
@@ -176,10 +184,10 @@ export class Horizon {
         // Receding terrain also needs a fresh grid. Use the outward
         // thresholds so the worker does not rebuild it inside the LOD gap.
         let target;
-        if (entry.divisions === 16 && distance <= skyline + CELL) target = 32;
-        else if (!low && entry.divisions === 32 && distance <= NEAR + CELL) target = 64;
-        else if (entry.divisions === 64 && distance >= NEAR_EXIT - CELL) target = 32;
-        else if (entry.divisions === 32 && distance >= skylineExit - CELL) target = 16;
+        if (entry.divisions === 16 && distance <= skyline + approach) target = 32;
+        else if (!low && entry.divisions === 32 && distance <= NEAR + approach) target = 64;
+        else if (entry.divisions === 64 && distance >= NEAR_EXIT - recede) target = 32;
+        else if (entry.divisions === 32 && distance >= skylineExit - recede) target = 16;
         if (target) {
           upgrades.set(id, candidate?.divisions === target ? candidate : { col, p, divisions: target });
         }

@@ -80,6 +80,35 @@ test('ready mountain pages wait for the normal LOD change and two-page budget, l
   assert.equal(requests.length, 0);
 });
 
+test('summer water recovery prefetches the road-facing skyline without publishing it early', () => {
+  // The car crosses from 116 m left of the road to the lane near
+  // station 4304. The last prefetch before that cut ran at 4242.
+  const chunks = new Map(), scene = new Scene();
+  const exposed = new Set(['5:8', '6:7', '13:13']);
+  for (let band = -22; band <= 22; band++)
+    for (let id = -120; id < 160; id++)
+      if (!exposed.has(band + ':' + Math.floor(id / 8))) chunks.set(chunks.size, { id, band });
+  const horizon = new Horizon(scene, world, undefined, chunks);
+  const tick = (s, offset) => horizon.update({ s, x: world.centerX(s) + offset }, false, 0, false);
+  tick(4242.6, -96.25);
+  const requests = [];
+  const worker = { postMessage: message => requests.push(message) };
+  const prepared = [];
+  for (const [col, p, divisions] of [[6, 8, 32], [7, 7, 32], [14, 13, 16]]) {
+    horizon.prefetch(worker);
+    assert.deepEqual(requests.splice(0), [{ kind: 'horizon', col, p, divisions }]);
+    prepared.push(mountainPage(world, col, p, divisions));
+    horizon.receivePage(prepared.at(-1));
+  }
+  assert.deepEqual([...horizon.pages.values()].map(v => v.divisions), [16, 16]);
+  tick(4304.35, 2.2);
+  assert.equal(horizon.pages.get('6:8').data, prepared[0]);
+  assert.equal(horizon.pages.get('7:7').data, prepared[1]);
+  assert.equal(horizon.pages.has('14:13'), false);
+  tick(4304.35, 2.2);
+  assert.equal(horizon.pages.get('14:13').data, prepared[2]);
+});
+
 test('nearer terrain upgrades take priority over a queued skyline extension', () => {
   const horizon = new Horizon(new Scene(), world, undefined, new Map());
   const sky = { col: -4, p: 20, divisions: 16 };
