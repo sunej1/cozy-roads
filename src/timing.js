@@ -51,21 +51,25 @@ export class RecentFrames {
 // Keep animation timestamps for deadlines and monotonic wall time for
 // GPU completion. The next rendered frame still sees all elapsed time.
 export class PacingTrial {
-  skip(timestamp, driving) {
+  skip(timestamp, driving, allowEarly) {
     if (!driving) {
-      this.due = this.skippedAt = this.resumedAt = undefined;
+      this.due = this.skippedAt = this.resumedAt = this.accepted = undefined;
       return false;
     }
     const due = this.due ?? timestamp;
-    if (timestamp < due - 0.6) {
+    const early = timestamp < due - 0.6;
+    if (early && !(timestamp - this.accepted >= 13.5 && allowEarly?.())) {
       this.skippedAt ??= performance.now();
       return true;
     }
     // Stop timing the wait before physics, camera and terrain updates.
     // The rAF timestamp and the GPU completion clock can differ.
+    this.accepted = timestamp;
     this.resumedAt = performance.now();
+    // A predicted camera cut can use a spare slot without pushing
+    // the next ordinary deadline back by another 30 ms.
     // A missed deadline should not trigger a burst of catch-up frames.
-    this.due = Math.max(due + 30, timestamp + 13.5);
+    this.due = Math.max(early ? due : due + 30, timestamp + 13.5);
     return false;
   }
 

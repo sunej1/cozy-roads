@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import { readFileSync } from 'node:fs';
-import { CHUNK_LENGTH, drive, newCarState, spawnStation, roadBend, restrictedPassing, ROAD_EDGE, LANE_CENTER, surfaceAt, TOUR_SPEED } from '../src/route.js';
+import { CHUNK_LENGTH, drive, newCarState, spawnStation, roadBend, restrictedPassing, ROAD_EDGE, LANE_CENTER, surfaceAt, approachingDeepWater, TOUR_SPEED } from '../src/route.js';
 import { bandBounds, bandColumns, buildTerrain, buildWater, gravelWidth, terrainBand, tileSurface, TERRAIN_COLUMNS } from '../src/terrain.js';
 import { createWorld as seededWorld, DEFAULT_SEED, parseSeed, REGION_LENGTH } from '../src/world.js';
 import { carveBedrock } from '../src/highlands.js';
@@ -29,6 +29,36 @@ test('pacing skips early callbacks, resets on pause and avoids catch-up bursts',
   assert.equal(trial.resumedAt, undefined);
   assert.equal(trial.skip(260, true), false);
   assert.equal(trial.skippedAt, undefined);
+});
+
+test('water forecasts allow an earlier callback without shifting the next deadline', () => {
+  const trial = new PacingTrial();
+  let forecasts = 0;
+  const early = () => { forecasts++; return true; };
+  assert.equal(trial.skip(100, true, early), false);
+  assert.equal(trial.skip(108, true, early), true);
+  assert.equal(trial.skip(116, true, early), false);
+  assert.ok(trial.resumedAt >= trial.skippedAt);
+  assert.equal(trial.skip(124, true, early), true);
+  assert.equal(trial.skip(130, true, early), false);
+  assert.equal(trial.skip(146, true, () => false), true);
+  assert.equal(trial.skip(148, false, early), false);
+  assert.equal(forecasts, 1);
+});
+
+test('water forecast respects the ford, reverse motion and changing water level', () => {
+  const world = { centerX: () => 0, waterLevel: s => 2 + 0.5 * s };
+  const shallow = () => 1.8;
+  const car = { s: 0, x: 24, heading: 0, speed: 15 };
+  const check = (changes, vehicle = VEHICLES.wagon) =>
+    approachingDeepWater({ ...car, ...changes }, world, shallow, vehicle);
+  assert.equal(check({}), true);
+  assert.equal(check({}, VEHICLES.trail), false);
+  assert.equal(check({ speed: -15 }), false);
+  assert.equal(check({ speed: -15, heading: Math.PI }), true);
+  assert.equal(check({ x: 0 }), false);
+  assert.equal(check({ speed: 0 }, VEHICLES.hyper), false);
+  assert.equal(check({ s: -0.5 }, VEHICLES.hyper), false);
 });
 
 test('pacing discounts only the idle part of an intentional wait', async () => {

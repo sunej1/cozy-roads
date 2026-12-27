@@ -10,7 +10,7 @@ import { WorldView } from './world-view.js';
 import { createWorld, parseSeed } from './world.js';
 import { makeTraceLighting } from './trace-lighting.js';
 import { makeCinematic, makeStandardPowder } from './cinematic.js';
-import { LANE_CENTER, BENCHMARK_SECONDS, clamp, drive, groundPose, joinRoad, mix, newCarState, spawnStation, surfaceAt, TOUR_SPEED } from './route.js';
+import { LANE_CENTER, BENCHMARK_SECONDS, clamp, drive, groundPose, joinRoad, mix, newCarState, spawnStation, surfaceAt, approachingDeepWater, TOUR_SPEED } from './route.js';
 import { VEHICLES, vehicleId } from './vehicles.js';
 import { RecentFrames, ResolutionBudget, summarize, pacingTrial } from './timing.js';
 
@@ -708,8 +708,12 @@ async function renderTraced() {
   if (!refinementFrames) traceRestarts = 0;
 }
 
+function nearWaterReturn() {
+  return !freecam && !automatic && approachingDeepWater(car, world, height, VEHICLES[selectedVehicle]);
+}
+
 async function frame(now) {
-  if (pacingTrial?.skip(now, mode === 'driving' && !document.hidden)) {
+  if (pacingTrial?.skip(now, mode === 'driving' && !document.hidden, nearWaterReturn)) {
     requestAnimationFrame(frame);
     return;
   }

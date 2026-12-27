@@ -105,6 +105,8 @@ Run `npm run dev -- --mode pacing` for a separate local trial. For production ti
 
 This experiment targets 33⅓ real frames per second. The deadline advances by 30 ms, allowing at least 13.5 ms after a late callback. The resolution controller discounts only time after both a skipped callback and completion of the last GPU submission. The wait ends as soon as the next callback is accepted. Include the following physics, camera and terrain work in the frame budget. Pauses and game time still use the actual clock.
 
+Near a deep-water return the trial can use a callback that would otherwise be skipped. Only check while driving manually in shallow water. Project the current speed and heading forward by 1/30 second and compare the ground there with the local water level and the selected vehicle’s ford depth. If a return looks likely, allow the frame once 13.5 ms have elapsed. Keep the ordinary deadline subject to the same minimum spacing. The 120 Hz simulation still decides whether the car returns to the road.
+
 Use the [full seasonal run](#full-seasonal-run) and the five night repeats. Record the percentage of each drive spent at 1306 × 849. Watch for an unnecessary drop in winter day, winter dusk or autumn night. A lower average frame rate is expected on easy roads. Compare the slowest 30 intervals, single-frame gaps over 50 ms and the grass in motion before deciding whether the pacing helps.
 
 ## Dense spring meadow check
@@ -139,6 +141,8 @@ Test autumn day and night separately. At tick 1272 both should have station −6
 For the summer hillside at night, extend the left-turn drive beyond the 46-second check. Around ticks 7032–7044 the car crosses deep water near station 4304 m and returns from world X near −72 m to 46 m. Continue beyond 65 seconds to include the next slow turn. Check both the three seconds approaching the jump and the return itself. Preparing hidden terrain can move work earlier. Record the scene input size and GPU performance state near each low.
 
 Timestamp the position samples on the same clock as frame delivery. Separate the last frame in the water, the first roadside frame and the next two frames. Check for a gap overlapping the jump and measure the slowest 30 consecutive intervals across the approach and return. Include the jump in the route totals. Inspect real-time footage for missing geometry, stale reflections or shoreline history on the road. The HUD can show the recovery message for three seconds, so use the change in position to locate the cut.
+
+Compare the longest browser swap gap in a one-second window centred on the return with the longest gap from three seconds before it to half a second after it. Check submission times and GPU completion callbacks separately. Rendering on every callback throughout shallow water can fill the GPU queue and increase latency. Track the time from accepted callback to GPU completion across the same windows. This includes main-thread callback delay and does not measure input-to-display latency.
 
 ### Check streamed meshes and snow pipeline reuse
 

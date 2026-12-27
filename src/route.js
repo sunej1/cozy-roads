@@ -86,6 +86,17 @@ export function surfaceAt(car, world, height) {
   return roadDistance <= ROAD_EDGE + Math.max(1, turnout + 1) ? 'Gravel' : 'Off road';
 }
 
+// At the edge of a ford the next 30 FPS frame may include a return
+// to the road. This estimate only schedules rendering. The suspension
+// and actual depth at each physics step still decide the crossing.
+export function approachingDeepWater(car, world, height, vehicle) {
+  if (Math.abs(car.speed) < 0.1 || surfaceAt(car, world, height) !== 'Shallows') return false;
+  const travel = car.speed / 30;
+  const s = car.s + Math.cos(car.heading) * travel;
+  const x = car.x + Math.sin(car.heading) * travel;
+  return height(s, x) < (world.waterLevel?.(s, x) ?? 0) - vehicle.ford;
+}
+
 export function groundPose(s, x, heading, height, vehicle, waterLevel = 0) {
   const fx = Math.sin(heading), fs = Math.cos(heading);
   const axle = vehicle.wheelbase * 0.5, side = vehicle.width * 0.46;
