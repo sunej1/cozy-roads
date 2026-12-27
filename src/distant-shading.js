@@ -134,6 +134,45 @@ export function warmLake(scene, camera, landscape, vehicle) {
   };
 }
 
+// A deep-water return can turn the camera toward a whole new hillside.
+// Prepare at most twelve offscreen pages per backdrop capture near water.
+// As in Meadow.warmReturn, Three binds resources before skipping a draw
+// with zero instances. The live and reflected views keep their own layers.
+export function warmRoadHorizon(source, landscape, prepared) {
+  const { world, horizon } = landscape;
+  const { x, z } = source.position;
+  const s = -z, lane = world.centerX(s);
+  if (Math.abs(x - lane) < 22 || landscape.surfaceHeight(s, x) > world.waterLevel(s, x) + 3) return;
+
+  const road = new Matrix4().makeRotationY(world.routePose(s).yaw);
+  road.setPosition(lane, world.roadHeight(s) + 2, z);
+  const frustum = inverse => new Frustum().setFromProjectionMatrix(
+    new Matrix4().multiplyMatrices(source.projectionMatrix, inverse), source.coordinateSystem, source.reversedDepth);
+  const returning = frustum(road.invert()), current = frustum(source.matrixWorldInverse);
+  const pending = [];
+  for (const { mesh } of horizon.pages.values()) {
+    if (!mesh.visible || !mesh.frustumCulled || mesh.count !== 1 || prepared.has(mesh) ||
+        !mesh.intersectsFrustum(returning) || mesh.intersectsFrustum(current) ||
+        mesh.geometry.boundingBox.distanceToPoint(source.position) < minDistance) continue;
+    pending.push([mesh, mesh.layers.mask]);
+    if (pending.length === 12) break;
+  }
+  if (!pending.length) return;
+  for (const [mesh] of pending) {
+    mesh.layers.set(distant);
+    mesh.frustumCulled = false;
+    mesh.count = 0;
+  }
+  return rendered => {
+    for (const [mesh, mask] of pending) {
+      mesh.layers.mask = mask;
+      mesh.frustumCulled = true;
+      mesh.count = 1;
+      if (rendered) prepared.add(mesh);
+    }
+  };
+}
+
 // Move the capture window by whole texels toward an ongoing turn.
 // Leave at least 30% of the spare width on the trailing side and keep
 // the focal length, texel grid and source orientation unchanged.
@@ -307,6 +346,7 @@ export function distantShading(renderer, scene, camera, landscape, traced = fals
     changed.push(mesh, mesh.layers.mask);
     mesh.layers.set(layer);
   }
+  const preparedPages = new WeakSet();
   const lastView = new Quaternion(), forward = new Vector3();
   function capture(width, height, context, turn, calm) {
     target.setSize(Math.ceil(width * overscan), Math.ceil(height * overscan));
@@ -339,9 +379,15 @@ export function distantShading(renderer, scene, camera, landscape, traced = fals
       // already allows for camera travel until the next capture.
       lowerEdge.value = masked ? mask.lowerLimit() * 0.5 : -0.5;
       mask.mesh.visible = !!masked;
+      let restore, rendered = false;
       try {
+        if (traced && renderer.backend.isWebGPUBackend) {
+          restore = warmRoadHorizon(source, landscape, preparedPages);
+        }
         renderer.render(scene, source);
+        rendered = true;
       } finally {
+        restore?.(rendered);
         mask.mesh.visible = false;
       }
       clip.value.multiplyMatrices(source.projectionMatrix, source.matrixWorldInverse);

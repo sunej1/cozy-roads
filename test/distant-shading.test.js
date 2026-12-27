@@ -3,7 +3,7 @@ import test from 'node:test';
 import { WebGPURenderer, BoxGeometry, Color, Frustum, InstancedMesh, Matrix4, Mesh, MeshStandardMaterial, PerspectiveCamera, Scene, Sphere, Vector3, Vector4 } from 'three/webgpu';
 import { Meadow } from '../src/meadow.js';
 import { grassMaterial, flowerMaterial } from '../src/forest.js';
-import { distantShading, makeHiddenFirTest, leadBackdrop, makeBackdropTest, makeSceneryWarmup, steadyBackdrop, trimBackdrop, warmLake } from '../src/distant-shading.js';
+import { distantShading, makeHiddenFirTest, leadBackdrop, makeBackdropTest, makeSceneryWarmup, steadyBackdrop, trimBackdrop, warmLake, warmRoadHorizon } from '../src/distant-shading.js';
 
 test('tree warmup primes each layout invisibly and retries a superseded preview', () => {
   const scene = new Scene(), camera = new PerspectiveCamera();
@@ -301,6 +301,51 @@ test('distant reuse checks the current rotation before the renderer updates came
   assert.ok(!covered());
   camera.rotation.y = Math.PI;
   assert.ok(!covered());
+});
+
+test('road return warms only hidden horizon pages and restores every draw after a failed capture', () => {
+  const camera = new PerspectiveCamera(60, 1, 0.25, 5000);
+  camera.position.set(90, 2, 0);
+  camera.rotation.y = -Math.PI / 2;
+  camera.updateMatrixWorld();
+  function page(x, z) {
+    const geometry = new BoxGeometry(20, 20, 20).translate(x, 2, z);
+    geometry.computeBoundingBox();
+    const mesh = new Mesh(geometry);
+    mesh.layers.set(3);
+    return { mesh };
+  }
+  const pages = Array.from({ length: 14 }, () => page(0, -1050));
+  const excluded = [page(950, 0), page(0, -200), page(0, -900), page(0, -950), page(0, -980)];
+  excluded[2].mesh.visible = false;
+  excluded[3].mesh.frustumCulled = false;
+  excluded[4].mesh.count = 2;
+  const landscape = {
+    horizon: { pages: [...excluded, ...pages] },
+    world: { centerX: () => 0, waterLevel: () => 0, roadHeight: () => 0, routePose: () => ({ yaw: 0 }) },
+    surfaceHeight: () => 6,
+  };
+  const prepared = new WeakSet();
+  const warm = () => warmRoadHorizon(camera, landscape, prepared);
+  assert.equal(warm(), undefined);
+  landscape.surfaceHeight = () => 0;
+  const state = () => landscape.horizon.pages.map(({ mesh }) =>
+    [mesh.visible, mesh.frustumCulled, mesh.count, mesh.layers.mask]);
+  const initial = state();
+  const failed = warm();
+  assert.deepEqual(state().slice(0, 5), initial.slice(0, 5));
+  assert.equal(pages.filter(({ mesh }) => mesh.count === 0).length, 12);
+  assert.deepEqual(state()[5], [true, false, 0, 1 << 4]);
+  failed(false);
+  assert.deepEqual(state(), initial);
+  const retry = warm();
+  assert.equal(pages[0].mesh.count, 0);
+  retry(true);
+  const last = warm();
+  assert.equal(pages.filter(({ mesh }) => mesh.count === 0).length, 2);
+  last(true);
+  assert.equal(warm(), undefined);
+  assert.deepEqual(state(), initial);
 });
 
 function backdropRig() {
