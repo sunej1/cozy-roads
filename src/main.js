@@ -644,7 +644,9 @@ function advance(seconds) {
     const powder = landscape.winter.value ? height(car.s,car.x) - landscape.surfaceHeight(car.s,car.x) : 0;
     if (drive(car, STEP, input, automatic, world, height, VEHICLES[selectedVehicle], powder) === 'deep-water') {
       // A rescue is a camera cut. Never interpolate the shoreline into the road.
-      traceLighting?.resetHistory();
+      // Keep the current FSR input size across the cut. Growing it on
+      // the rescue frame can force a second resize moments later.
+      traceLighting?.resetHistory({ keepInputScale: true });
       if (useCinematic) cinematic.resetHistory();
       Object.assign(previousPose, car, { wheelTurn });
       poseScene(1);

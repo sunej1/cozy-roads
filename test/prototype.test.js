@@ -49,6 +49,27 @@ test('driving input resists isolated hitches and recovers only after sustained h
   assert.equal(budget.reduced, false);
 });
 
+test('a water rescue keeps the current input size but discards pre-cut timings', () => {
+  const budget = new DrivingInputBudget();
+  let now = 0;
+  function frames(count, ms) {
+    for (let i = 0; i < count; i++) budget.update(now += ms);
+  }
+  frames(30, 36);
+  budget.reset({ keepInputScale: true });
+  frames(12, 36);
+  assert.equal(budget.reduced, false);
+  frames(24, 36);
+  assert.equal(budget.reduced, true);
+  frames(130, 24);
+  budget.reset({ keepInputScale: true });
+  assert.equal(budget.reduced, true);
+  frames(90, 24);
+  assert.equal(budget.reduced, true);
+  frames(30, 24);
+  assert.equal(budget.reduced, false);
+});
+
 test('driving input leaves room for a resize before falling below 30 FPS', () => {
   const budget = new DrivingInputBudget();
   let now = 0;

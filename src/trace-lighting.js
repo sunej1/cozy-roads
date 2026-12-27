@@ -1876,7 +1876,12 @@ export function makeTraceLighting(renderer, scene, camera, landscape, requestFra
     get rayScale() { return lightingScale; },
     resetGeneration() { generator?.reset(); },
     get generatedLastSecond() { return generator?.generatedLastSecond ?? 0; },
-    resetHistory() { inputBudget.reset(); previousMode = null; lastTime = undefined; generator?.reset(); },
+    resetHistory(options) {
+      inputBudget.reset(options);
+      previousMode = null;
+      lastTime = undefined;
+      generator?.reset();
+    },
     async render(mode, model, useCinematic = false, moving = false, generate = false, upscaling = 'taau') {
       if (!generate) generator?.reset();
       if (oldest) await takeFrameSlot();
@@ -1887,8 +1892,8 @@ export function makeTraceLighting(renderer, scene, camera, landscape, requestFra
       const precipitation = landscape.weather.rain.value || landscape.weather.fog.value;
       // Only scale the scene input. Keep the lighting grid and display fixed.
       if (driving && mode === 'hybrid' && upscaling === 'fsr1-aa' && !generate &&
-          !precipitation && pixels > 1380000 && previousMode) {
-        inputBudget.update(performance.now());
+          !precipitation && pixels > 1380000) {
+        if (previousMode) inputBudget.update(performance.now());
       } else inputBudget.reset();
       const sceneBudget = precipitation ? 1240000 : 1380000;
       const pathBudget = precipitation ? 11200 : 12800;

@@ -56,9 +56,9 @@ export class DrivingInputBudget {
     this.reset();
   }
 
-  reset() {
+  reset({ keepInputScale = false } = {}) {
     this.last = undefined;
-    this.reduced = false;
+    if (!keepInputScale) this.reduced = false;
     this.clear(18);
   }
 
