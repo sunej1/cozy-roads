@@ -109,6 +109,14 @@ Near a deep-water return the trial can use a callback that would otherwise be sk
 
 Use the [full seasonal run](#full-seasonal-run) and the five night repeats. Record the percentage of each drive spent at 1306 × 849. Watch for an unnecessary drop in winter day, winter dusk or autumn night. A lower average frame rate is expected on easy roads. Compare the slowest 30 intervals, single-frame gaps over 50 ms and the grass in motion before deciding whether the pacing helps.
 
+## Meadow streaming and frame gaps
+
+Run `node --test test/meadow-impostor.test.js test/distant-shading.test.js`. When a near grass patch leaves the ring, its mesh can be reused during a one-cell step at the same quality. Compare the first `planted` transforms and colors against a newly planted patch. A hidden patch may retain the trimmed draw count from when it was last visible. Check its full bounds and compare the count when it reappears.
+
+Use the [summer meadow](#summer-meadow-detail-check) and [spring night](#dense-spring-meadow-check) drives to check the shared flower draws. Compare each submitted stem's matrix, material and geometry with its source. The main camera groups visible stems by species and detail level. The lake and puddles still use complete patches. Force one group past 4096 stems and confirm the overflow patch still renders through the ordinary path.
+
+For cache profiling, drive summer night for 100 seconds. Count new entries inside the renderer backend's `get` on a cache miss. Record the start and duration of insertions longer than 1 ms. In a separate count, group newly initialized render bindings by material and count sampler entries, excluding sampled textures. Compare with the longest browser swap intervals on the same clock. Fewer allocations can shift a stall to a later turn. Check all 100 seconds, then repeat without those counters.
+
 ## Dense spring meadow check
 
 Use seed `83472`, start `0`, spring at night, dry weather, Wayfarer, Cinematic, Combined, FSR 1 Stabilized and frame generation off. Begin the drive from rest. Use the same 120 Hz tick convention and continuous throttle as the summer night check. Let rendering run in real time.
