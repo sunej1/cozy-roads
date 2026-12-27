@@ -1,5 +1,5 @@
 import * as THREE from 'three/webgpu';
-import { positionWorld, smoothstep, texture, uniform } from 'three/tsl';
+import { positionWorld, renderGroup, smoothstep, texture, uniform } from 'three/tsl';
 import { CHUNK_LENGTH, noise } from './route.js';
 
 const SIZE = 192,
@@ -46,7 +46,7 @@ export function canopyShade() {
   const data = new Uint8Array(SIZE * SIZE * 2);
   const map = new THREE.DataTexture(data, SIZE, SIZE, THREE.RGFormat);
   map.minFilter = map.magFilter = THREE.LinearFilter;
-  const origin = uniform(new THREE.Vector2());
+  const origin = uniform(new THREE.Vector2()).setGroup(renderGroup);
   function sample(point) {
     const uv = point.sub(origin).div(SPAN);
     const edge = uv.min(uv.oneMinus());

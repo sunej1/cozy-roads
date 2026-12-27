@@ -6,6 +6,7 @@
 <script type="module">
 import { taau } from 'three/addons/tsl/display/TAAUNode.js';
 import { temporalResolve } from '../src/temporal-resolve.js';
+import { canopyShade } from '../src/canopy-shade.js';
 import { GrassTracks } from '../src/grass-tracks.js';
 import { Object3D, Float32BufferAttribute, CanvasTexture, UnsignedIntType, RGBAIntegerFormat, DirectionalLight, SpotLight, DoubleSide, OrthographicCamera, PMREMGenerator, REVISION, DepthTexture, RenderPipeline, Mesh, InstancedMesh, MeshStandardNodeMaterial, Color, Vector4, Data3DTexture, RGFormat, RepeatWrapping, PlaneGeometry, DataUtils, LinearFilter, DataTexture, RedFormat, FloatType, Vector2, PerspectiveCamera, Vector3, WebGLCoordinateSystem, Matrix4, Scene, HalfFloatType, NearestFilter, NodeMaterial, QuadMesh, RenderTarget, WebGPURenderer } from 'three/webgpu';
 import { SeasonalGround, powderGradients, powderNoise } from '../src/seasonal-ground.js';
@@ -2443,14 +2444,29 @@ async function checkSceneUniforms(renderer) {
   const material = new NodeMaterial();
   const weather = new Weather(new Scene());
   const origin = weather.headlights[0].origin;
-  material.fragmentNode = vec4(windTime, weather.clock, origin.x, 1);
+  const shade = canopyShade(), tracks = new GrassTracks({});
+  const matrix = new Matrix4().makeTranslation(0.625, 0, -0.625);
+  const trees = { count: 1, instanceMatrix: { array: matrix.elements } };
+  const chunks = [{ id: 0, trees, broadleaves: [] }];
+  const cover = shade.coverAt(vec2(0.625, -0.625));
+  tracks.center(0, 0);
+  tracks.data.fill(255);
+  tracks.map.needsUpdate = true;
+  const ground = cover.add(tracks.pressure(vec2(0, 0)).mul(0.25));
+  material.fragmentNode = vec4(windTime, weather.clock, origin.x, ground);
   for (const x of [-0.5, 0.5]) {
     const panel = new Mesh(geometry, material);
     panel.position.set(x, 0, -1);
     scene.add(panel);
   }
   try {
-    for (const [rt, time] of [[target, 2], [mirror, 5], [target, 8]]) {
+    // Scroll the field while keeping the trunk in view, then move it
+    // completely out of range. Exercise both states on both targets.
+    for (const [rt, time, x, active] of [
+      [target, 2, 0, 0], [mirror, 5, 60, 1], [target, 8, 60, 1], [mirror, 9, 240, 0], [target, 10, 0, 0],
+    ]) {
+      tracks.active.value = active;
+      shade.update({ x, s: 0 }, chunks, 1);
       windTime.value = time;
       weather.clock.value = time + 1;
       weather.headlights[0].light.position.x = time + 2;
@@ -2458,13 +2474,16 @@ async function checkSceneUniforms(renderer) {
       renderer.render(scene, camera);
       const data = await renderer.readRenderTargetPixelsAsync(rt, 0, 0, 4, 2);
       for (let i = 0; i < data.length; i++) {
-        if (i % 4 !== 3 && DataUtils.fromHalfFloat(data[i]) !== time + i % 4) {
+        const expected = i % 4 === 3 ? (x === 240 ? 0 : 184 / 255) + active * 0.25 : time + i % 4;
+        if (!(Math.abs(DataUtils.fromHalfFloat(data[i]) - expected) < 0.001)) {
           throw Error('Stale scene uniform at time ' + time + ', channel ' + i);
         }
       }
     }
     log('Wind, weather and headlight uniforms followed both render targets');
   } finally {
+    tracks.map.dispose();
+    shade.cover.traverse(node => { if (node.isTextureNode) node.value.dispose(); });
     windTime.value = oldTime;
     renderer.setRenderTarget(null);
     for (const resource of [geometry, material, target, mirror]) resource.dispose();

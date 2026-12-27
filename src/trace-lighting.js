@@ -26,7 +26,7 @@ import { traceFunction } from './trace-function.js';
 import { fxaa } from 'three/addons/tsl/display/FXAANode.js';
 import { UnsignedIntType, RGBAIntegerFormat, FloatType, AdditiveBlending, AgXToneMapping, Color, HalfFloatType, LinearMipmapLinearFilter, Matrix4, NearestFilter, NodeUpdateType, RenderPipeline, RenderTarget, Vector2, Vector3, Vector4 } from 'three/webgpu';
 import { packHalf2x16, unpackHalf2x16, Break, countTrailingZeros, floatBitsToUint, uintBitsToFloat, uint, uvec4, F_Schlick, Fn, If, Loop, attribute, bool, cameraViewMatrix, clearcoat, clearcoatNormalView, clearcoatRoughness, context, diffuseColor, float, getViewPosition, int, metalness, mix, mrt, normalGeometry, normalWorld, normalWorldGeometry, output, pass, positionGeometry, positionView, positionViewDirection, positionWorld,
-  reflect, roughness, rtt, screenSize, screenUV, smoothstep, texture, uniform, varying, vec2, vec3, vec4, velocity } from 'three/tsl';
+  reflect, renderGroup, roughness, rtt, screenSize, screenUV, smoothstep, texture, uniform, varying, vec2, vec3, vec4, velocity } from 'three/tsl';
 import { bakeTraceScene } from './trace-radiance.js';
 import { makeSoftwareTrace } from './software-trace.js';
 import { makeVoxelTrace, MOVING_TRACE_STEP } from './voxel-trace.js';
@@ -619,7 +619,7 @@ export function makeTraceLighting(renderer, scene, camera, landscape, requestFra
   const meshShadow = sceneQuery(mesh.blocked, { occlusion: carMesh.cabin }, toCar, min, max, 0.025, 0.025);
   const coneQuery = sceneQuery(voxels.trace, carVoxels, toCar, min, max, 1.25, 0.07);
   const coneSun = sceneQuery(voxels.sunTrace, carVoxels, toCar, min, max, 1.25, 0.07);
-  const projection = uniform(camera.projectionMatrixInverse.clone()), viewToWorld = uniform(camera.matrixWorld);
+  const projection = uniform(camera.projectionMatrixInverse.clone()), viewToWorld = uniform(camera.matrixWorld).setGroup(renderGroup);
   const clip = uniform(camera.projectionMatrix.clone());
   const center = landscape.traceCenter;
   const beauty = pass(scene, camera, { samples: 0 });

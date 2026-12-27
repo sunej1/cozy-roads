@@ -40,7 +40,7 @@ export class GrassTracks {
     }
     this.map.needsUpdate = true;
     this.origin = uniform(new THREE.Vector2()).setGroup(renderGroup);
-    this.active = uniform(0);
+    this.active = uniform(0).setGroup(renderGroup);
     this.wheels = [];
     this.contact = new THREE.Vector3();
     const sample = vegetation => Fn(([point]) => {

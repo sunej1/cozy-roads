@@ -1,7 +1,7 @@
 import { paneOptics } from './trace-gloss.js';
 import { traceFunction } from './trace-function.js';
 import { DataTexture, FloatType, RGBAFormat, StorageBufferAttribute } from 'three/webgpu';
-import { Break, If, Loop, bvec2, bvec3, bvec4, float, int, ivec2, storage, texture, uniform, vec2, vec3, vec4 } from 'three/tsl';
+import { Break, If, Loop, bvec2, bvec3, bvec4, float, int, ivec2, renderGroup, storage, texture, uniform, vec2, vec3, vec4 } from 'three/tsl';
 
 const WIDTH = 512;
 const LEAF_SIZE = 4;
@@ -234,6 +234,12 @@ export function makeSoftwareTrace(useBuffer = false, shortRays = false) {
   const records = useBuffer ? storage(allocate(capacity), 'vec4').toReadOnly() : texture(allocate(capacity));
   const end = uniform(0, 'int');
   const ranges = uniform(0, 'int');
+  // The scene BVH is fixed for a pass. A new bake can change both
+  // offsets at once, even when hundreds of terrain pages use them.
+  if (useBuffer && shortRays) {
+    end.setGroup(renderGroup);
+    ranges.setGroup(renderGroup);
+  }
   const load = useBuffer
     ? address => records.element(address)
     : address => records.load(ivec2(address.bitAnd(WIDTH - 1), address.shiftRight(9))).setUpdateMatrix(false);
