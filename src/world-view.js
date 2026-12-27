@@ -6,7 +6,7 @@ import { rainSlope } from './rain-surface.js';
 import { Fn, If, attribute, bumpMap, cameraPosition, cameraViewMatrix, color, diffuseColor, dot, float, instanceColor, luminance, lightTargetDirection, materialColor, normalMap, normalView, normalWorldGeometry, mix as mixColor, normalViewGeometry, positionWorld, renderGroup, shadow, smoothstep, texture, uniform, uniformArray, uv, varying, vec2, vec3, vec4 } from 'three/tsl';
 import { mountainLight } from './mountain-light.js';
 import { canopyShadowFilter } from './canopy-shadow.js';
-import { CASTER_LAYER, primeSolidShadow, primeTreeShadow, shadowReceivers, updateTreeCasters } from './tree-casters.js';
+import { CASTER_LAYER, primeSolidShadow, primeTreeShadow, shadowReceivers, solidShadowView, updateTreeCasters } from './tree-casters.js';
 import { solidShadowFilter } from './solid-shadow.js';
 import { canopyShade } from './canopy-shade.js';
 import { plantAspenWoods, WOODS_TREES, WOODS_CORE, WOODS_EDGE, WOODS_INNER_WIDTH, WOODS_OUTER_WIDTH, woodsFloor } from './aspen-woods.js';
@@ -36,6 +36,19 @@ const SUN_DISTANCE = 125;
 // The two directional filters sample only the depth texture. Keep Three's
 // color attachment for colored transmission, WebGL and the shadow inspector.
 export class DepthVisibility extends THREE.ShadowNode {
+  getShadowRenderObjectFunction(renderer, shadow) {
+    const draw = super.getShadowRenderObjectFunction(renderer, shadow);
+    const view = this.solidView;
+    if (!view || renderer.shadowMap.transmitted) return draw;
+    return (object, scene, camera, geometry, material, group, lights, clipping, pass) => {
+      if (object.castShadow && this.compact.has(object)) {
+        object = view.caster(object, geometry === shrub);
+        if (!object.count) return;
+      }
+      draw(object, scene, camera, geometry, material, group, lights, clipping, pass);
+    };
+  }
+
   setupRenderTarget(shadow, builder) {
     const { renderer } = builder;
     if (!renderer.backend.isWebGPUBackend || renderer.shadowMap.transmitted ||
@@ -783,6 +796,10 @@ export class WorldView {
     this.traceShadows = [leafDepth, solidDepth];
     leafDepth.matrix = solidDepth.matrix = this.sun.shadow.matrix;
     const solidVisibility = new DepthVisibility(this.sun, solidDepth);
+    if (renderer?.backend?.isWebGPUBackend) {
+      this.solidVisibility = solidVisibility;
+      solidVisibility.compact = new WeakSet();
+    }
     const treeVisibility = new DepthVisibility(this.sun, leafDepth);
     const ordinaryVisibility = shadow(this.sun);
     this.shadowRight = uniform(new THREE.Vector3()).setGroup(renderGroup);
@@ -882,6 +899,10 @@ export class WorldView {
     trees.castShadow = rocks.castShadow = shrubs.castShadow = true;
     trees.receiveShadow = rocks.receiveShadow = shrubs.receiveShadow = true;
     chunk.add(trees, ...broadleaves, rocks, nearStones, ...scanned, shrubs);
+    if (this.solidVisibility) {
+      this.solidVisibility.compact.add(shrubs);
+      for (const mesh of detail) if (mesh.geometry === rock) this.solidVisibility.compact.add(mesh);
+    }
     // Chunk vertices and instance transforms are already in world space.
     // LOD swaps and wind never move the enclosing objects. Keep parent
     // updates enabled, but avoid composing an identity for each draw pass.
@@ -1173,6 +1194,9 @@ export class WorldView {
     }
     const reaches = this.puddles.material.visible ? null :
       shadowReceivers(camera, this.sun, this.sunDirection.value, waterY);
+    if (this.solidVisibility) {
+      this.solidVisibility.solidView = reaches && solidShadowView(target, right, up, radius, reaches);
+    }
     const rows = this.treeRows;
     rows.fill(0);
     this.treeDepths?.fill(this.sun.shadow.camera.far);

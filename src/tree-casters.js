@@ -1,4 +1,4 @@
-import { DataTexture, InstancedMesh, MeshBasicNodeMaterial, NodeMaterial, RedFormat, Sphere, Vector3 } from 'three/webgpu';
+import { DataTexture, InstancedMesh, Matrix4, MeshBasicNodeMaterial, NodeMaterial, RedFormat, Sphere, Vector3 } from 'three/webgpu';
 import { texture, vec4 } from 'three/tsl';
 import { imagePixels } from './trace-scene.js';
 
@@ -65,7 +65,12 @@ export function visibleCrowns(batch, view, layer) {
     record = { batch, copy, ids: new Int32Array(batch.instanceMatrix.count) };
     views.set(batch, record);
   }
-  const { copy, ids, depth } = record;
+  return packInstances(record, view, true);
+}
+
+function packInstances(record, view, wind) {
+  const { batch, copy, ids, depth } = record;
+  const g = batch.geometry;
   // The ordinary cinematic view also reuses this packed batch.
   // Only the traced pass can opt back into the depth draw.
   if (depth) depth.visible = false;
@@ -88,7 +93,7 @@ export function visibleCrowns(batch, view, layer) {
   for (let i = 0; i < batch.count; i++) {
     let bound = record.bounds[i];
     if (!bound) {
-      treeBounds(g, true, batch.instanceMatrix, i);
+      treeBounds(g, wind, batch.instanceMatrix, i);
       bound = record.bounds[i] = sphere.clone();
     }
     if (!view.intersectsSphere(bound)) continue;
@@ -108,6 +113,45 @@ export function visibleCrowns(batch, view, layer) {
     uploadInstances(copy.instanceColor, first, end);
   }
   return record;
+}
+
+const solidCopies = new WeakMap();
+const identity = new Matrix4();
+
+// Select only inside the solid shadow draw, after Three has checked the
+// original layers, visibility and frustum. Neither the eye nor mirrors see
+// this detached copy. Chunk transforms are world-space, as for the trees.
+export function solidShadowView(target, right, up, radius, reaches) {
+  const delta = new Vector3();
+  // Leave room for float32 transforms on very long drives.
+  const padding = Math.max(0.1, target.length() * 2 ** -19);
+  return {
+    intersectsSphere(bound) {
+      delta.subVectors(bound.center, target);
+      const extent = radius + bound.radius + padding;
+      return Math.abs(delta.dot(right)) <= extent && Math.abs(delta.dot(up)) <= extent &&
+        reaches(delta, bound.radius + padding);
+    },
+    caster(batch, wind) {
+      if (!reaches || !batch.frustumCulled || !batch.instanceColor ||
+          !batch.matrixWorld.equals(identity)) return batch;
+      let record = solidCopies.get(batch);
+      if (!record) {
+        const copy = new InstancedMesh(batch.geometry, batch.material, batch.instanceMatrix.count);
+        copy.instanceColor = batch.instanceColor.clone();
+        copy.castShadow = true;
+        record = { batch, copy, ids: new Int32Array(batch.instanceMatrix.count) };
+        solidCopies.set(batch, record);
+        batch.addEventListener('dispose', () => {
+          solidCopies.delete(batch);
+          copy.dispose();
+        });
+      }
+      // The crown expansion exceeds windBend's maximum shrub displacement
+      // (0.12 * length(vec3(windDirection, -0.12)) * vertical scale).
+      return packInstances(record, this, wind).copy;
+    },
+  };
 }
 
 // Dense woods have several overlapping layers of expensive leaf shading.
