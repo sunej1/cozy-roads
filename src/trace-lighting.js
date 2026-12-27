@@ -1,4 +1,4 @@
-import { DrivingInputBudget } from './timing.js';
+import { DrivingInputBudget, pacingTrial } from './timing.js';
 import { mistColumns } from './weather.js';
 import { bladeHeight, pressedBladeNormal } from './forest.js';
 import { captureVehicle } from './trace-vehicle.js';
@@ -1893,7 +1893,10 @@ export function makeTraceLighting(renderer, scene, camera, landscape, requestFra
       // Only scale the scene input. Keep the lighting grid and display fixed.
       if (driving && mode === 'hybrid' && upscaling === 'fsr1-aa' && !generate &&
           !precipitation && pixels > 1380000) {
-        if (previousMode) inputBudget.update(performance.now());
+        if (previousMode) {
+          if (pacingTrial) pacingTrial.observe(inputBudget, performance.now());
+          else inputBudget.update(performance.now());
+        }
       } else inputBudget.reset();
       const sceneBudget = precipitation ? 1240000 : 1380000;
       const pathBudget = precipitation ? 11200 : 12800;
@@ -1939,6 +1942,7 @@ export function makeTraceLighting(renderer, scene, camera, landscape, requestFra
         meter.remember();
         oldest = submitted;
         submitted = driving ? renderer.backend.device.queue.onSubmittedWorkDone() : undefined;
+        pacingTrial?.track(submitted);
       } finally {
         landscape.water.setMotion(null);
         landscape.puddles.setMotion(null);

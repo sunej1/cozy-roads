@@ -12,7 +12,7 @@ import { makeTraceLighting } from './trace-lighting.js';
 import { makeCinematic, makeStandardPowder } from './cinematic.js';
 import { LANE_CENTER, BENCHMARK_SECONDS, clamp, drive, groundPose, joinRoad, mix, newCarState, spawnStation, surfaceAt, TOUR_SPEED } from './route.js';
 import { VEHICLES, vehicleId } from './vehicles.js';
-import { RecentFrames, ResolutionBudget, summarize } from './timing.js';
+import { RecentFrames, ResolutionBudget, summarize, pacingTrial } from './timing.js';
 
 const element = id => document.getElementById(id);
 const canvas = element('view');
@@ -709,6 +709,10 @@ async function renderTraced() {
 }
 
 async function frame(now) {
+  if (pacingTrial?.skip(now, mode === 'driving' && !document.hidden)) {
+    requestAnimationFrame(frame);
+    return;
+  }
   if (needsRender || document.hidden) resetGeneration();
   // Sample steering after backpressure from the GPU, before advancing
   // physics. Keep the animation clock shared by the camera and effects.

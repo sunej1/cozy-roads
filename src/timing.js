@@ -47,6 +47,47 @@ export class RecentFrames {
   }
 }
 
+// The separate pacing build aims for one real frame every 30 ms.
+// Keep animation timestamps for deadlines and monotonic wall time for
+// GPU completion. The next rendered frame still sees all elapsed time.
+export class PacingTrial {
+  skip(timestamp, driving) {
+    if (!driving) {
+      this.due = this.skippedAt = undefined;
+      return false;
+    }
+    const due = this.due ?? timestamp;
+    if (timestamp < due - 0.6) {
+      this.skippedAt ??= performance.now();
+      return true;
+    }
+    // A missed deadline should not trigger a burst of catch-up frames.
+    this.due = Math.max(due + 30, timestamp + 13.5);
+    return false;
+  }
+
+  track(submitted) {
+    this.skippedAt = this.completedAt = undefined;
+    this.pending = submitted;
+    submitted?.then(() => {
+      if (submitted === this.pending) this.completedAt = performance.now();
+    }, () => {}); // The renderer handles device loss.
+  }
+
+  observe(budget, now) {
+    // Only deduct the overlap of a skipped callback and an idle GPU.
+    // Keep the normal long-pause reset and the original clock for the
+    // next sample. A late completion from an older frame cannot count.
+    const idle = Math.max(this.skippedAt, this.completedAt);
+    if (this.completedAt > budget.last && idle < now && now - budget.last <= 200) {
+      budget.last += now - idle;
+    }
+    budget.update(now);
+  }
+}
+
+export const pacingTrial = import.meta.env?.MODE === 'pacing' ? new PacingTrial() : null;
+
 // Observe rendered frames after GPU backpressure. A single long task
 // shouldn't force a resize. Require a run of slow frames and give the
 // GPU time to settle before allowing a return to the larger input.

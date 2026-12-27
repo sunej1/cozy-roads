@@ -50,7 +50,7 @@ Use the [summer night inputs](#sustained-summer-night-check) for left turns and 
 
 Time the runs without video capture. Score from 0.3 seconds through the earlier of the last moving sample and 0.1 seconds before the end. For each set of 30 consecutive intervals, divide 30 by the elapsed seconds. Track main scene render starts and Chrome compositor swaps separately. Keep the lowest rate, when it occurred, the longest single gap and the number of gaps over 50 ms. Mark scene resolution changes on the same clock. A headless compositor trace cannot verify physical display timing.
 
-Repeat the summer and spring night rows in alternation, starting and ending with summer for five drives total. Check the hillside at 47–53 seconds as well as the turn at 64–66 seconds. The slowest stretch can move between runs.
+Repeat the summer and spring night rows in alternation, starting and ending with summer for five drives total. Check the hillside at 47–53 seconds as well as the turn at 64–66 seconds. Keep driving through 94–97 seconds. In the fifth night repeat on the M2, a slow window began at 94.84 seconds even though the earlier hillside turn passed. At 95 seconds the car was off road near station 4864 m and world X 153 m. Match the pose as well as the clock because the timer starts after the car reaches 10 km/h.
 
 For the shadow comparison, record consecutive frames from tick 330 of the sunlit summer forest drive and tick 655 of autumn dusk. Follow the moving boundary between light and shade on the verge and the car roof. Check that the orange canopy keeps its contrast against the sky. For a separate night comparison with `f60c31c`, use the summer hillside drive at tick 7860. Advance four ticks per frame. Watch the illuminated trunks above the beam and the wildflowers as the car passes them.
 
@@ -86,6 +86,14 @@ Extend the summer night check to 100 seconds per drive. Run capped, uncapped, un
 Apply the cap in the test harness only. At the start of a visible driving animation callback, initialize the deadline to the current callback timestamp if unset. If the callback is more than 0.6 ms early, request another callback and return before updating the game. Otherwise set the next deadline to the later of the old deadline plus 25 ms and the current timestamp plus 9 ms. Clear it outside visible driving. Preserve elapsed time on the next rendered frame so skipped callbacks do not slow the car.
 
 Log the scene input size and GPU performance state alongside the two frame rates. A cap can delay resolution recovery because the input controller includes the wait between frames. Compare the same positions and check for repeated frames, long gaps and lower input detail. A clock change can affect both averages and lows, so avoid attributing differences to pacing alone.
+
+### Test the 30 ms deadline with GPU idle correction
+
+Run `npm run dev -- --mode pacing` for a separate local trial. For production timings, build with `npm run build -- --mode pacing --outDir node_modules/.cache/pace-preview` and start `npm run preview -- --outDir node_modules/.cache/pace-preview`. Keep the regular build in a separate directory. Use `?lighting=hybrid&upscale=fsr1-aa` with frame generation off. Only the pacing build limits interactive driving. Ordinary builds stay uncapped.
+
+This experiment targets 33⅓ real frames per second. The deadline advances by 30 ms, allowing at least 13.5 ms after a late callback. The resolution controller discounts only time after both a skipped callback and completion of the last GPU submission. Pauses and game time still use the actual clock.
+
+Use the [full seasonal run](#full-seasonal-run) and the five night repeats. Record the percentage of each drive spent at 1306 × 849. Watch for an unnecessary drop in winter day, winter dusk or autumn night. A lower average frame rate is expected on easy roads. Compare the slowest 30 intervals, single-frame gaps over 50 ms and the grass in motion before deciding whether the pacing helps.
 
 ## Dense spring meadow check
 

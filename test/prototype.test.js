@@ -10,11 +10,51 @@ import { WorldView, puddleGeometry, roadGeometry } from '../src/world-view.js';
 import { Box3, DynamicDrawUsage, Frustum, OrthographicCamera, Scene } from 'three/webgpu';
 import { coveredStrips, Horizon, mountainPage } from '../src/horizon.js';
 import { VEHICLES, vehicleId } from '../src/vehicles.js';
-import { DrivingInputBudget, RecentFrames, ResolutionBudget, summarize } from '../src/timing.js';
+import { DrivingInputBudget, RecentFrames, ResolutionBudget, summarize, PacingTrial } from '../src/timing.js';
 
 const raster = readFileSync(new URL('../assets/shuksan.u16', import.meta.url));
 const elevations = carveBedrock(new Uint16Array(raster.buffer, raster.byteOffset, raster.byteLength / 2));
 const createWorld = seed => seededWorld(seed, elevations);
+
+test('pacing skips early callbacks, resets on pause and avoids catch-up bursts', () => {
+  const trial = new PacingTrial();
+  assert.equal(trial.skip(100, true), false);
+  assert.equal(trial.skip(116, true), true);
+  assert.equal(trial.skip(129.5, true), false);
+  assert.equal(trial.skip(159, true), true);
+  assert.equal(trial.skip(250, true), false);
+  assert.equal(trial.skip(257, true), true);
+  assert.equal(trial.skip(258, false), false);
+  assert.equal(trial.skip(260, true), false);
+  assert.equal(trial.skippedAt, undefined);
+});
+
+test('pacing discounts only the idle part of an intentional wait', async () => {
+  const trial = new PacingTrial(), budget = new DrivingInputBudget();
+  budget.update(100);
+  budget.hold = 0;
+  trial.skippedAt = 115;
+  trial.completedAt = 121;
+  trial.observe(budget, 134);
+  assert.equal(budget.samples[0], 21);
+  assert.equal(budget.last, 134);
+  trial.skippedAt = 151;
+  trial.completedAt = 145;
+  trial.observe(budget, 168);
+  assert.equal(budget.samples[1], 17);
+  trial.track(Promise.resolve());
+  trial.track(new Promise(() => {}));
+  await Promise.resolve();
+  assert.equal(trial.completedAt, undefined);
+  trial.skippedAt = 185;
+  trial.observe(budget, 202);
+  assert.equal(budget.samples[2], 34);
+  trial.skippedAt = 219;
+  trial.completedAt = 228;
+  trial.observe(budget, 490);
+  assert.equal(budget.count, 0);
+  assert.equal(budget.last, 490);
+});
 
 test('driving input resists isolated hitches and recovers only after sustained headroom', () => {
   const budget = new DrivingInputBudget();
