@@ -23,6 +23,14 @@ Measure performance again with recording off. Track frame intervals through the 
 
 For a sensitivity check, repeat a short drive with ray centers displaced by just under half a cell. Shift all surface, motion, soil and grass guide lookups with the rays, including the previous frame's reprojection. Hold the volume origin and update timing constant for the paired experiment. Look for spots that move when the sampling pattern changes. This test isolates dependence on ray position. Repeat with normal volume updates and actual frame timing to assess visible flicker.
 
+## Summer meadow detail check
+
+Use the summer meadow above and the right-turn inputs from the dense spring meadow check. Use Cinematic, Combined and FSR 1 Stabilized with no generated frames. At 2205 × 1434 output, compare 1456 × 947 and 1306 × 849 scene inputs with the same 140 × 91 lighting grid. Keep the full-lighting reference at 2205 × 1434.
+
+- For a synchronized comparison, advance the car to tick 540, then render 24 consecutive frames, four physics steps per frame. Set the same animation clock for the two runs. Check positions and camera transforms before evaluating the footage. Exclude the first three frames from detail measurements to allow the history to settle.
+- Check the slope left of the car, the track between the tires, the white flowers and the reflected shoreline. At this output size, a 510 × 510 rectangle starting at pixel (60, 716) covers nearby grass. Compare average luminance and the mean magnitude of the horizontal and vertical one-pixel luminance differences on uncompressed frames. Inspect the video too. A larger gradient can mean more texture or more noise.
+- For a real-time check, start from rest. Inspect the shoulder crossing and the slope after tick 562. If the encoder drops frames, copy 18 consecutive output textures to separate readback buffers and encode them only after the last copy. Verify consecutive render numbers and record the elapsed time. Use a separate run with capture disabled for frame timing.
+
 ## Sustained summer night check
 
 Use the summer hillside route above with FSR 1 Stabilized, frame generation off, and dry weather. Repeat four 46-second drives in one browser session with a fresh game load each time. Start timing once the car reaches 10 km/h and the driving resolution is active. Record each drive separately. A cold start can pass while the same route later falls below 30 FPS.
@@ -68,5 +76,7 @@ Use the Wayfarer. For winter dusk follow the sustained summer night inputs, star
 | Autumn dawn | 83472 | 6250 | 4176 | 4188 | −133.54 → −94.74 |
 
 Test autumn day and night separately. At tick 1272 both should have station −6026.39 m and speed 13.45 m/s. The input sequence puts the car at the same crossing with different lighting costs.
+
+For the summer hillside at night, extend the left-turn drive beyond the 46-second check. Around ticks 7032–7044 the car crosses deep water near station 4304 m and returns from world X near −72 m to 46 m. Continue beyond 65 seconds to include the next slow turn. Check both the three seconds approaching the jump and the return itself. Preparing hidden terrain can move work earlier. Record the scene input size and GPU performance state near each low.
 
 Timestamp the position samples on the same clock as frame delivery. Separate the last frame in the water, the first roadside frame and the next two frames. Check for a gap overlapping the jump and measure the slowest 30 consecutive intervals across the approach and return. Include the jump in the route totals. Inspect real-time footage for missing geometry, stale reflections or shoreline history on the road. The HUD can show the recovery message for three seconds, so use the change in position to locate the cut.
