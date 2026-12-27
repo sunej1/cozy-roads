@@ -132,6 +132,16 @@ Record at least 21 seconds. Immediately before tick 1920, the car should be off 
 
 Inspect the stretch between ticks 1920 and 2040 separately. Log flower indices submitted in the main scene, GPU time spent reconstructing lighting, and the slowest 30 browser display intervals. Compare the same camera path across builds. Repeat with the session warmed up before attributing a change in sustained FPS to a shader.
 
+## Distant lake reflection check
+
+Follow the summer night hillside route from 3426 m. The first distant reflection normally appears near tick 1663. Repeat from the same start in spring daylight, autumn dusk and winter daylight. Use a second route for spring dawn with seed `83472`, start `4600` and the dense spring meadow controls. Record the first capture and subsequent captures separately. Time the CPU work inside `captureLake` and count new renderer bindings without GPU readbacks or extra renders.
+
+For a separate image check, compare the ordinary capture with a second capture at the same pose using the full viewport for CPU culling. Keep the scissor and GPU projection unchanged. Save the original scene, camera, material and renderer **before** the first capture. Three.js can replace the camera on the shared node frame during nested rendering. Reusing that frame for the second capture can leave the first target untouched and produce a false match.
+
+Copy the painted rectangle, including its one-pixel border, from the same virtual camera’s RGBA16F target after each draw. Compare all four channels. First hide the scene and set the second background to magenta for one pair. Verify the changed pixels before counting any matches. Exclude that pair from the comparison. If repeated draws differ, measure a same-version repeat at the same pose and check changed coordinates against the sample bounds for the current frame and every frame that reuses the capture.
+
+Run `node --test test/motion-rendering.test.js` to check projected texel positions, depth and camera restoration when culling throws.
+
 ## Deep-water recovery check
 
 Use the Wayfarer. For winter dusk follow the sustained summer night inputs, starting with a left turn at tick 294. For the other five drives follow the dense spring meadow inputs, starting with a right turn at tick 294. Keep dry weather, Cinematic, Combined, FSR 1 Stabilized and frame generation off. Continue holding the throttle after the camera returns to the road. The positions below bracket the jump at 12-tick sampling intervals, measured before each physics step.

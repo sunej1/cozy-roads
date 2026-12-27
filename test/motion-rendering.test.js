@@ -393,6 +393,49 @@ test('lake viewport preserves projected texels, clip depth and renderer callback
   assert.deepEqual(target.viewport.toArray(), [0, 0, 1103, 717]);
 });
 
+test('only mirror culling uses the scissor and restores the camera even if projection fails', () => {
+  const camera = new PerspectiveCamera(), virtual = camera.clone(), scene = new Scene();
+  const target = new RenderTarget(), matrix = virtual.projectionMatrix;
+  const original = matrix.clone(), mirror = { getVirtualCamera: () => virtual, getRenderTarget: () => target };
+  const viewport = new Box2(new Vector2(0.2, 0.15), new Vector2(0.9, 0.7));
+  const paint = new Box2(new Vector2(0.3, 0.28), new Vector2(0.58, 0.48));
+  const point = new Vector3(1.4, 1, -20), expected = point.clone().applyMatrix4(original);
+  const verify = (projection, rect) => {
+    const actual = point.clone().applyMatrix4(projection);
+    assert.equal(actual.z, expected.z);
+    assert.ok(Math.abs(rect.x + (1 + actual.x) * rect.width / 2 - (1 + expected.x) * target.width / 2) < 1e-9);
+    assert.ok(Math.abs(rect.y + (1 - actual.y) * rect.height / 2 - (1 - expected.y) * target.height / 2) < 1e-9);
+  };
+  function begin(eye, context) {
+    assert.equal(this, pipeline);
+    if (eye === camera) return eye.projectionMatrix;
+    assert.equal(eye, virtual);
+    verify(eye.projectionMatrix, target.scissor);
+    if (context.fail) throw Error('culling interrupted');
+    return context;
+  }
+  const pipeline = { begin }, renderer = { drawingPipeline: pipeline };
+  const frame = { scene, camera, renderer };
+  for (const fail of [false, true]) {
+    matrix.copy(original);
+    const run = () => captureLake(mirror, frame, () => {
+      target.setSize(1103, 717);
+      scene.onBeforeRender(renderer, scene, virtual, target);
+      assert.equal(pipeline.begin(camera), camera.projectionMatrix);
+      const context = { fail };
+      assert.equal(pipeline.begin(virtual, context), context);
+      assert.equal(virtual.projectionMatrix, matrix);
+      verify(matrix, target.viewport);
+    }, viewport, paint);
+    if (fail) assert.throws(run, /culling interrupted/);
+    else run();
+    assert.equal(pipeline.begin, begin);
+    assert.equal(virtual.projectionMatrix, matrix);
+    verify(matrix, target.viewport);
+    assert.equal(target.scissorTest, false);
+  }
+});
+
 test('cached terrain blocks only complete foreground ridges and retains an open notch during camera travel', () => {
   const camera = new PerspectiveCamera(59, 2205/1434, 0.25, 16800);
   camera.zoom = 1/1.12;

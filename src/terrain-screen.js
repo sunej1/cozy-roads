@@ -341,6 +341,16 @@ function lakeRect(rect, region, width, height) {
   rect.set(x, y, right - x, bottom - y);
 }
 
+function cropLakeProjection(matrix, target, rect) {
+  const { x, y, width: w, height: h } = rect;
+  const { width, height } = target;
+  const m = matrix.elements;
+  for (let i = 0; i < 16; i += 4) {
+    m[i] = (m[i] * width + m[i+3] * (width - 2*x - w)) / w;
+    m[i+1] = (m[i+1] * height + m[i+3] * (2*y + h - height)) / h;
+  }
+}
+
 // Three resets the viewport on setSize and then builds the oblique
 // clip plane. Apply the crop after each step. The same pixel centres
 // map to the same world rays, and the depth and w rows stay intact.
@@ -349,6 +359,9 @@ export function captureLake(mirror, frame, capture, region, scissor) {
   const virtual = mirror.getVirtualCamera(camera);
   const target = mirror.getRenderTarget(virtual);
   const resize = target.setSize, before = scene.onBeforeRender;
+  const pipeline = scissor && frame.renderer?.drawingPipeline;
+  const begin = pipeline?.begin;
+  let cull;
   target.setSize = function (width, height, depth) {
     resize.call(this, width, height, depth);
     lakeRect(this.viewport, region, width, height);
@@ -360,17 +373,29 @@ export function captureLake(mirror, frame, capture, region, scissor) {
   scene.onBeforeRender = function (renderer, world, eye, output) {
     before.call(this, renderer, world, eye, output);
     if (eye !== virtual || output !== target) return;
-    const { x, y, width: w, height: h } = target.viewport;
-    const { width, height } = target;
-    const m = eye.projectionMatrix.elements;
-    for (let i = 0; i < 16; i += 4) {
-      m[i] = (m[i] * width + m[i+3] * (width - 2*x - w)) / w;
-      m[i+1] = (m[i+1] * height + m[i+3] * (2*y + h - height)) / h;
+    // Distant water samples a smaller rectangle than the stable viewport.
+    // Three builds its CPU frustum in begin(). Restrict that frustum to
+    // the painted pixels, then restore the projection before rendering.
+    if (begin) {
+      cull = eye.projectionMatrix.clone();
+      cropLakeProjection(cull, target, target.scissor);
+      pipeline.begin = function (camera, context) {
+        if (camera !== virtual) return begin.call(this, camera, context);
+        const original = camera.projectionMatrix;
+        camera.projectionMatrix = cull;
+        try {
+          return begin.call(this, camera, context);
+        } finally {
+          camera.projectionMatrix = original;
+        }
+      };
     }
+    cropLakeProjection(eye.projectionMatrix, target, target.viewport);
   };
   try {
     return capture(frame);
   } finally {
+    if (cull) pipeline.begin = begin;
     scene.onBeforeRender = before;
     target.setSize = resize;
     if (scissor) {
