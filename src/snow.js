@@ -161,6 +161,7 @@ export class SnowSurface {
     this.pack = new Snowpack();
     this.meshes = new Map();
     this.preparedTiles = new Map();
+    this.retiredMeshes = [];
     this.wheels = [];
     this.travel = [];
     this.blank = new THREE.DataTexture(new Uint8Array([255]), 1, 1, THREE.RedFormat);
@@ -375,9 +376,14 @@ export class SnowSurface {
     }
   }
 
-  release(mesh) {
+  release(mesh, defer = false) {
     this.scene.remove(mesh);
     mesh.geometry.dispose();
+    if (defer) this.retiredMeshes.push(mesh);
+    else this.disposeMesh(mesh);
+  }
+
+  disposeMesh(mesh) {
     mesh.dispose();
     if (mesh.material !== this.material) {
       mesh.material.map.dispose();
@@ -385,13 +391,23 @@ export class SnowSurface {
     }
   }
 
+  flushRetired() {
+    for (const mesh of this.retiredMeshes) this.disposeMesh(mesh);
+    this.retiredMeshes.length = 0;
+  }
+
   update(x, z) {
-    this.center.value.set(x, z);
+    this.flushRetired();
     const cx = Math.floor(x / TILE),
       cz = Math.floor(z / TILE);
+    // After a camera cut the entire snow grid can change at once. Keep
+    // the pipeline alive until its replacement meshes have drawn once.
+    const cut = Math.abs(cx - Math.floor(this.center.value.x / TILE)) >= SPAN ||
+      Math.abs(cz - Math.floor(this.center.value.y / TILE)) >= SPAN;
+    this.center.value.set(x, z);
     for (const [id, t] of this.meshes)
       if (Math.max(Math.abs(t.cx - cx), Math.abs(t.cz - cz)) > (this.pack.tiles.has(id) ? 8 : RADIUS)) {
-        this.release(t.mesh);
+        this.release(t.mesh, cut);
         this.meshes.delete(id);
       }
     for (let j = cz - RADIUS; j <= cz + RADIUS; j++)
@@ -441,6 +457,7 @@ export class SnowSurface {
   }
 
   clear() {
+    this.flushRetired();
     for (const { mesh } of this.meshes.values()) {
       this.release(mesh);
     }

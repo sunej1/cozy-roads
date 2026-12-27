@@ -674,6 +674,29 @@ test('snow streaming releases retired meshes and their geometry once, keeping th
   assert.deepEqual(released, [removed.geometry, removed, kept.geometry, kept]);
 });
 
+test('snow cuts remove old tiles immediately but keep their pipeline until the replacement frame', () => {
+  const snow = new SnowSurface(new THREE.Scene(), world, () => 1);
+  snow.update(0, 0);
+  const old = [...snow.scene.children];
+  let geometry = 0, meshes = 0;
+  for (const mesh of old) {
+    mesh.geometry.addEventListener('dispose', () => geometry++);
+    mesh.addEventListener('dispose', () => meshes++);
+  }
+  snow.update(-40, 0);
+  assert.ok(old.every(mesh => mesh.parent === null));
+  assert.equal(snow.scene.children.length, old.length);
+  assert.equal(geometry, old.length);
+  assert.equal(meshes, 0);
+  snow.update(-40, 0);
+  assert.equal(meshes, old.length);
+  for (const mesh of snow.scene.children) mesh.addEventListener('dispose', () => meshes++);
+  snow.update(-40, 64);
+  snow.clear();
+  assert.equal(meshes, old.length * 2);
+  assert.equal(snow.scene.children.length, 0);
+});
+
 test('winter driving prepares one detached tile at a time and preserves the whole snow surface', () => {
   const height = (s, x) => 12 + 0.2 * x - 0.13 * s;
   for (const [heading, speed, dx, ds] of [[0, 14, 0, 2], [Math.PI / 2, -14, -2, 0], [Math.PI / 4, 14, 2, 2]]) {
