@@ -2,7 +2,7 @@ import { buildTerrain } from '../src/terrain.js';
 import { frontSamples } from '../src/trace-front.js';
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { Box3, BoxGeometry, Color, DoubleSide, Group, InstancedMesh, InterleavedBuffer, InterleavedBufferAttribute, Matrix4, Mesh, MeshPhysicalMaterial, MeshStandardMaterial, Vector3 } from 'three/webgpu';
+import { Box3, BoxGeometry, Color, DoubleSide, Group, InstancedMesh, InterleavedBuffer, InterleavedBufferAttribute, Matrix4, Mesh, MeshPhysicalMaterial, MeshStandardMaterial, PlaneGeometry, Vector3 } from 'three/webgpu';
 import { intersect } from '../src/trace-radiance.js';
 import { captureVehicle, vehicleBake } from '../src/trace-vehicle.js';
 import { packTraceBVH, packVehicle } from '../src/software-trace.js';
@@ -29,6 +29,32 @@ test('both tracers receive scene-local terrain and seasonal crowns', async () =>
   assert.ok(fall.length > 12 && fall.length % 12 === 0 && fall.every(Number.isFinite));
   view.season = 'winter';
   assert.ok(buildTraceScene(view, center, [entry]).triangles.length < fall.length);
+});
+
+test('dipped beams use the fitted fir silhouette even when the camera uses an impostor', () => {
+  const light = { color: new Color(), intensity: 1 };
+  const atlas = { image: { width: 1, height: 1, pixels: new Uint8Array([130,180,90,255]) } };
+  const fir = { meshMaterial: { alphaTest: 0.23, map: atlas } };
+  const beam = { value: 1 };
+  const view = { sun: light, skyLight: light, sunDirection: { value: new Vector3(0,1,0) },
+    season: 'summer', weather: { rain: { value: 0 }, beam }, treeImpostors: { fir },
+    distantConifer: new PlaneGeometry(0.5, 4).translate(0,2,0) };
+  const tree = { count: 1, geometry: new PlaneGeometry(8,8), getMatrixAt(_, m) { m.identity(); } };
+  const entry = { tile: { index: [] }, trees: tree, broadleaves: [], rocks: { count: 0 },
+    rails: [], outcrops: new Map() };
+  const cast = () => {
+    const { triangles, treeStart } = buildTraceScene(view, new Vector3(), [entry], true);
+    const mesh = packTraceBVH(triangles, treeStart);
+    return x => intersect(mesh, new Vector3(x,0.8,4), new Vector3(0,0,-1), 8) >= 0;
+  };
+  const lit = cast();
+  assert.ok(lit(0.1));
+  assert.ok(!lit(1.2));
+  beam.value = 0;
+  assert.ok(cast()(1.2));
+  beam.value = 1;
+  view.distantConifer = null;
+  assert.ok(cast()(1.2));
 });
 
 test('terrain clipping preserves the full triangle stream at bends and volume boundaries', () => {

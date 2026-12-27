@@ -310,6 +310,14 @@ function* sceneSteps(landscape, origin, chunks, moving = false) {
   for (const mesh of grasses) yield* instances(mesh, mesh.geometry, mesh.material.color);
   const treeStart = cursor / 12;
   const foliage = [];
+  // The solid cone seals the space under the lowest branches. At dusk
+  // and night fit the existing crossed fir cards to their alpha mask so
+  // a moving headlight can shine through. The camera may already be
+  // drawing an impostor, whose atlas has a different UV layout.
+  const movingFir = moving && !landscape.low && landscape.weather.beam?.value
+    ? landscape.distantConifer : null;
+  const firMaterial = landscape.treeImpostors?.fir?.meshMaterial;
+  let fittedFir;
   const bark = landscape.barkMaps && { oak: layer(landscape.barkMaps.oak), maple: layer(landscape.barkMaps.maple) };
   for (const { trees, broadleaves } of chunks) {
     for (const mesh of [trees, ...broadleaves]) {
@@ -324,8 +332,13 @@ function* sceneSteps(landscape, origin, chunks, moving = false) {
           ? [mesh, template.leaves, mesh.material.color, true]
           : [mesh, crown, colors.leaf, season === 'autumn']);
       } else {
-        const base = template ? colors.white : season === 'winter' ? colors.snow : colors.fir;
-        foliage.push([mesh, template?.leaves ?? fir, base, true]);
+        if (movingFir && firMaterial?.map?.image) {
+          fittedFir ??= treeTraceGeometry({ geometry: movingFir, material: firMaterial },
+            false, imagePixels(firMaterial.map.image)).leaves;
+        }
+        const leaves = template?.leaves ?? fittedFir;
+        const base = leaves ? colors.white : season === 'winter' ? colors.snow : colors.fir;
+        foliage.push([mesh, leaves ?? fir, base, true]);
       }
     }
   }
