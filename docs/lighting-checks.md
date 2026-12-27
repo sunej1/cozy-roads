@@ -142,6 +142,14 @@ Copy the painted rectangle, including its one-pixel border, from the same virtua
 
 Run `node --test test/motion-rendering.test.js` to check projected texel positions, depth and camera restoration when culling throws.
 
+## Driving ray readback and recovery
+
+Use the spring night drive above. Run `node --test test/trace-pass.test.js` and open `test/trace-lighting.html` on WebGPU. The partial-grid test exercises seven dispatches. For a 140 × 91 RGBA16F grid the active row is 1120 bytes, the WebGPU pitch is 1280 bytes and the staging buffer is 116480 bytes. On the M2 the same buffer handled seven successful maps and unmaps, followed by one destruction at disposal. A frame can skip the check while a previous map is pending. Exclude the test's own independent pixel reads from this count.
+
+In a separate test run, reject one motion read after physics tick 420 and before the buffer is mapped. Leave the GPU dispatch and texture contents unchanged. The next moving frame should use the renderer’s blocking verification path exactly once. Check that the compute shader continues to run, then that concurrent checks resume. A missing pixel is a different failure. Its row still needs a retry, and the reduced budget needs 16 clean driving frames before recovery.
+
+To compare contents, enqueue an ordinary renderer read from the same target immediately after the motion copy, before yielding to the next frame. Check all four half-float channels against the mapped buffer in each active row. Skip padding and any unused tail retained after a resize. Keep comparison reads and fault injection out of normal timing runs.
+
 ## Deep-water recovery check
 
 Use the Wayfarer. For winter dusk follow the sustained summer night inputs, starting with a left turn at tick 294. For the other five drives follow the dense spring meadow inputs, starting with a right turn at tick 294. Keep dry weather, Cinematic, Combined, FSR 1 Stabilized and frame generation off. Continue holding the throttle after the camera returns to the road. The positions below bracket the jump at 12-tick sampling intervals, measured before each physics step.
