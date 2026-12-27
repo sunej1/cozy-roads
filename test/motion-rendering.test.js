@@ -33,7 +33,7 @@ test('changing the driving input preserves the mirror projection and subpixel ji
   const beauty = { getTextureNode: () => source, setResolutionScale() {} };
   const finish = cinematicFinish(renderer, camera, { night: float(0) }, beauty, source.rgb, source, { source });
   const full = Math.sqrt(1380000 / (width * height));
-  const reduced = Math.sqrt(1220000 / (width * height));
+  const reduced = Math.sqrt(1110000 / (width * height));
   let captures = 0;
   const mirror = { updateBefore() { captures++; this.hasOutput = true; } };
   followPlane(mirror, { value: 0 }).setMotion('dusk');

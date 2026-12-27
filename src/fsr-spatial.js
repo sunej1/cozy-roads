@@ -106,7 +106,7 @@ export function fsrRcas(input, sharpness = 0.5) {
 // Optional temporal AA at input resolution, before the two spatial FSR filters.
 // Clamp reprojected colour to the current neighbourhood and reject large
 // differences at newly visible edges. Streaks have no reliable velocity.
-export function stabilizeInput(display, motion, previous, ready, smoothing = 0.10) {
+export function stabilizeInput(display, motion, previous, ready, ringWeight = 0.10) {
   return Fn(() => {
     // Here the source and destination have identical dimensions. Sampling
     // at the pixel centre avoids a one-texel shift if a rounded UV lands
@@ -127,7 +127,11 @@ export function stabilizeInput(display, motion, previous, ready, smoothing = 0.1
     const trust = smoothstep(0.02, 0.28, delta.x.max(delta.y, delta.z)).oneMinus().mul(ready, 0.73);
     const inside = uv.greaterThanEqual(0).all().and(uv.lessThanEqual(1).all());
     const weight = inside.and(v.w.equal(0)).select(trust, 0);
-    return vec4(mix(mix(center, ring, smoothing), clipped, weight), 1);
+    // The reduced input uses a negative ring weight to restore local
+    // contrast. Keep the current sample in display range before blending
+    // so a bright edge cannot write a negative value into history.
+    const current = mix(center, ring, ringWeight).saturate();
+    return vec4(mix(current, clipped, weight), 1);
   })();
 }
 
@@ -138,10 +142,10 @@ export function spatialFinish(renderer, scene, motion = null) {
     null, null, { depthBuffer: false });
   let history = motion && new RenderTarget(1, 1, { type: HalfFloatType, depthBuffer: false });
   const previous = history && uniformTexture(history.texture);
-  const ready = uniform(0), smoothing = uniform(0.10);
+  const ready = uniform(0), ringWeight = uniform(0.10);
   let outputWidth, outputHeight;
   const input = history
-    ? rtt(stabilizeInput(display, motion, previous, ready, smoothing), null, null, { depthBuffer: false })
+    ? rtt(stabilizeInput(display, motion, previous, ready, ringWeight), null, null, { depthBuffer: false })
     : display;
   if (history) input.mergeable = false;
   const enlarged = rtt(fsrEasu(input), null, null, { depthBuffer: false });
@@ -158,9 +162,9 @@ export function spatialFinish(renderer, scene, motion = null) {
         outputWidth = width;
         outputHeight = height;
         if (!ready.value) history.setSize(Math.floor(width * scale), Math.floor(height * scale));
-        // A larger input texel already smooths the image. Retain the
-        // history clamp but avoid spreading each current tap twice.
-        smoothing.value = reduced ? 0 : 0.10;
+        // A larger scene texel softens fine detail. Reuse the four
+        // neighbours already read for history rejection.
+        ringWeight.value = reduced ? -0.08 : 0.10;
         previous.value = history.texture;
         input.setResolutionScale(scale);
       }

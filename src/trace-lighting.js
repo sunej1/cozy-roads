@@ -1900,7 +1900,7 @@ export function makeTraceLighting(renderer, scene, camera, landscape, requestFra
       // The backdrop and projection stay at nominal detail. Resizing
       // either would invalidate the cached horizon and lake mirror.
       viewScale = driving ? Math.min(1, Math.sqrt(sceneBudget / pixels)) : 1;
-      sceneScale = inputBudget.reduced ? Math.sqrt(1220000 / pixels) : viewScale;
+      sceneScale = inputBudget.reduced ? Math.sqrt(1110000 / pixels) : viewScale;
       lightingScale = Math.min(1, Math.sqrt((driving ? pathBudget : 951000) / pixels));
       if (!useCinematic) beauty.setResolutionScale(1);
       method.value = mode === 'software' ? 0 : mode === 'voxel' ? 1 : 2;

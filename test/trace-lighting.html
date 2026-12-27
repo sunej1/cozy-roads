@@ -153,7 +153,7 @@ async function checkSpatialSequence(renderer) {
     if (resized.some((v, i) => v !== fresh[i])) throw new Error('FSR reused history across resize');
     // The old input is sampled in normalized UVs when only the scene
     // resolution changes. A resize must work in both directions.
-    for (const [from, to] of [[0.66, 0.62], [0.62, 0.66]]) {
+    for (const [from, to] of [[0.66, 0.59], [0.59, 0.66]]) {
       await draw(0, false, 83, from);
       const changed = await draw(0.6, true, 83, to);
       const cleared = await draw(0.6, false, 83, to);
@@ -186,13 +186,23 @@ async function checkSpatialCentres(renderer) {
   const zero = new DataTexture(new Uint8Array(4), 1, 1);
   source.needsUpdate = zero.needsUpdate = true;
   const target = new RenderTarget(w, h);
-  const input = new NodeMaterial(), sharpen = new NodeMaterial();
+  const input = new NodeMaterial(), sharpen = new NodeMaterial(), reduced = new NodeMaterial();
+  // Fold overshoot into the visible range before the 8-bit target can
+  // hide it. A saturated red checkerboard must still contain only 0 and 1.
+  const filtered = stabilizeInput(texture(source), texture(zero), texture(zero), uniform(0), -0.08);
+  reduced.fragmentNode = vec4(filtered.r.sub(filtered.r.saturate()).abs().mul(4), filtered.r, 0, 1);
   input.fragmentNode = stabilizeInput(texture(source), texture(zero), texture(zero), uniform(0), 0);
   // The RCAS limiter is zero on this black/red pattern. A texel shift
   // or a stray blend with an adjacent pixel will change the output.
   sharpen.fragmentNode = fsrRcas(texture(source), 0.05);
   try {
     renderer.setRenderTarget(target);
+    new QuadMesh(reduced).render(renderer);
+    const bounded = await renderer.readRenderTargetPixelsAsync(target, 0, 0, w, h);
+    for (let i = 0; i < pixels.length; i += 4) {
+      if (bounded[i] || bounded[i + 1] !== pixels[i]) throw new Error('FSR reduced input overshoot at ' + i / 4);
+    }
+    log('FSR reduced input preserved checkerboard contrast within display range');
     for (const [name, material] of [['input', input], ['sharpening', sharpen]]) {
       new QuadMesh(material).render(renderer);
       const result = await renderer.readRenderTargetPixelsAsync(target, 0, 0, w, h);
@@ -203,7 +213,7 @@ async function checkSpatialCentres(renderer) {
     }
   } finally {
     renderer.setRenderTarget(null);
-    for (const resource of [input, sharpen, source, zero, target]) resource.dispose();
+    for (const resource of [input, reduced, sharpen, source, zero, target]) resource.dispose();
   }
 }
 
