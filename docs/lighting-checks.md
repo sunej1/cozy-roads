@@ -114,11 +114,15 @@ The four runs on `f5b25ab` used the pacing build with the deadline replaced in t
 
 The GPU stayed at its highest observed state throughout the first run. On the three warm runs, the lowest browser rate occurred at 64.7–65.0 seconds near stations 4413–4419 m. The 40 FPS cap missed the 30 FPS target there and did not consistently reduce long gaps. The difference in GPU state makes the first run a poor estimate of sustained speed.
 
-### Test the 30 ms deadline with GPU idle correction
+### Test the 31 ms deadline and frame slot check
 
 Run `npm run dev -- --mode pacing` for a separate local trial. For production timings, build with `npm run build -- --mode pacing --outDir node_modules/.cache/pace-preview` and start `npm run preview -- --outDir node_modules/.cache/pace-preview`. Keep the regular build in a separate directory. Use `?lighting=hybrid&upscale=fsr1-aa` with frame generation off. Only the pacing build limits interactive driving. Ordinary builds stay uncapped.
 
-This experiment targets 33⅓ real frames per second. The deadline advances by 30 ms, allowing at least 13.5 ms after a late callback. The resolution controller discounts only time after both a skipped callback and completion of the last GPU submission. The wait ends as soon as the next callback is accepted. Include the following physics, camera and terrain work in the frame budget. Pauses and game time still use the actual clock.
+This experiment targets about 32.26 real frames per second. The deadline advances by 31 ms, allowing at least 13.5 ms after a late callback. The resolution controller discounts only time after both a skipped callback and completion of the last GPU submission. The wait ends as soon as the next callback is accepted. Include the following physics, camera and terrain work in the frame budget. Pauses and game time still use the actual clock.
+
+An intentional delay can push the rolling interval past the 31.25 ms threshold even with a free frame slot. Before waiting to read controls, check whether the older of two GPU submissions is still pending. The pacing trial can reduce detail only when this wait coincides with the existing slow-frame condition. Record the wait at callback entry, since the promise will have settled by the time the renderer decides on input size. A pause clears the pending submissions. Recovery still uses the ordinary fast-frame test.
+
+For the 31 ms comparison, run the 16 routes twice. In the control run pass only the timestamp to `budget.update` in `PacingTrial.observe`. In the second run use the frame slot check. Keep the order and output unchanged. Log the input each frame and compare time at the smaller size as well as the slowest 30 intervals. For GPU speed, compare the time spent in each performance state.
 
 Near a deep-water return the trial can use a callback that would otherwise be skipped. Only check while driving manually in shallow water. Project the current speed and heading forward by 1/30 second and compare the ground there with the local water level and the selected vehicle’s ford depth. If a return looks likely, allow the frame once 13.5 ms have elapsed. Keep the ordinary deadline subject to the same minimum spacing. The 120 Hz simulation still decides whether the car returns to the road.
 

@@ -47,13 +47,15 @@ export class RecentFrames {
   }
 }
 
-// The separate pacing build aims for one real frame every 30 ms.
+// The separate pacing build aims for one real frame every 31 ms.
 // Keep animation timestamps for deadlines and monotonic wall time for
 // GPU completion. The next rendered frame still sees all elapsed time.
 export class PacingTrial {
   skip(timestamp, driving, allowEarly) {
     if (!driving) {
       this.due = this.skippedAt = this.resumedAt = this.accepted = undefined;
+      this.pending = this.older = undefined;
+      this.waiting = false;
       return false;
     }
     const due = this.due ?? timestamp;
@@ -65,20 +67,29 @@ export class PacingTrial {
     // Stop timing the wait before physics, camera and terrain updates.
     // The rAF timestamp and the GPU completion clock can differ.
     this.accepted = timestamp;
+    // Check before frame() awaits the older of the two submissions.
+    // A paced interval can look slow even when a slot is already free.
+    this.waiting = !!this.older;
     this.resumedAt = performance.now();
     // A predicted camera cut can use a spare slot without pushing
-    // the next ordinary deadline back by another 30 ms.
+    // the next ordinary deadline back by another 31 ms.
     // A missed deadline should not trigger a burst of catch-up frames.
-    this.due = Math.max(early ? due : due + 30, timestamp + 13.5);
+    this.due = Math.max(early ? due : due + 31, timestamp + 13.5);
     return false;
   }
 
   track(submitted) {
     this.skippedAt = this.completedAt = undefined;
+    this.older = submitted && this.pending;
     this.pending = submitted;
-    submitted?.then(() => {
-      if (submitted === this.pending) this.completedAt = performance.now();
-    }, () => {}); // The renderer handles device loss.
+    const finish = success => {
+      if (submitted === this.pending) {
+        if (success) this.completedAt = performance.now();
+        this.pending = undefined;
+      }
+      if (submitted === this.older) this.older = undefined;
+    };
+    submitted?.then(() => finish(true), () => finish(false));
   }
 
   observe(budget, now) {
@@ -89,7 +100,7 @@ export class PacingTrial {
     if (this.completedAt > budget.last && idle < this.resumedAt && now - budget.last <= 200) {
       budget.last += this.resumedAt - idle;
     }
-    budget.update(now);
+    budget.update(now, this.waiting);
   }
 }
 
@@ -115,7 +126,7 @@ export class DrivingInputBudget {
     this.fast = this.index = this.count = 0;
   }
 
-  update(now) {
+  update(now, allowReduction = true) {
     const elapsed = now - this.last;
     this.last = now;
     if (!(elapsed > 0 && elapsed <= 200)) {
@@ -140,7 +151,7 @@ export class DrivingInputBudget {
     this.fast = mean < 26.8 ? this.fast + 1 : 0;
     // Start at 32 FPS so the 12-frame window and the resize have
     // some headroom before the 30 FPS target is crossed.
-    if (!this.reduced && mean > 1000 / 32 && slow >= 8) {
+    if (!this.reduced && allowReduction && mean > 1000 / 32 && slow >= 8) {
       this.reduced = true;
       this.clear(45);
     } else if (this.reduced && this.fast >= 90) {

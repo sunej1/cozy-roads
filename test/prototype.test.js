@@ -20,7 +20,7 @@ test('pacing skips early callbacks, resets on pause and avoids catch-up bursts',
   const trial = new PacingTrial();
   assert.equal(trial.skip(100, true), false);
   assert.equal(trial.skip(116, true), true);
-  assert.equal(trial.skip(129.5, true), false);
+  assert.equal(trial.skip(130.5, true), false);
   assert.equal(trial.skip(159, true), true);
   assert.equal(trial.skip(250, true), false);
   assert.equal(trial.skip(257, true), true);
@@ -40,7 +40,7 @@ test('water forecasts allow an earlier callback without shifting the next deadli
   assert.equal(trial.skip(116, true, early), false);
   assert.ok(trial.resumedAt >= trial.skippedAt);
   assert.equal(trial.skip(124, true, early), true);
-  assert.equal(trial.skip(130, true, early), false);
+  assert.equal(trial.skip(131, true, early), false);
   assert.equal(trial.skip(146, true, () => false), true);
   assert.equal(trial.skip(148, false, early), false);
   assert.equal(forecasts, 1);
@@ -95,6 +95,53 @@ test('pacing discounts only the idle part of an intentional wait', async () => {
   trial.observe(budget, 490);
   assert.equal(budget.count, 0);
   assert.equal(budget.last, 490);
+});
+
+test('pacing keeps detail when a frame slot is free and remembers a wait across the await', async () => {
+  const trial = new PacingTrial(), budget = new DrivingInputBudget();
+  for (let i = 0; i < 48; i++) {
+    const now = 32 * i;
+    assert.equal(trial.skip(now, true), false);
+    trial.observe(budget, now);
+    trial.track(Promise.resolve());
+    await Promise.resolve();
+  }
+  assert.equal(budget.reduced, false);
+
+  let release;
+  trial.track(new Promise(resolve => { release = resolve; }));
+  assert.equal(trial.skip(1536, true), false);
+  trial.observe(budget, 1536);
+  assert.equal(budget.reduced, false);
+  trial.track(new Promise(() => {}));
+  assert.equal(trial.skip(1568, true), false);
+  release();
+  await Promise.resolve();
+  trial.observe(budget, 1568);
+  assert.equal(budget.reduced, true);
+
+  // A new drive must not inherit pressure from the pending submission.
+  trial.skip(1584, false);
+  trial.track(new Promise(() => {}));
+  trial.skip(1600, true);
+  assert.equal(trial.waiting, false);
+});
+
+test('pacing ignores failed submissions and work that finished before an accepted callback', async () => {
+  const trial = new PacingTrial();
+  trial.skip(0, true);
+  let release;
+  trial.track(new Promise(resolve => { release = resolve; }));
+  trial.track(Promise.reject(new Error('lost device')));
+  assert.equal(trial.skip(16, true), true);
+  release();
+  await Promise.resolve();
+  assert.equal(trial.skip(31, true), false);
+  assert.equal(trial.waiting, false);
+  assert.equal(trial.completedAt, undefined);
+  trial.track(Promise.resolve());
+  assert.equal(trial.skip(62, true), false);
+  assert.equal(trial.waiting, false);
 });
 
 test('driving input resists isolated hitches and recovers only after sustained headroom', () => {
