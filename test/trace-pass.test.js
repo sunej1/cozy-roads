@@ -34,20 +34,24 @@ test('preview and driving share pending compute work by weather and ray ordering
       return new Promise(done => pending.set(kernel, done));
     },
   };
-  const first = pass.prepare(renderer, true, true);
-  assert.equal(pass.prepare(renderer, true, true), first);
+  const first = pass.prepare(renderer, 16, true);
+  assert.equal(pass.prepare(renderer, 16, true), first);
   assert.equal(pending.size, 1);
   assert.equal(first.ready, false);
-  const wet = pass.prepare(renderer, true, false);
-  const day = pass.prepare(renderer, false, true);
-  assert.equal(pending.size, 3);
+  const wet = pass.prepare(renderer, 16, false);
+  const day = pass.prepare(renderer, 8, true);
+  const direct = pass.prepare(renderer, 0, true);
+  assert.equal(pending.size, 4);
+  assert.deepEqual([first, wet, day, direct].map(p => [p.groupX, p.groupY]),
+    [[16, 8], [16, 8], [8, 8], [4, 8]]);
   pending.get(first.kernel)();
   await Promise.resolve();
-  assert.equal(pass.prepare(renderer, true, true).ready, true);
+  assert.equal(pass.prepare(renderer, 16, true).ready, true);
   assert.equal(wet.ready, false);
   assert.equal(day.ready, false);
   pending.get(wet.kernel)();
   pending.get(day.kernel)();
+  pending.get(direct.kernel)();
   await Promise.resolve();
 });
 

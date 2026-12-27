@@ -1058,14 +1058,14 @@ async function checkRayGroups(renderer) {
     return pending = compile.apply(this, args);
   };
   try {
-    // Alternate weather on both dispatch shapes, then revisit a cached
+    // Alternate weather across dispatch shapes, then revisit a cached
     // shader. A stale dry shader would suppress the fog when it returns.
-    for (const [grouped, dry] of [[true, false], [true, true], [false, true], [false, false], [true, false]]) {
+    for (const [groupWidth, dry] of [[16, false], [16, true], [8, true], [8, false], [0, true], [0, false], [16, false]]) {
       // Start on the 1 x 1 preview target. The first dispatch must bind
       // the resized driving target, including its partial right edge.
-      pass.prepare(renderer, grouped, dry);
+      pass.prepare(renderer, groupWidth, dry);
       await pending;
-      await pass.render(renderer, () => false, 1, false, true, grouped, dry);
+      await pass.render(renderer, () => false, 1, false, true, groupWidth, dry);
       const target = pass.output.value.renderTarget;
       const pixels = await renderer.readRenderTargetPixelsAsync(target, 0, 0, width, height);
       for (let y = 0; y < height; y++) {
@@ -1073,7 +1073,7 @@ async function checkRayGroups(renderer) {
           const i = 4 * (y * width + x);
           if (DataUtils.fromHalfFloat(pixels[i]) !== x + 0.5 ||
               DataUtils.fromHalfFloat(pixels[i+1]) !== y + 0.5 || DataUtils.fromHalfFloat(pixels[i+2]) !== (dry ? 2 : 1) || pixels[i+3] !== 0xbc00) {
-            throw new Error('Lighting dispatch mismatch ' + [grouped, dry, x, y]);
+            throw new Error('Lighting dispatch mismatch ' + [groupWidth, dry, x, y]);
           }
         }
       }

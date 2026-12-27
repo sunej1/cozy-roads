@@ -64,19 +64,20 @@ export function makeTracePass(node, scale = 1, motionSample = null, classify = n
     return { kernel, groupX, groupY, started: false, ready: false };
   }
   // Compile each weather and ordering combination only on first use.
-  // With headlights, sort 16 × 8 rays together so more lanes in each
-  // 32-lane group take the same branch. Tail cells still join the barrier.
-  const direct = [], grouped = [];
-  function programFor(groupRays, dry) {
+  const direct = [], daylight = [], headlights = [];
+  function programFor(groupWidth, dry) {
     if (!motionSample) return null;
     const index = Number(dry);
-    if (groupRays && classify) return grouped[index] ??= makeKernel(16, 8, classify, dry);
+    if (groupWidth && classify) {
+      const programs = groupWidth === 16 ? headlights : daylight;
+      return programs[index] ??= makeKernel(groupWidth, 8, classify, dry);
+    }
     return direct[index] ??= makeKernel(4, 8, null, dry);
   }
   // The preview can start compilation while the main scene shaders build.
   // Keep the fragment path available until the matching kernel is ready.
-  function prepare(renderer, groupRays, dry) {
-    const program = programFor(groupRays, dry);
+  function prepare(renderer, groupWidth, dry) {
+    const program = programFor(groupWidth, dry);
     if (program && !program.started) {
       program.started = true;
       renderer.initRenderTarget(target);
@@ -107,16 +108,16 @@ export function makeTracePass(node, scale = 1, motionSample = null, classify = n
     prepare,
     output: texture(target.texture),
     dispose() {
-      for (const program of [...direct, ...grouped]) program?.kernel.dispose();
+      for (const program of [...direct, ...daylight, ...headlights]) program?.kernel.dispose();
       material.dispose();
       target.dispose();
     },
-    async render(renderer, invalidated, resolution = scale, full = scale === 1, moving = false, groupRays = false, dry = false) {
+    async render(renderer, invalidated, resolution = scale, full = scale === 1, moving = false, groupWidth = 0, dry = false) {
       renderer.getDrawingBufferSize(size);
       const width = Math.max(1, Math.floor(size.x * resolution));
       const height = Math.max(1, Math.floor(size.y * resolution));
       target.setSize(width, height);
-      const program = prepare(renderer, groupRays, dry);
+      const program = prepare(renderer, groupWidth, dry);
       const queue = renderer.backend.device?.queue;
       const rows = queue ? Math.max(1, Math.floor((moving ? motionBudget : pixelBudget) / width)) : height;
       const draw = (y, count, clear) => {

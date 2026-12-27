@@ -1554,9 +1554,9 @@ export function makeTraceLighting(renderer, scene, camera, landscape, requestFra
       else shift.value.set(0, 0);
       cinematic.jitter(sceneScale, viewScale);
     }
-    // With the headlamps on, leaf and reflective surfaces have more
-    // divergent light paths. Keep the smaller daytime dispatch otherwise.
-    const groupRays = method.value === 2 && landscape.weather.beam.value > 0;
+    // Combined rays diverge more with headlamps. Sort a wider tile there,
+    // retaining the smaller ungrouped path for the other lighting modes.
+    const groupWidth = method.value === 2 ? (landscape.weather.beam.value ? 16 : 8) : 0;
     // The first understory draw can stall Metal for hundreds of milliseconds
     // at a chunk crossing. Submit one active batch on the start screen even
     // if it's behind the camera. The GPU still clips offscreen triangles.
@@ -1594,7 +1594,7 @@ export function makeTraceLighting(renderer, scene, camera, landscape, requestFra
       const prepare = precompile && warm;
       precompile = false;
       if (prepare) {
-        full.prepare(renderer, groupRays, dry);
+        full.prepare(renderer, groupWidth, dry);
         await beauty.compileAsync(renderer);
         if (invalidated()) return false;
       }
@@ -1627,7 +1627,7 @@ export function makeTraceLighting(renderer, scene, camera, landscape, requestFra
       }
     }
     if (useCinematic && temporal) {
-      if (!await full.render(renderer, invalidated, lightingScale, reconstruct.value === 0, driving, groupRays, dry)) return false;
+      if (!await full.render(renderer, invalidated, lightingScale, reconstruct.value === 0, driving, groupWidth, dry)) return false;
       const reuse = driving && method.value === 2 && reconstruct.value;
       // Only moving Combined frames run the wider search. Use the exact
       // ray target dimensions, including the last partial workgroup.
