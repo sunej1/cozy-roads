@@ -79,6 +79,18 @@ Sample station, world X, heading and speed every 12 ticks. Compare overlapping s
 
 With recording off, collect browser compositor swap timestamps and real frame completions separately. Exclude the first 300 ms and last 100 ms from the 46-second timing window to avoid partial intervals. Report mean FPS, final off-road FPS, the longest gap and the lowest rate over any 30 consecutive intervals. For timestamps in milliseconds the latter is `30000 / max(t[i+30] - t[i])`. Keep startup and recovery hitches in a separate log. Compositor swaps measure browser output, which can differ from panel presentation.
 
+### Verify the night headlight return
+
+For summer night, capture 18 consecutive frames near tick 7860 after driving from the start. Keep a separate fixed-step comparison against full lighting at the same output size. A jump directly to the turn can leave the scene cache at the starting position for the first few frames. Check the moving approach too.
+
+The dipped beam should still cut off on the lower trunk. A weaker patch should move higher up the wood as the lit ground passes underneath. Check for abrupt changes, light leaking around nearby obstacles and bright spots on snow. The bounce reuses 16 first hits from each headlight. It approximates the path from the lit surface to the receiver without tracing a second visibility ray. The WebGPU test in `test/trace-lighting.html` checks the tint of the hit surface, its orientation, a blocker in front of the lamp and removal of stale samples after a miss.
+
+### Verify terrain preparation on a water return
+
+Follow the summer night drive through station 4304. The car approaches from about 116 m left of the road centre. Check the jump back to the lane around 58 seconds. Time `Horizon.update` separately from rendering and keep the next four updates in the measurement. Check for a gap both at the cut and in the frames that finish loading the horizon.
+
+Run `node --test test/horizon-prefetch.test.js` to check the two detail upgrades and one skyline page outside the previous preparation range. The worker can prepare them before the return. The active meshes and the two-page publication limit should stay unchanged.
+
 ### Separate 40 FPS pacing experiment
 
 Extend the summer night check to 100 seconds per drive. Run capped, uncapped, uncapped, then capped in the same browser session. Keep all four results, including the first run on a cool GPU. The 46-second check ends before the river return and the slow turn at 65 seconds.
@@ -91,7 +103,7 @@ Log the scene input size and GPU performance state alongside the two frame rates
 
 Run `npm run dev -- --mode pacing` for a separate local trial. For production timings, build with `npm run build -- --mode pacing --outDir node_modules/.cache/pace-preview` and start `npm run preview -- --outDir node_modules/.cache/pace-preview`. Keep the regular build in a separate directory. Use `?lighting=hybrid&upscale=fsr1-aa` with frame generation off. Only the pacing build limits interactive driving. Ordinary builds stay uncapped.
 
-This experiment targets 33⅓ real frames per second. The deadline advances by 30 ms, allowing at least 13.5 ms after a late callback. The resolution controller discounts only time after both a skipped callback and completion of the last GPU submission. Pauses and game time still use the actual clock.
+This experiment targets 33⅓ real frames per second. The deadline advances by 30 ms, allowing at least 13.5 ms after a late callback. The resolution controller discounts only time after both a skipped callback and completion of the last GPU submission. The wait ends as soon as the next callback is accepted. Include the following physics, camera and terrain work in the frame budget. Pauses and game time still use the actual clock.
 
 Use the [full seasonal run](#full-seasonal-run) and the five night repeats. Record the percentage of each drive spent at 1306 × 849. Watch for an unnecessary drop in winter day, winter dusk or autumn night. A lower average frame rate is expected on easy roads. Compare the slowest 30 intervals, single-frame gaps over 50 ms and the grass in motion before deciding whether the pacing helps.
 
