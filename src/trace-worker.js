@@ -9,5 +9,12 @@ self.onmessage = ({ data }) => {
     return;
   }
   const result = bakeTraceScene(data);
-  self.postMessage(result, [result.mesh.buffer, result.materials.buffer, result.voxels.buffer, result.solids.buffer]);
+  const transfer = [result.mesh.buffer, result.materials.buffer, result.voxels.buffer, result.solids.buffer];
+  // Keep at most one driving buffer, bounded by the initial allocation
+  // for a stationary solve. Large outliers can be reclaimed immediately.
+  if (data.light.moving && data.triangles.buffer.byteLength <= 3 * 1024 * 1024) {
+    result.spareTriangles = data.triangles.buffer;
+    transfer.push(result.spareTriangles);
+  }
+  self.postMessage(result, transfer);
 };

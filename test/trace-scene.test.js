@@ -113,7 +113,7 @@ test('moving light geometry matches the full transform across mesh layouts and v
   }
 });
 
-test('a moving bake grows beyond the starting buffer without dropping triangles', () => {
+test('a moving bake grows and reuses returned storage without exposing old triangles', async () => {
   const empty = { count: 0 }, light = { color: new Color(), intensity: 1 };
   const view = { sun: light, skyLight: light, sunDirection: { value: new Vector3(0, 1, 0) },
     weather: { rain: { value: 0 } }, season: 'summer' };
@@ -127,6 +127,19 @@ test('a moving bake grows beyond the starting buffer without dropping triangles'
   const full = bake(false), moving = bake(true);
   assert.equal(moving.roadStart, 17000);
   assert.deepEqual(moving.triangles, full.triangles);
+
+  const sent = moving.triangles.buffer;
+  const spare = structuredClone(sent, { transfer: [sent] });
+  assert.equal(sent.byteLength, 0);
+  new Float32Array(spare).fill(NaN);
+  tile.index = tile.index.subarray(0, 6);
+  const collect = buffer => collectTraceScene(view, new Vector3(), [entry], () => false, true, buffer);
+  const smaller = await collect(spare);
+  assert.equal(smaller.triangles.buffer, spare);
+  assert.equal(smaller.triangles.length, 24);
+  assert.deepEqual(smaller, bake(true));
+  const grown = await collect(new ArrayBuffer(48));
+  assert.deepEqual(grown, smaller);
 });
 
 test('vehicle rays follow imported chassis geometry, indexed wheels and unindexed emissive lamps', () => {

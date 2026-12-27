@@ -1662,7 +1662,7 @@ export function makeTraceLighting(renderer, scene, camera, landscape, requestFra
   const snapped = new Vector3(), inverse = new Matrix4(), translate = new Matrix4();
   let bakedClimate, key = '', pending = null, bakedCar, carLight, entries = [], version = -1;
   let detailedStones = [], lastReturnJob = -Infinity;
-  let worker, completed, vehicleState, buildSeconds = 0, lastTime, cloudTime = -Infinity;
+  let worker, completed, spareTriangles, vehicleState, buildSeconds = 0, lastTime, cloudTime = -Infinity;
   const aim = new Vector3(), lastEye = new Vector3(), speed = new Vector3(), step = new Vector3();
   // One queued car solve must never hold up the terrain forecast.
   let vehicleWorker, vehicleJob, vehicleKey;
@@ -1683,6 +1683,7 @@ export function makeTraceLighting(renderer, scene, camera, landscape, requestFra
         // A frame can span several submissions. Swap both light caches and
         // the origin together at the start of the next frame.
         completed = data;
+        spareTriangles = data.spareTriangles;
         pending.ready = performance.now();
         // Full stationary solves have a different cost. Never use their
         // latency to predict a moving cache hundreds of metres ahead.
@@ -1782,7 +1783,10 @@ export function makeTraceLighting(renderer, scene, camera, landscape, requestFra
           const low = landscape.low;
           pending = job;
           const stale = () => pending !== job || climateKey() !== climate || low !== landscape.low;
-          const extract = collectTraceScene(landscape, job.origin, nearby, stale, true);
+          // Claim the storage before yielding. A cancelled job can still
+          // be winding down when the next extraction starts.
+          const extract = collectTraceScene(landscape, job.origin, nearby, stale, true, spareTriangles);
+          spareTriangles = undefined;
           const discard = () => {
             if (pending !== job) return;
             pending = null;

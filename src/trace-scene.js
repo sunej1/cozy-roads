@@ -101,8 +101,8 @@ export function buildTraceScene(...args) {
 // The bake worker still owns the hierarchy and radiance solve. Slice
 // extraction of the live scene so a dense forest cannot monopolize input
 // and animation while assembling its triangle buffer.
-export async function collectTraceScene(landscape, origin, chunks, cancelled, moving = false) {
-  const steps = sceneSteps(landscape, origin, chunks, moving);
+export async function collectTraceScene(landscape, origin, chunks, cancelled, moving = false, spare) {
+  const steps = sceneSteps(landscape, origin, chunks, moving, spare);
   while (!cancelled()) {
     const end = performance.now() + 2;
     do {
@@ -143,13 +143,17 @@ function* terrainRanges({ columns, position, index }, origin) {
   }
 }
 
-function* sceneSteps(landscape, origin, chunks, moving = false) {
+function* sceneSteps(landscape, origin, chunks, moving = false, spare) {
   // Write directly into the worker's transfer buffer. Avoid growing and
   // then converting a JS array of several million boxed coordinates.
   // Moving bakes use simplified crowns and omit sub-cell road detail.
   // Leave the larger initial allocation for full geometry. Both grow
   // on demand so dense scenes retain the complete triangle stream.
-  let data = new Float32Array(12 * (moving ? 16384 : 65536)), cursor = 0;
+  // A returned buffer contains baked colors. Overwrite each complete
+  // triangle and send only the freshly written prefix.
+  let data = moving && spare?.byteLength && spare.byteLength % 48 === 0
+    ? new Float32Array(spare) : new Float32Array(12 * (moving ? 16384 : 65536));
+  let cursor = 0;
   const a = new Vector3(), b = new Vector3(), c = new Vector3();
   const matrix = new Matrix4(), normalMatrix = new Matrix3(), needle = new Vector3();
   const { sun, skyLight, sunDirection, season } = landscape;
