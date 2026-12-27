@@ -657,26 +657,62 @@ test('the body wake lifts centerline leaves behind the bumper in either directio
   }
 });
 
+test('winter driving prepares one detached tile at a time and preserves the whole snow surface', () => {
+  const height = (s, x) => 12 + 0.2 * x - 0.13 * s;
+  for (const [heading, speed, dx, ds] of [[0, 14, 0, 2], [Math.PI / 2, -14, -2, 0], [Math.PI / 4, 14, 2, 2]]) {
+    const car = { s: 15, x: dx < 0 ? 17 : 15, heading, speed };
+    const staged = new SnowSurface(new THREE.Scene(), world, height);
+    const direct = new SnowSurface(new THREE.Scene(), world, height);
+    for (const snow of [staged, direct]) snow.update(car.x, -car.s);
+    const active = [...staged.scene.children];
+    const count = dx && ds ? 9 : 5;
+    for (let i = 1; i <= count; i++) {
+      staged.prepareTiles(car);
+      assert.equal(staged.preparedTiles.size, i);
+    }
+    assert.deepEqual(staged.scene.children, active);
+    const ready = [...staged.preparedTiles];
+    for (const snow of [staged, direct]) {
+      snow.pack.stamp(16, -16, 0, 1, 0.4);
+      snow.update(car.x + dx, -car.s - ds);
+      snow.updateShadowHeights();
+    }
+    assert.equal(staged.preparedTiles.size, 0);
+    for (const [id, tile] of ready) assert.equal(staged.meshes.get(id), tile);
+    assert.deepEqual(staged.shadowHeights.image.data, direct.shadowHeights.image.data);
+    for (const [id, { mesh }] of direct.meshes) {
+      const compared = staged.meshes.get(id).mesh.geometry.attributes;
+      for (const name of ['position', 'normal', 'snowCover']) {
+        assert.deepEqual(compared[name].array, mesh.geometry.attributes[name].array);
+      }
+    }
+    staged.prepareTiles({ ...car, speed: 0 });
+    assert.equal(staged.preparedTiles.size, 0);
+    staged.clear();
+    direct.clear();
+  }
+});
+
 test('roadside snow stays detached until recovery and uses the latest tire marks', () => {
   const shore = { ...world, waterLevel: () => 0 };
   const prepared = new SnowSurface(new THREE.Scene(), shore, () => 1);
   const direct = new SnowSurface(new THREE.Scene(), shore, () => 1);
-  const car = { s: 0.1, x: 85 };
+  const car = { s: 0.1, x: 85, speed: 14, heading: 0 };
   prepared.update(car.x, -car.s);
   const before = [...prepared.scene.children];
   for (let i = 1; i <= 28; i++) {
-    prepared.prepareReturn(car);
-    assert.equal(prepared.returnTiles.size, Math.min(i, 25));
+    prepared.prepareTiles(car);
+    assert.equal(prepared.preparedTiles.size, Math.min(i, 25));
   }
   assert.deepEqual(prepared.scene.children, before);
-  const tile = prepared.returnTiles.get('1,0');
+  const tile = prepared.preparedTiles.get('1,0');
   assert.equal(tile.mesh.parent, null);
   for (const snow of [direct, prepared]) {
     snow.pack.stamp(8, 0, 0, 1, 0.4);
     snow.update(2, -car.s);
     snow.updateShadowHeights();
   }
-  assert.equal(prepared.returnTiles.size, 0);
+  assert.equal(prepared.preparedTiles.size, 0);
   assert.equal(prepared.meshes.get('1,0'), tile);
   assert.equal(tile.mesh.parent, prepared.scene);
   assert.deepEqual(prepared.shadowHeights.image.data, direct.shadowHeights.image.data);
@@ -687,13 +723,13 @@ test('roadside snow stays detached until recovery and uses the latest tire marks
     }
   }
   prepared.update(car.x, -car.s);
-  prepared.prepareReturn(car);
-  assert.ok(prepared.returnTiles.size);
-  prepared.prepareReturn({ ...car, x: 160 });
-  assert.equal(prepared.returnTiles.size, 0);
-  prepared.prepareReturn(car);
+  prepared.prepareTiles(car);
+  assert.ok(prepared.preparedTiles.size);
+  prepared.prepareTiles({ ...car, x: 160 });
+  assert.equal(prepared.preparedTiles.size, 0);
+  prepared.prepareTiles(car);
   prepared.clear();
-  assert.equal(prepared.returnTiles.size, 0);
+  assert.equal(prepared.preparedTiles.size, 0);
   direct.clear();
 });
 

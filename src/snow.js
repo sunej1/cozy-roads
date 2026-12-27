@@ -160,7 +160,7 @@ export class SnowSurface {
     this.height = height;
     this.pack = new Snowpack();
     this.meshes = new Map();
-    this.returnTiles = new Map();
+    this.preparedTiles = new Map();
     this.wheels = [];
     this.travel = [];
     this.blank = new THREE.DataTexture(new Uint8Array([255]), 1, 1, THREE.RedFormat);
@@ -219,28 +219,40 @@ export class SnowSurface {
     return base + Math.max(0, Math.min(depth * 0.65, depth + this.pack.offset(x, -s)));
   }
 
-  // A rescue can replace every tile in one frame. During the approach
-  // prepare one detached tile per GPU wait. Only cache terrain and snow
-  // depth here. Tracks, displacements and normals are applied on arrival.
-  prepareReturn(car) {
+  // Each crossing adds a row or column of five tiles. Build at most one
+  // during a GPU wait. Leave tracks, displacement and normals until the
+  // tile actually enters the scene. A water return takes priority.
+  prepareTiles(car) {
     const lane = this.world.centerX(car.s) + LANE_CENTER;
     const distance = Math.abs(car.x - lane);
     // Include the extra half metre used for slope. The tile and its
     // neighbours must already have the same outcrops as the road camera.
-    if (distance < TILE || distance + (RADIUS + 1) * TILE + 0.5 >= CHUNK_LENGTH ||
-        this.height(car.s, car.x) > this.world.waterLevel(car.s, car.x) + 1.5) {
-      this.returnTiles.clear();
-      return;
+    const recovery = distance >= TILE && distance + (RADIUS + 1) * TILE + 0.5 < CHUNK_LENGTH &&
+      this.height(car.s, car.x) <= this.world.waterLevel(car.s, car.x) + 1.5;
+    let cx = Math.floor(lane / TILE), cz = Math.floor(-car.s / TILE);
+    if (!recovery) {
+      // About eight frames at 30 FPS. Limit the forecast to the next
+      // boundary even on a fast descent. Reverse travel retains its sign.
+      const travel = clamp(car.speed * 0.27, -TILE, TILE);
+      if (!travel) {
+        this.preparedTiles.clear();
+        return;
+      }
+      cx = Math.floor((car.x + Math.sin(car.heading) * travel) / TILE);
+      cz = Math.floor((-car.s - Math.cos(car.heading) * travel) / TILE);
+      if (cx === Math.floor(car.x / TILE) && cz === Math.floor(-car.s / TILE)) {
+        this.preparedTiles.clear();
+        return;
+      }
     }
-    const cx = Math.floor(lane / TILE), cz = Math.floor(-car.s / TILE);
-    for (const [id, tile] of this.returnTiles) {
-      if (Math.max(Math.abs(tile.cx - cx), Math.abs(tile.cz - cz)) > RADIUS) this.returnTiles.delete(id);
+    for (const [id, tile] of this.preparedTiles) {
+      if (Math.max(Math.abs(tile.cx - cx), Math.abs(tile.cz - cz)) > RADIUS) this.preparedTiles.delete(id);
     }
     for (let j = cz - RADIUS; j <= cz + RADIUS; j++) {
       for (let i = cx - RADIUS; i <= cx + RADIUS; i++) {
         const id = key(i, j);
-        if (this.meshes.has(id) || this.returnTiles.has(id)) continue;
-        this.returnTiles.set(id, this.buildTile(i, j));
+        if (this.meshes.has(id) || this.preparedTiles.has(id)) continue;
+        this.preparedTiles.set(id, this.buildTile(i, j));
         return;
       }
     }
@@ -248,8 +260,8 @@ export class SnowSurface {
 
   tile(cx, cz) {
     const id = key(cx, cz);
-    const tile = this.returnTiles.get(id) ?? this.buildTile(cx, cz);
-    this.returnTiles.delete(id);
+    const tile = this.preparedTiles.get(id) ?? this.buildTile(cx, cz);
+    this.preparedTiles.delete(id);
     this.scene.add(tile.mesh);
     return tile;
   }
@@ -432,7 +444,7 @@ export class SnowSurface {
       this.release(mesh);
     }
     this.meshes.clear();
-    this.returnTiles.clear();
+    this.preparedTiles.clear();
     this.wheels.length = 0;
     this.travel.length = 0;
     this.pack = new Snowpack();

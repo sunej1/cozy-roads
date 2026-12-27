@@ -721,7 +721,7 @@ async function frame(now) {
   if (slot) {
     // A shoreline crossing may still be in progress. Prepare one more
     // detached patch while the GPU finishes the previous frame.
-    if (!freecam && landscape.winter.value) landscape.snow.prepareReturn(car);
+    if (!freecam && landscape.winter.value) landscape.snow.prepareTiles(car);
     if (!freecam && landscape.season === 'autumn') {
       landscape.seasonalGround.continueReturn(car, landscape.chunks);
     }
