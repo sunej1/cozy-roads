@@ -142,6 +142,23 @@ These are headless Chromium runs on the M2 at 2205 × 1434, Combined, Cinematic,
 
 The slot check kept the larger input throughout the seasonal run. Both guarded sessions still had a long gap near the summer night hillside, with a maximum of 58.87 ms in the seasonal run and 60.00 ms in the repeats. The fourth and fifth night drives switched to the smaller input about 7.6 and 27 seconds into the drive respectively. The GPU spent 58 of 341 sampled seconds at P5 on the repeats. The different clock histories limit comparisons of the gap counts. Check the summer turn again after warming the GPU and measure visible fullscreen separately.
 
+### Moving triangle storage and warm repeats
+
+Use `node --test test/trace-scene.test.js` for triangle growth and reuse. The worker may return one buffer up to 3 MiB after a moving solve. Check the active triangle prefix against a fresh extraction after a smaller job. Check stationary and oversized solves separately. On the summer night drive the prototype reused storage 134 times and allocated no new triangle transfer buffers in the timed interval. The control allocated 99.75 MiB. That difference measures allocation traffic, not resident memory or FPS.
+
+With the pacing build at `5e1dc89` the 16 dry routes included 562 buffer reuses. The same headless M2 configuration averaged 32.27 browser FPS. The lowest 30 intervals were 31.27 game FPS and 31.12 browser FPS. Four browser gaps exceeded 50 ms, with a maximum of 64.19 ms. Autumn dusk and spring and summer nights used the smaller scene input for part of the drive, accounting for 19.63% of the total measured time.
+
+Repeat the 100-second summer night route four times. Change only the deadline in the harness. Record GPU state and compare the 64–66 second section on every run.
+
+| Run | Deadline | Mean browser FPS | Lowest browser FPS over 30 intervals | Gaps over 50 ms | GPU state at low |
+| --- | ---: | ---: | ---: | ---: | --- |
+| 1 | 31 ms | 32.27 | 31.55 | 0 | P8 |
+| 2 | 32 ms | 31.26 | 30.61 | 3 | P8 |
+| 3 | 32 ms | 31.24 | 30.55 | 1 | P8 |
+| 4 | 31 ms | 31.43 | 24.20 | 21 | P4 |
+
+The last drive had 55 seconds at P4. The lowest window started at 64.83 seconds despite the lower input being active from 36.82 seconds. Neither deadline has demonstrated sustained 30 FPS at that GPU speed. Keep the trial separate from the uncapped build.
+
 ## Meadow streaming and frame gaps
 
 Run `node --test test/meadow-impostor.test.js test/distant-shading.test.js`. When a near grass patch leaves the ring, its mesh can be reused during a one-cell step at the same quality. Compare the first `planted` transforms and colors against a newly planted patch. A hidden patch may retain the trimmed draw count from when it was last visible. Check its full bounds and compare the count when it reappears.
