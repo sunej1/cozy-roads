@@ -217,6 +217,36 @@ test('the lake prepares grass and seasonal flowers only behind the reflected eye
   assert.equal(scene.children.length, 0);
 });
 
+test('winter lake warmup keeps an invisible snow layout independent of live tread tiles', () => {
+  const scene = new Scene(), camera = new PerspectiveCamera(), lake = new Mesh();
+  const material = new MeshStandardMaterial(), tile = new Mesh(new BoxGeometry(), material.clone());
+  tile.geometry.setAttribute('snowCover', tile.geometry.attributes.normal.clone());
+  const landscape = {
+    waterStrips: new Map([[0, lake]]), chunks: new Map(), treeImpostors: { fir: new Mesh() },
+    water: { material: lake.material, anchor: { position: new Vector3() } },
+    winter: { value: 1 }, snow: { meshes: new Map([[0, { mesh: tile }]]), material },
+  };
+  const clear = warmLake(scene, camera, landscape);
+  const primer = landscape.water.snowPrimer;
+  assert.equal(primer.parent, scene);
+  assert.equal(primer.material, material);
+  assert.equal(primer.geometry.attributes.snowCover.itemSize, 3);
+  assert.deepEqual([...primer.geometry.index.array], [0, 0, 0]);
+  assert.ok(!primer.frustumCulled && primer.receiveShadow && !primer.castShadow);
+  assert.ok(primer.layers.isEnabled(3) && !camera.layers.test(primer.layers));
+  clear();
+  assert.equal(primer.parent, null);
+  landscape.snow.meshes.set(0, { mesh: tile.clone() });
+  const again = warmLake(scene, camera, landscape);
+  assert.equal(landscape.water.snowPrimer, primer);
+  again();
+  landscape.winter.value = 0;
+  const summer = warmLake(scene, camera, landscape);
+  assert.equal(primer.parent, null);
+  summer();
+  assert.equal(scene.children.length, 0);
+});
+
 test('lake warmup keeps one detached fir pipeline user and moves it behind the next camera', () => {
   const scene = new Scene(), camera = new PerspectiveCamera(), lake = new Mesh();
   const landscape = {

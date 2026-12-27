@@ -116,6 +116,16 @@ export function warmLake(scene, camera, landscape, vehicle) {
     water.outcropPrimer = chip;
   }
   if (water.outcropPrimer) scene.add(water.outcropPrimer);
+  // A snow tile can first enter the mirror long after the preview. Keep
+  // the single-target pipeline alive even when every tile is replaced.
+  const tile = landscape.winter?.value && landscape.snow?.meshes.values().next().value;
+  if (tile) {
+    const primer = water.snowPrimer ??= new Mesh(primerGeometry(tile.mesh.geometry), landscape.snow.material);
+    primer.layers.set(reflected);
+    primer.receiveShadow = true;
+    primer.frustumCulled = false;
+    scene.add(primer);
+  }
   const clearMeadow = !landscape.winter?.value && landscape.meadow?.warmReflection(behind, reflected);
   const changed = [lake, outcrop].filter(mesh => mesh?.frustumCulled);
   // On high ground the reflected frustum misses the entire vehicle.
@@ -130,6 +140,7 @@ export function warmLake(scene, camera, landscape, vehicle) {
     scene.remove(...primers);
     if (water.streamPrimer) scene.remove(water.streamPrimer);
     if (water.outcropPrimer) scene.remove(water.outcropPrimer);
+    if (tile) scene.remove(water.snowPrimer);
     if (clearMeadow) clearMeadow();
   };
 }
