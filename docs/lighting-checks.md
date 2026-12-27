@@ -23,6 +23,37 @@ Measure performance again with recording off. Track frame intervals through the 
 
 For a sensitivity check, repeat a short drive with ray centers displaced by just under half a cell. Shift all surface, motion, soil and grass guide lookups with the rays, including the previous frame's reprojection. Hold the volume origin and update timing constant for the paired experiment. Look for spots that move when the sampling pattern changes. This test isolates dependence on ray position. Repeat with normal volume updates and actual frame timing to assess visible flicker.
 
+## Full seasonal run
+
+Use one Chrome session with a fresh page per row. Keep the order fixed so the summer night drive comes after sustained GPU load. The Mac test used a 1470 × 956 viewport at device pixel ratio 2 and a 2205 × 1434 canvas. Check the actual output dimensions. Use Combined lighting, Cinematic quality, dry weather, the Wayfarer, FSR 1 Stabilized and no generated frames. The scene input can change between 1456 × 947 and 1306 × 849. The driving ray grid stays at 140 × 91.
+
+Use the [summer night inputs](#sustained-summer-night-check) for left turns and the [spring meadow inputs](#dense-spring-meadow-check) for right turns. The spring dusk drive uses auto-drive to keep the pavement in view. Start the timer after reaching 10 km/h with the driving resolution active.
+
+| Drive | Seed | Start (m) | First turn | Seconds |
+| --- | ---: | ---: | --- | ---: |
+| Summer day | 275 | 6330 | right | 29 |
+| Winter day | 9596 | 4400 | left | 19 |
+| Autumn day | 1001 | -6150 | right | 24 |
+| Spring day | 83472 | 4600 | right | 23 |
+| Winter dawn | 9596 | -100 | right | 25 |
+| Summer dawn | 275 | 6570 | right | 21 |
+| Spring dawn | 83472 | 4600 | right | 23 |
+| Autumn dawn | 83472 | 6250 | right | 40 |
+| Autumn night | 1001 | -6150 | right | 21 |
+| Winter night | 83472 | 0 | right | 24 |
+| Winter dusk | 50501 | 2950 | left | 25 |
+| Spring dusk | 833 | 250 | auto | 30 |
+| Autumn dusk | 83472 | 465 | left | 26 |
+| Spring night | 83472 | 0 | right | 22 |
+| Summer dusk | 275 | 19400 | left | 22 |
+| Summer night | 83472 | 3426 | left | 100 |
+
+Time the runs without video capture. Score from 0.3 seconds through the earlier of the last moving sample and 0.1 seconds before the end. For each set of 30 consecutive intervals, divide 30 by the elapsed seconds. Track main scene render starts and Chrome compositor swaps separately. Keep the lowest rate, when it occurred, the longest single gap and the number of gaps over 50 ms. Mark scene resolution changes on the same clock. A headless compositor trace cannot verify physical display timing.
+
+Repeat the summer and spring night rows in alternation, starting and ending with summer for five drives total. Check the hillside at 47–53 seconds as well as the turn at 64–66 seconds. The slowest stretch can move between runs.
+
+For the shadow comparison, record consecutive frames from tick 330 of the sunlit summer forest drive and tick 655 of autumn dusk. Follow the moving boundary between light and shade on the verge and the car roof. Check that the orange canopy keeps its contrast against the sky. For a separate night comparison with `f60c31c`, use the summer hillside drive at tick 7860. Advance four ticks per frame. Watch the illuminated trunks above the beam and the wildflowers as the car passes them.
+
 ## Summer meadow detail check
 
 Use the summer meadow above and the right-turn inputs from the dense spring meadow check. Use Cinematic, Combined and FSR 1 Stabilized with no generated frames. At 2205 × 1434 output, compare 1456 × 947 and 1306 × 849 scene inputs with the same 140 × 91 lighting grid. Keep the full-lighting reference at 2205 × 1434.

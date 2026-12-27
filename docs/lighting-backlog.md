@@ -18,6 +18,8 @@ Start with the [winter hillside drive](lighting-checks.md) in Combined lighting.
 
 - [ ] On the [summer meadow drive](lighting-checks.md), steer right and then return to the road at about 50 km/h. The camera can pass through two nearby trunks. The lower trunks fade while the crowns remain visible, making the branches appear to float. This also occurs with the original uncropped tree batches. Check the camera clearance fade in `forest.js` before changing shadow or tree visibility distances. Keep a clear view of the road when crossing under low branches.
 
+- [ ] **Headlight bounce on nearby branches.** At tick 7860 of the [summer night drive](lighting-checks.md#full-seasonal-run), the light reaches farther up the trunks in `f60c31c`. Restoring exact headlamp visibility or removing the bark smoothing alone did not recover the glow. Four or eight nearby mesh directions plus a weaker filter restored some light on one branch, but the effect varied during the turn. Check for flicker before adopting a replacement.
+
 ## Adaptive frame generation
 
 Press G or use `framegen=1` to compare during Cinematic WebGPU driving. Interpolation starts off. The steering and simulation loop runs independently of presentation. When a second real frame arrives before the first has been shown, the pending real frame gets the next display slot. The main counter reports the real loop. The separate generated count reports submissions over the previous second. A browser can combine adjacent submissions.
