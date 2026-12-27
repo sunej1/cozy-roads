@@ -2548,7 +2548,17 @@ async function checkHeadlightBounds(renderer) {
     return renderer.readRenderTargetPixelsAsync(target, 0, 0, target.width, target.height);
   };
   try {
-    for (const distance of [7, 66, 72]) {
+    // Roll and pitch the beam so both cutoffs cross the receiver diagonally.
+    for (const [distance, pitch, roll] of [[7, 0, 0], [66, 0, 0], [72, 0, 0],
+        [7, 0.16, -0.25], [26, -0.12, 0.32], [20, 0, 0]]) {
+      const basis = new Matrix4().makeRotationX(pitch).multiply(new Matrix4().makeRotationZ(roll));
+      weather.aim.value.set(0, 0, -1).transformDirection(basis);
+      weather.right.value.set(1, 0, 0).transformDirection(basis);
+      weather.up.value.set(0, 1, 0).transformDirection(basis);
+      for (const { light } of weather.headlights) {
+        light.target.position.copy(light.position).add(weather.aim.value);
+        light.target.updateMatrixWorld();
+      }
       receiver.position.z = -distance;
       const original = await draw(false), bounded = await draw(true);
       let lit = 0;

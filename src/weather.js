@@ -1,11 +1,11 @@
 import { rainPhase } from './rain-phase.js';
 import * as THREE from 'three/webgpu';
-import { Break, cameraPosition, color, dot, float, Fn, getViewPosition, If, instanceIndex, int, lightTargetDirection, Loop, mix, positionWorld,
+import { Break, cameraPosition, color, dot, float, Fn, getViewPosition, If, instanceIndex, int, Loop, mix, positionWorld,
   renderGroup, smoothstep, storage, texture, texture3D, uniform, varying, vec2, vec3, vec4, vertexIndex } from 'three/tsl';
 import { randomFor } from './route.js';
 
-// Three's spot attenuation is zero outside the cone or beyond the lamp's
-// range. Skip the projected beam, blocker query and BRDF together there.
+// Skip the blocker query and BRDF outside the dipped beam. Three still
+// applies its usual cone and distance attenuation inside these bounds.
 // Register only this pair of lights. Other spot lights keep Three's shader.
 class Headlight extends THREE.SpotLight {}
 Headlight.registerNode(class extends THREE.SpotLightNode {
@@ -20,9 +20,7 @@ Headlight.registerNode(class extends THREE.SpotLightNode {
     const m = builder.material;
     if (!traceReflection || !m.isMeshStandardNodeMaterial || m.userData.vehicle ||
         m.userData.snow || lightingModel.clearcoat) return super.setupDirect(builder);
-    const ray = this.getLightVector(builder);
-    const angle = ray.normalize().dot(lightTargetDirection(this.light));
-    const inside = ray.length().lessThan(this.cutoffDistanceNode).and(angle.greaterThan(this.coneCosNode));
+    const inside = this.light.beamBounds();
     // The sun redirects the direct accumulators later in shader setup.
     // Capture the lamp targets before building the conditional body.
     const terms = { ...reflectedLight };
@@ -119,6 +117,10 @@ export class Weather {
       light.visible = false;
       scene.add(light, light.target);
       const origin = uniform(light.position).setGroup(renderGroup);
+      light.beamBounds = () => {
+        const offset = positionWorld.sub(origin).toVar();
+        return offset.dot(offset).lessThan(light.distance * light.distance).and(this.lowBeam(offset, true));
+      };
       light.colorNode = Fn((_, builder) => {
         // The point approximation sits behind parts of the grille. The
         // lens itself is shaded from its map, not by the lamp inside it.
@@ -181,14 +183,23 @@ export class Weather {
     scene.add(this.shower);
   }
 
-  lowBeam(offset) {
+  lowBeam(offset, boundsOnly = false) {
     // A dipped beam is wide on the road with a soft cutoff just above the lamp axis.
     const ahead = dot(offset, this.aim).toVar();
-    const width = ahead.max(0).mul(0.49).add(0.11);
-    const across = dot(offset, this.right).abs().div(width);
-    const elevation = dot(offset, this.up).div(ahead.max(0.3));
+    const lateral = dot(offset, this.right).abs(), height = dot(offset, this.up);
+    const depth = ahead.max(0.3);
+    const spread = 0.49, radius = 0.11, bottom = -0.38, top = 0.025;
+    if (boundsOnly) {
+      // Compare before division, with a small margin at the soft edges.
+      const pad = 0.001;
+      return ahead.greaterThan(0).and(height.lessThan(depth.mul(top + pad)))
+        .and(height.greaterThan(depth.mul(bottom - pad)))
+        .and(lateral.lessThan(ahead.mul(spread + pad).add(radius + pad)));
+    }
+    const across = lateral.div(ahead.max(0).mul(spread).add(radius));
+    const elevation = height.div(depth);
     return smoothstep(0, 0.25, ahead).mul(smoothstep(0.28, 1, across).oneMinus(),
-      smoothstep(-0.38, -0.13, elevation), smoothstep(-0.038, 0.025, elevation).oneMinus());
+      smoothstep(bottom, -0.13, elevation), smoothstep(-0.038, top, elevation).oneMinus());
   }
 
   fogSnapshot(volume) {
