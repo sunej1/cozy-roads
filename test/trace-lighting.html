@@ -9,7 +9,7 @@ import { temporalResolve } from '../src/temporal-resolve.js';
 import { GrassTracks } from '../src/grass-tracks.js';
 import { Object3D, Float32BufferAttribute, CanvasTexture, UnsignedIntType, RGBAIntegerFormat, DirectionalLight, SpotLight, DoubleSide, OrthographicCamera, PMREMGenerator, REVISION, DepthTexture, RenderPipeline, Mesh, InstancedMesh, MeshStandardNodeMaterial, Color, Vector4, Data3DTexture, RGFormat, RepeatWrapping, PlaneGeometry, DataUtils, LinearFilter, DataTexture, RedFormat, FloatType, Vector2, PerspectiveCamera, Vector3, WebGLCoordinateSystem, Matrix4, Scene, HalfFloatType, NearestFilter, NodeMaterial, QuadMesh, RenderTarget, WebGPURenderer } from 'three/webgpu';
 import { SeasonalGround, powderGradients, powderNoise } from '../src/seasonal-ground.js';
-import { velocity, rtt, context, pass, mx_noise_float, getViewPosition, cameraPosition, positionWorld, bool, float, Fn, int, ivec2, Loop, screenUV, texture, uniform, vec2, vec3, vec4 } from 'three/tsl';
+import { velocity, rtt, context, pass, mx_noise_float, getViewPosition, cameraPosition, positionWorld, bool, float, Fn, int, ivec2, Loop, renderGroup, screenUV, texture, uniform, uniformArray, vec2, vec3, vec4 } from 'three/tsl';
 import { makeTreeImpostor } from '../src/tree-impostor.js';
 import { primeTreeShadow } from '../src/tree-casters.js';
 import { pressedBladeNormal, treeColor, windTime } from '../src/forest.js';
@@ -23,7 +23,7 @@ import { starLight, starTexture } from '../src/night-sky.js';
 import { cloudLayer } from '../src/clouds.js';
 import { CLOUD_BOTTOM, CLOUD_TOP, CLOUD_WIDTH, CLOUD_LAYERS } from '../src/cloud-field.js';
 import { loadVehicles } from '../src/car.js';
-import { canopyVisibility } from '../src/canopy-shadow.js';
+import { canopyShadowFilter, canopyVisibility } from '../src/canopy-shadow.js';
 import { driftNormal, iceGlints, snowVisibility } from '../src/snow-optics.js';
 import { detailQuery } from '../src/trace-detail.js';
 import { rainSlope, throughBead, windowBeads } from '../src/rain-surface.js';
@@ -3098,6 +3098,58 @@ async function checkTreeOpacity(renderer) {
   }
 }
 
+async function checkCanopyTiles(renderer) {
+  // Put an opaque caster behind the eye, filling the entire sun camera.
+  // Each output pixel samples one tile, so only the mask can reveal light.
+  const scene = new Scene();
+  const camera = new OrthographicCamera(-1, 1, 1, -1, 0.1, 5);
+  camera.position.z = 0.5;
+  const light = new DirectionalLight(0xffffff, 2);
+  light.position.set(0, 0, 4);
+  light.castShadow = true;
+  light.shadow.mapSize.set(96, 96);
+  Object.assign(light.shadow.camera, { left: -1, right: 1, bottom: -1, top: 1, near: 0.1, far: 8 });
+  light.shadow.camera.updateProjectionMatrix();
+  const rows = new Uint32Array(32);
+  const phase = uniform(2);
+  light.shadow.filterNode = canopyShadowFilter(phase, uniformArray(rows, 'uint').setGroup(renderGroup));
+  const geometry = new PlaneGeometry(2, 2);
+  const ground = new Mesh(geometry, new MeshStandardNodeMaterial());
+  ground.receiveShadow = true;
+  const tree = new Mesh(geometry, new MeshStandardNodeMaterial({ side: DoubleSide }));
+  tree.position.z = 1;
+  tree.castShadow = true;
+  scene.add(light, ground, tree);
+  const target = new RenderTarget(32, 32);
+  const previous = renderer.getRenderTarget(), enabled = renderer.shadowMap.enabled;
+  try {
+    renderer.shadowMap.enabled = true;
+    renderer.setRenderTarget(target);
+    for (const moving of [true, false]) {
+      phase.value = moving ? 2 : -1;
+      for (let y = 0; y < 32; y++) rows[y] = 1 << (moving ? y : 31 - y);
+      renderer.render(scene, camera);
+      const pixels = await renderer.readRenderTargetPixelsAsync(target, 0, 0, 32, 32);
+      for (let i = 0; i < 1024; i++) {
+        const x = i % 32, y = Math.floor(i / 32);
+        const row = renderer.backend.isWebGPUBackend ? y : 31 - y;
+        const blocked = rows[row] & (1 << x);
+        const red = pixels[4 * i];
+        if (blocked ? red > 8 : red < 40) throw new Error('Canopy tile mismatch ' + [moving, x, y, red]);
+      }
+    }
+    log('Canopy mask refreshed all 32 bits in moving and stationary filters');
+  } finally {
+    renderer.setRenderTarget(previous);
+    renderer.shadowMap.enabled = enabled;
+    target.dispose();
+    geometry.dispose();
+    ground.material.dispose();
+    tree.material.dispose();
+    light.shadow.dispose();
+  }
+}
+
 async function checkBranchShadow(renderer) {
   // A straight branch edge subtending half the solar disc. Vary the
   // separation while holding the receiver 2 cm inside or outside the edge.
@@ -4033,6 +4085,7 @@ try {
       await checkWaterFallback(renderer);
       await checkSun(renderer);
       await checkBranchShadow(renderer);
+      await checkCanopyTiles(renderer);
       await checkTreeNormals(renderer);
       await checkTreeOpacity(renderer);
       await checkHorizon(renderer);

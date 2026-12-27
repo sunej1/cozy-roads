@@ -304,6 +304,46 @@ test('rigid shadow casters draw nearest to the sun camera first without reorderi
   assert.deepEqual(positions(cull()), [3, 8, 12]);
 });
 
+test('the canopy mask follows sun-camera Y, both edge bits and filter overlap', () => {
+  const mesh = new InstancedMesh(new BoxGeometry(0.1, 0.1, 0.1), undefined, 4);
+  mesh.castShadow = true;
+  new Group().add(mesh);
+  const target = new Vector3(200, 3, -450);
+  // Just outside the ordinary footprint of each adjacent tile.
+  for (const [i, x] of [-55, 55, -0.35, 30].entries()) {
+    mesh.setMatrixAt(i, new Matrix4().makeTranslation(target.x + x, target.y + 7.35, target.z));
+  }
+  const rows = new Uint32Array(32);
+  const pack = () => updateTreeCasters(mesh, target, right, up, 56, p => p.x !== 30, rows);
+  assert.equal(pack().count, 3);
+  const expected = new Uint32Array(32);
+  expected[13] = expected[14] = 0x80018001;
+  assert.deepEqual(rows, expected);
+  // Keep marking unchanged instances even when their transforms need no upload.
+  rows.fill(0);
+  pack();
+  assert.deepEqual(rows, expected);
+  mesh.visible = false;
+  rows.fill(0);
+  pack();
+  assert.ok(rows.every(row => row === 0));
+});
+
+test('sway reaches neighbouring canopy tiles beyond the rigid shadow footprint', () => {
+  const geometry = new BoxGeometry(0.1, 0.1, 0.1);
+  const mesh = new InstancedMesh(geometry, undefined, 1);
+  mesh.castShadow = true;
+  new Group().add(mesh);
+  mesh.setMatrixAt(0, new Matrix4().makeTranslation(-1.35, -55, 0));
+  const rows = new Uint32Array(32);
+  const pack = () => updateTreeCasters(mesh, new Vector3(), right, up, 56, null, rows);
+  pack();
+  assert.equal(rows[31], 1 << 15);
+  geometry.userData.crownCenters = [];
+  pack();
+  assert.equal(rows[31], 3 << 15);
+});
+
 test('tilted tree bounds match transformed spheres with and without wind', () => {
   const geometry = new BoxGeometry(2, 9, 3).translate(-0.4, 4, 1.1);
   geometry.computeBoundingSphere();

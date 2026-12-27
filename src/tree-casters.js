@@ -340,7 +340,7 @@ function sameTransform(source, i, target, j) {
   return true;
 }
 
-export function updateTreeCasters(source, target, right, up, radius, reachesView) {
+export function updateTreeCasters(source, target, right, up, radius, reachesView, rows) {
   let record = batches.get(source);
   let batch = record?.batch;
   if (!source.visible || !source.castShadow || !source.count) {
@@ -367,8 +367,22 @@ export function updateTreeCasters(source, target, right, up, radius, reachesView
     const bound = sphere.radius;
     const extent = radius + bound;
     const delta = sphere.center.sub(target);
-    if (Math.abs(delta.dot(right)) > extent || Math.abs(delta.dot(up)) > extent) continue;
+    const x = delta.dot(right), y = delta.dot(up);
+    if (Math.abs(x) > extent || Math.abs(y) > extent) continue;
     if (reachesView && !reachesView(delta, bound)) continue;
+    if (rows) {
+      // Each bit covers one tile of the sun camera. Include the widest
+      // tap (76 * 1.25 * 0.00465 m), bilinear footprint and rounding.
+      // Wind is already included in bound. Texture Y runs downwards.
+      const scale = 16 / radius;
+      const reach = bound + 0.8;
+      const left = Math.max(0, Math.floor(16 + (x - reach) * scale));
+      const last = Math.min(31, Math.floor(16 + (x + reach) * scale));
+      const bits = (0xffffffff << left) & (0xffffffff >>> (31 - last));
+      const top = Math.max(0, Math.floor(16 - (y + reach) * scale));
+      const bottom = Math.min(31, Math.floor(16 - (y - reach) * scale));
+      for (let row = top; row <= bottom; row++) rows[row] |= bits;
+    }
     // Culling changes every frame, but the planted transforms often
     // occupy the same slots. Wind still moves the crown in the shader.
     if (!sameTransform(source.instanceMatrix.array, id, batch.instanceMatrix.array, count)) {

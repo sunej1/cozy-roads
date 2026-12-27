@@ -1,6 +1,6 @@
 import { solarOffset } from './solar-disc.js';
 import { GreaterEqualCompare } from 'three/webgpu';
-import { Fn, Loop, float, int, texture, vec2 } from 'three/tsl';
+import { Fn, If, Loop, float, int, texture, vec2 } from 'three/tsl';
 
 // Directional sun. At a distance d from the receiver the solar disc
 // spans a radius d * tan(0.266 degrees) on the orthographic shadow map.
@@ -39,12 +39,19 @@ export function canopyVisibility(visibilityAt, phase = float(-1), vehicle = fals
   return light.div(float(count).mul(2));
 }
 
-export const canopyShadowFilter = phase => Fn(({ depthTexture, shadowCoord, shadow }, builder) => {
+export const canopyShadowFilter = (phase, occupied) => Fn(({ depthTexture, shadowCoord, shadow }, builder) => {
   const camera = shadow.camera;
   const inverse = vec2(1 / (camera.right - camera.left), 1 / (camera.top - camera.bottom));
   const towardLight = (depthTexture.compareFunction === GreaterEqualCompare ? 1 : -1) / (camera.far - camera.near);
-  return canopyVisibility((offset, distance) => {
-    const uv = shadowCoord.xy.add(offset.mul(inverse));
-    return texture(depthTexture, uv).compare(shadowCoord.z.add(distance.mul(towardLight)));
-  }, phase, !!builder.material.userData.vehicle);
+  // Only a guaranteed clear tile bypasses the blocker search. A set bit
+  // retains the complete solar disc filter, including the vehicle taps.
+  const tile = shadowCoord.xy.mul(32).clamp(0, 31).toUVec2().toVar();
+  const light = float(1).toVar();
+  If(occupied.element(tile.y).shiftRight(tile.x).bitAnd(1).notEqual(0), () => {
+    light.assign(canopyVisibility((offset, distance) => {
+      const uv = shadowCoord.xy.add(offset.mul(inverse));
+      return texture(depthTexture, uv).compare(shadowCoord.z.add(distance.mul(towardLight)));
+    }, phase, !!builder.material.userData.vehicle));
+  });
+  return light;
 });

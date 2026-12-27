@@ -3,7 +3,7 @@ import { traceCoverage } from './trace-range.js';
 import { nightSky } from './night-sky.js';
 import { ROAD_LIFT, PAINT_LIFT } from './trace-road.js';
 import { rainSlope } from './rain-surface.js';
-import { Fn, If, attribute, bumpMap, cameraPosition, cameraViewMatrix, color, diffuseColor, dot, float, instanceColor, luminance, lightTargetDirection, materialColor, normalMap, normalView, normalWorldGeometry, mix as mixColor, normalViewGeometry, positionWorld, renderGroup, shadow, smoothstep, texture, uniform, uv, varying, vec2, vec3, vec4 } from 'three/tsl';
+import { Fn, If, attribute, bumpMap, cameraPosition, cameraViewMatrix, color, diffuseColor, dot, float, instanceColor, luminance, lightTargetDirection, materialColor, normalMap, normalView, normalWorldGeometry, mix as mixColor, normalViewGeometry, positionWorld, renderGroup, shadow, smoothstep, texture, uniform, uniformArray, uv, varying, vec2, vec3, vec4 } from 'three/tsl';
 import { mountainLight } from './mountain-light.js';
 import { canopyShadowFilter } from './canopy-shadow.js';
 import { CASTER_LAYER, primeSolidShadow, primeTreeShadow, shadowReceivers, updateTreeCasters } from './tree-casters.js';
@@ -763,7 +763,10 @@ export class WorldView {
       primeTreeShadow(this.sun, this.conifer, coniferMaterial);
       primeTreeShadow(this.sun, crowns.aspen, aspenMaterial);
     }
-    leafDepth.filterNode = canopyShadowFilter(this.canopyPhase);
+    // Start fully occupied until the first traced view has packed its casters.
+    this.treeRows = new Uint32Array(32).fill(0xffffffff);
+    const occupied = uniformArray(this.treeRows, 'uint').setGroup(renderGroup);
+    leafDepth.filterNode = canopyShadowFilter(this.canopyPhase, occupied);
     const solidDepth = this.sun.shadow.clone();
     solidDepth.filterNode = solidShadowFilter;
     // Both cameras share the sun projection. Disjoint layers draw each caster once.
@@ -1162,9 +1165,11 @@ export class WorldView {
     }
     const reaches = this.puddles.material.visible ? null :
       shadowReceivers(camera, this.sun, this.sunDirection.value, waterY);
+    const rows = this.treeRows;
+    rows.fill(0);
     for (const { trees, broadleaves } of this.chunks.values()) {
-      updateTreeCasters(trees, target, right, up, radius, reaches);
-      for (const batch of broadleaves) updateTreeCasters(batch, target, right, up, radius, reaches);
+      updateTreeCasters(trees, target, right, up, radius, reaches, rows);
+      for (const batch of broadleaves) updateTreeCasters(batch, target, right, up, radius, reaches, rows);
     }
   }
 }
