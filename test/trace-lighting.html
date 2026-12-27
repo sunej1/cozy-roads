@@ -3122,7 +3122,9 @@ async function checkCanopyTiles(renderer) {
   light.shadow.camera.updateProjectionMatrix();
   const rows = new Uint32Array(32);
   const phase = uniform(2);
-  light.shadow.filterNode = canopyShadowFilter(phase, uniformArray(rows, 'uint').setGroup(renderGroup));
+  const nearest = renderer.backend.isWebGPUBackend
+    ? uniformArray(new Float32Array(1024).fill(2.9), 'float').setGroup(renderGroup) : null;
+  light.shadow.filterNode = canopyShadowFilter(phase, uniformArray(rows, 'uint').setGroup(renderGroup), nearest);
   const geometry = new PlaneGeometry(2, 2);
   const ground = new Mesh(geometry, new MeshStandardNodeMaterial());
   ground.receiveShadow = true;
@@ -3171,20 +3173,22 @@ async function checkBranchShadow(renderer) {
     const full = canopyVisibility(branch);
     const vehicle = canopyVisibility(branch, float(2), true);
     const still = canopyVisibility(branch, float(-1), true);
-    return vec4(full, vehicle, still, 1);
+    const bounded = canopyVisibility(branch, float(-1), false, distance.add(0.01));
+    return vec4(full, vehicle, still, bounded);
   })();
   const quad = new QuadMesh(material);
   const target = new RenderTarget(4, 4, { depthBuffer: false });
   renderer.setRenderTarget(target);
   try {
     let previous = -1;
-    for (const z of [1, 10, 24, 78]) {
+    for (const z of [1, 10, 19, 24, 34, 58, 78]) {
       distance.value = z;
       const samples = [], moving = [];
       for (const dx of [-0.02, 0, 0.02]) {
         x.value = dx;
         quad.render(renderer);
-        const [r,g,b] = await renderer.readRenderTargetPixelsAsync(target, 0, 0, 4, 4);
+        const [r,g,b,bounded] = await renderer.readRenderTargetPixelsAsync(target, 0, 0, 4, 4);
+        if (r !== bounded) throw new Error('Depth bounds changed the branch shadow at ' + z);
         if (r !== b) throw new Error('Stationary vehicle shadow changed');
         samples.push(r);
         moving.push(g);
@@ -3198,10 +3202,13 @@ async function checkBranchShadow(renderer) {
         throw new Error('Moving vehicle shadow at ' + [z,left,center,right]);
       }
       const [a,mid,b] = samples;
-      if (a <= previous || a >= mid || Math.abs(mid-127.5) > 1 || Math.abs(a+b-255) > 1 || (z === 1 && a !== 0)) {
+      // The added interval edges can share a quantized sample count.
+      // Preserve strict widening between the four original distances.
+      const checkpoint = [1, 10, 24, 78].includes(z);
+      if ((checkpoint && a <= previous) || a >= mid || Math.abs(mid-127.5) > 1 || Math.abs(a+b-255) > 1 || (z === 1 && a !== 0)) {
         throw new Error('Tree shadow at ' + [z,a,mid,b]);
       }
-      previous = a;
+      if (checkpoint) previous = a;
     }
     log('Branch shadows widen with distance and keep their centre');
   } finally {

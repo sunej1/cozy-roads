@@ -329,6 +329,32 @@ test('the canopy mask follows sun-camera Y, both edge bits and filter overlap', 
   assert.ok(rows.every(row => row === 0));
 });
 
+test('each occupied tile keeps the nearest wind-expanded caster along the light axis', () => {
+  const geometry = new BoxGeometry(0.1, 0.1, 0.1);
+  geometry.userData.crownCenters = [];
+  const trees = new InstancedMesh(geometry, undefined, 2);
+  trees.castShadow = true;
+  new Group().add(trees);
+  const rows = new Uint32Array(32), depths = new Float32Array(1024);
+  const light = { distance: 125, direction: new Vector3(0, 0, 1) };
+  const target = new Vector3(20, 30, -6000);
+  for (const offsets of [[-3, 8], [8, -3], [-11, -4]]) {
+    for (const [i, z] of offsets.entries()) {
+      trees.setMatrixAt(i, new Matrix4().makeTranslation(target.x - 1.35, target.y - 55, target.z + z));
+    }
+    rows.fill(0);
+    depths.fill(285);
+    updateTreeCasters(trees, target, right, up, 56, null, rows, depths, light);
+    assert.equal(rows[31], 3 << 15);
+    const closest = 125 - Math.max(...offsets) - geometry.boundingSphere.radius - 0.53 - 0.6;
+    for (let i = 0; i < depths.length; i++) {
+      if (rows[i >> 5] & (1 << (i & 31))) {
+        assert.ok(depths[i] <= closest && depths[i] > closest - 1);
+      } else assert.equal(depths[i], 285);
+    }
+  }
+});
+
 test('sway reaches neighbouring canopy tiles beyond the rigid shadow footprint', () => {
   const geometry = new BoxGeometry(0.1, 0.1, 0.1);
   const mesh = new InstancedMesh(geometry, undefined, 1);

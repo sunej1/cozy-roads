@@ -31,6 +31,7 @@ import { windTime, applyMeadowWind, treeColor, deciduousTree, bareTree, aspenMat
 import { bandBounds, buildTerrain, buildWater, terrainBand, TERRAIN_STEP as STEP, tileSurface } from './terrain.js';
 
 const TREE_SHADOW_LAYER = 2;
+const SUN_DISTANCE = 125;
 
 // The two directional filters sample only the depth texture. Keep Three's
 // color attachment for colored transmission, WebGL and the shadow inspector.
@@ -766,7 +767,14 @@ export class WorldView {
     // Start fully occupied until the first traced view has packed its casters.
     this.treeRows = new Uint32Array(32).fill(0xffffffff);
     const occupied = uniformArray(this.treeRows, 'uint').setGroup(renderGroup);
-    leafDepth.filterNode = canopyShadowFilter(this.canopyPhase, occupied);
+    // Leave WebGL on the compact mask. WebGPU can also bound the depth
+    // search for each tile without adding another sampled texture.
+    if (renderer?.backend?.isWebGPUBackend) {
+      this.treeDepths = new Float32Array(32 * 32);
+      this.treeLight = { distance: SUN_DISTANCE, direction: this.sunDirection.value };
+    }
+    const nearest = this.treeDepths && uniformArray(this.treeDepths, 'float').setGroup(renderGroup);
+    leafDepth.filterNode = canopyShadowFilter(this.canopyPhase, occupied, nearest);
     const solidDepth = this.sun.shadow.clone();
     solidDepth.filterNode = solidShadowFilter;
     // Both cameras share the sun projection. Disjoint layers draw each caster once.
@@ -784,7 +792,7 @@ export class WorldView {
     this.treeShadowCoverage = position => {
       const relative = position.sub(this.shadowCenter);
       const border = dot(relative, this.shadowRight).abs().max(dot(relative, this.shadowUp).abs());
-      const depth = dot(relative, this.sunDirection).negate().add(125);
+      const depth = dot(relative, this.sunDirection).negate().add(SUN_DISTANCE);
       return smoothstep(39, 55, border).oneMinus().mul(this.detailedTreeShadows,
         smoothstep(10, 16, depth), smoothstep(279, 285, depth).oneMinus());
     };
@@ -1145,7 +1153,7 @@ export class WorldView {
       const projected = target.dot(axis);
       target.addScaledVector(axis, Math.round(projected / texel) * texel - projected);
     }
-    this.sun.position.copy(this.sun.target.position).addScaledVector(this.sunDirection.value, 125);
+    this.sun.position.copy(this.sun.target.position).addScaledVector(this.sunDirection.value, SUN_DISTANCE);
     this.lowSun.position.copy(this.sun.position);
   }
 
@@ -1167,9 +1175,10 @@ export class WorldView {
       shadowReceivers(camera, this.sun, this.sunDirection.value, waterY);
     const rows = this.treeRows;
     rows.fill(0);
+    this.treeDepths?.fill(this.sun.shadow.camera.far);
     for (const { trees, broadleaves } of this.chunks.values()) {
-      updateTreeCasters(trees, target, right, up, radius, reaches, rows);
-      for (const batch of broadleaves) updateTreeCasters(batch, target, right, up, radius, reaches, rows);
+      updateTreeCasters(trees, target, right, up, radius, reaches, rows, this.treeDepths, this.treeLight);
+      for (const batch of broadleaves) updateTreeCasters(batch, target, right, up, radius, reaches, rows, this.treeDepths, this.treeLight);
     }
   }
 }

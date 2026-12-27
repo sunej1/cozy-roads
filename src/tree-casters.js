@@ -340,7 +340,7 @@ function sameTransform(source, i, target, j) {
   return true;
 }
 
-export function updateTreeCasters(source, target, right, up, radius, reachesView, rows) {
+export function updateTreeCasters(source, target, right, up, radius, reachesView, rows, depths, light) {
   let record = batches.get(source);
   let batch = record?.batch;
   if (!source.visible || !source.castShadow || !source.count) {
@@ -381,7 +381,17 @@ export function updateTreeCasters(source, target, right, up, radius, reachesView
       const bits = (0xffffffff << left) & (0xffffffff >>> (31 - last));
       const top = Math.max(0, Math.floor(16 - (y + reach) * scale));
       const bottom = Math.min(31, Math.floor(16 - (y - reach) * scale));
-      for (let row = top; row <= bottom; row++) rows[row] |= bits;
+      // The wind-expanded sphere bounds the whole tree along the light
+      // axis too. Retain the padding for quantization and float rounding.
+      const depth = depths && light.distance - delta.dot(light.direction) - reach;
+      for (let row = top; row <= bottom; row++) {
+        rows[row] |= bits;
+        if (depths) {
+          for (let i = row * 32 + left; i <= row * 32 + last; i++) {
+            depths[i] = Math.min(depths[i], depth);
+          }
+        }
+      }
     }
     // Culling changes every frame, but the planted transforms often
     // occupy the same slots. Wind still moves the crown in the shader.
