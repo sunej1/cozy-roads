@@ -139,3 +139,13 @@ Test autumn day and night separately. At tick 1272 both should have station −6
 For the summer hillside at night, extend the left-turn drive beyond the 46-second check. Around ticks 7032–7044 the car crosses deep water near station 4304 m and returns from world X near −72 m to 46 m. Continue beyond 65 seconds to include the next slow turn. Check both the three seconds approaching the jump and the return itself. Preparing hidden terrain can move work earlier. Record the scene input size and GPU performance state near each low.
 
 Timestamp the position samples on the same clock as frame delivery. Separate the last frame in the water, the first roadside frame and the next two frames. Check for a gap overlapping the jump and measure the slowest 30 consecutive intervals across the approach and return. Include the jump in the route totals. Inspect real-time footage for missing geometry, stale reflections or shoreline history on the road. The HUD can show the recovery message for three seconds, so use the change in position to locate the cut.
+
+### Check streamed meshes and snow pipeline reuse
+
+Run winter dusk for 25 seconds and summer night for at least 67 seconds. Use the crossings above and start each route with a fresh renderer. In the test harness, record retired snow tiles, water strips, non-instanced chunk meshes and mountain pages in a weak set just before their geometry is disposed. Include page replacements during a detail change. Record their geometries in another weak set to find reflection copies.
+
+After the first snow update following the cut, inspect the Three.js r187 renderer’s `_objects._renderObjects` set in the harness. Count unique objects that are in the first set or use geometry in the second. Repeat at the end of each drive. Expect zero after cleanup. A detached mesh can still belong to a live reflection pass, so checking for a missing parent alone overcounts.
+
+Watch `GPUDevice.createRenderPipeline` and `createRenderPipelineAsync` near ticks 2808–2820. When the entire snow grid changes, its previous meshes should leave the scene immediately. Keeping their renderer entries through the replacement draw prevents the last user of the snow pipeline from disappearing. Check that the next update or a season reset releases those entries. Compare the time from the accepted animation callback to submission and the browser swap gaps around the return. Run a separate video pass to check the new road view for stale tiles or tire marks.
+
+Run `node --test test/horizon-prefetch.test.js test/seasonal-ground.test.js test/solid-shadow.test.js` and check that `test/trace-lighting.html` reports “Reflection meshes follow terrain retirement” on both WebGPU and WebGL 2.
