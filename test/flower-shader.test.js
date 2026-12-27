@@ -1,8 +1,10 @@
 import assert from 'node:assert/strict';
+import { readFile } from 'node:fs/promises';
 import test from 'node:test';
+import { GLTFLoader } from 'three/addons/loaders/GLTFLoader.js';
 import { Color, InstancedMesh, Matrix3, Matrix4, PerspectiveCamera, Scene, Vector3, WebGPURenderer, WGSLNodeBuilder } from 'three/webgpu';
 import { context, float, mrt, vec4 } from 'three/tsl';
-import { applyMeadowWind, bladeMaterial, flowerMaterial, grassMaterial, grassTuft } from '../src/forest.js';
+import { applyMeadowWind, aspenMaterial, bladeMaterial, coniferMaterial, deciduousTree, flowerMaterial, grassMaterial, grassTuft } from '../src/forest.js';
 import { Meadow } from '../src/meadow.js';
 import { wildflower } from '../src/wildflowers.js';
 
@@ -30,14 +32,27 @@ test('uniform scale preserves the normal of each planted flower on the summer tu
   meadow.remove(cell);
 });
 
-test('traced meadow motion shares wind transforms without changing grass normals or instance colour', () => {
+test('traced plants use one instance matrix and retain normal, wind and colour inputs', async () => {
   applyMeadowWind({ plantPressure: () => float(0.35) }, { coverAt: () => float(0.15) });
   const renderer = new WebGPURenderer({ canvas: { width: 1, height: 1 } });
   // Build WGSL on the CPU without creating a GPU device or allocating bindings.
   renderer._bindings = { getSharedBindGroup: group => group };
-  for (const material of [flowerMaterial, grassMaterial, bladeMaterial]) {
+  async function load(file) {
+    const bytes = await readFile(new URL('../assets/' + file, import.meta.url));
+    const { scene } = await new GLTFLoader().parseAsync(Uint8Array.from(bytes).buffer, '');
+    return scene;
+  }
+  const fir = await load('fir-canopy.glb');
+  const meadow = await load('meadow-leaves.glb');
+  for (const [material, geometry] of [
+    [flowerMaterial, wildflower('lupine')],
+    [grassMaterial, grassTuft()],
+    [bladeMaterial, meadow.getObjectByName('Meadow').geometry],
+    [coniferMaterial, fir.getObjectByName('Canopy').geometry],
+    [coniferMaterial, fir.getObjectByName('Silhouette').geometry],
+    [aspenMaterial, deciduousTree('aspen', true)],
+  ]) {
     const flower = material === flowerMaterial;
-    const geometry = material === grassMaterial ? grassTuft() : wildflower('lupine');
     const mesh = new InstancedMesh(geometry, material, 1);
     if (!flower) mesh.setColorAt(0, new Color());
     for (const mode of ['camera', 'moving', 'ordinary', 'mirror', 'distant']) {
@@ -49,12 +64,14 @@ test('traced meadow motion shares wind transforms without changing grass normals
       builder.scene = new Scene();
       builder.build();
       const shader = builder.vertexShader;
-      assert.match(shader, /sin\(/, 'wind still deforms the plant');
+      if (material !== coniferMaterial) assert.match(shader, /sin\(/, 'wind still deforms the plant');
       if (!flower) assert.match(shader, /vInstanceColor = /);
       if (mode === 'camera') {
         const attributes = builder.getAttributesArray();
         assert.equal(attributes.filter(a => a.type === 'vec4').length, 4, 'one matrix');
         assert.equal(builder.updateAfterNodes.length, 0, 'no per-frame instance copy');
+      } else if (mode !== 'mirror') {
+        assert.ok(builder.updateAfterNodes.length > 0, mode + ' retains previous transforms');
       }
       if (flower && mode === 'camera') assert.doesNotMatch(shader, /tsl_inverse_mat3/);
       else assert.match(shader, /tsl_inverse_mat3/, mode);

@@ -79,10 +79,10 @@ const plantMatrix = referenceAttribute('instanceMatrix', 'mat4');
 const plantRoot = plantMatrix.element(3);
 const plantUp = plantMatrix.element(1).xyz;
 
-// The traced camera reprojects the drawn position. Reuse the wind
-// shader's matrix instead of copying an unused previous transform and
-// binding the current one twice. Mirrors retain Three's regular path.
-for (const material of [flowerMaterial, bladeMaterial, grassMaterial]) {
+// The traced camera reprojects each plant at its drawn position. Use the
+// current matrix once and skip Three's per-draw copy of the previous one.
+// Mirrors and shadow passes retain the regular path.
+for (const material of [flowerMaterial, bladeMaterial, grassMaterial, coniferMaterial, aspenMaterial]) {
   const standard = material.setupPosition;
   material.setupPosition = function (builder) {
     const { object, context, renderer } = builder;
@@ -93,8 +93,8 @@ for (const material of [flowerMaterial, bladeMaterial, grassMaterial]) {
       return standard.call(this, builder);
     }
     positionLocal.assign(plantMatrix.mul(positionLocal).xyz);
-    // Flower scale is uniform and cancels in normalization. Grass fits
-    // the hillside and needs the full inverse transpose, even when still.
+    // Flower scale is uniform and cancels in normalization. Sloped grass
+    // and trees with different height and width need the inverse transpose.
     normalLocal.assign(flower ? mat3(plantMatrix).mul(normalLocal).normalize() : transformNormal(normalLocal, plantMatrix));
     if (!flower) instanceColor.assign(referenceAttribute('instanceColor', 'vec3'));
     positionLocal.assign(subBuild(this.positionNode, 'POSITION', 'vec3'));
