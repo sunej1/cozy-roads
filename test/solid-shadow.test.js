@@ -78,6 +78,15 @@ test('river boulders cast shadows onto nearby solid surfaces', () => {
   assert.ok(stones.count > 0);
   assert.equal(stones.castShadow, true);
   assert.equal(stones.receiveShadow, true);
+
+  const strip = view.waterStrips.get(2);
+  const released = [];
+  for (const resource of [strip, strip.geometry, stones, stones.geometry]) {
+    resource.addEventListener('dispose', () => released.push(resource));
+  }
+  WorldView.prototype.updateWater.call(view, 102, 102, 102);
+  assert.equal(strip.parent, null);
+  assert.deepEqual(released, [strip.geometry, strip, stones]);
 });
 
 const right = new Vector3(1, 0, 0), up = new Vector3(0, 1, 0);

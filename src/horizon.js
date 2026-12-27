@@ -151,6 +151,7 @@ export class Horizon {
             if (entry) {
               this.scene.remove(entry.mesh);
               entry.mesh.geometry.dispose();
+              entry.mesh.dispose();
             }
             // Even a ready upgrade must wait for the usual publication budget.
             const ready = candidate?.divisions === divisions ? candidate.data : null;
@@ -225,6 +226,7 @@ export class Horizon {
       if (!keep.has(id)) {
         this.scene.remove(mesh);
         mesh.geometry.dispose();
+        mesh.dispose();
         this.pages.delete(id);
       }
   }

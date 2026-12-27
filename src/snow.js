@@ -378,6 +378,7 @@ export class SnowSurface {
   release(mesh) {
     this.scene.remove(mesh);
     mesh.geometry.dispose();
+    mesh.dispose();
     if (mesh.material !== this.material) {
       mesh.material.map.dispose();
       mesh.material.dispose();

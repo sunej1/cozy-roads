@@ -36,7 +36,10 @@ test('ready mountain pages wait for the normal LOD change and two-page budget, l
   horizon.prefetch(worker);
   assert.equal(requests.length, 0);
   assert.deepEqual(levels(), [16, 16, 16]);
+  const released = [];
+  for (const [id, { mesh }] of horizon.pages) mesh.addEventListener('dispose', () => released.push(id));
   tick(576);
+  assert.deepEqual(released, ['-1:6', '0:6']);
   assert.deepEqual(levels(), [32, 32, 16]);
   tick(576);
   assert.deepEqual(levels(), [32, 32, 32]);
@@ -147,7 +150,10 @@ test('skyline prefetch stays outside the scene until in range and survives the t
   tick(768);
   assert.equal(scene.children.length, 3);
   for (const [i, entry] of Array.from(horizon.pages.values()).entries()) assert.equal(entry.data, prepared[i]);
+  let released = 0;
+  for (const mesh of scene.children) mesh.addEventListener('dispose', () => released++);
   tick(680);
+  assert.equal(released, 3);
   assert.equal(scene.children.length, 0);
   horizon.prefetch(worker);
   assert.deepEqual(requests, []);

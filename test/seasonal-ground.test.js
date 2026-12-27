@@ -657,6 +657,23 @@ test('the body wake lifts centerline leaves behind the bumper in either directio
   }
 });
 
+test('snow streaming releases retired meshes and their geometry once, keeping the shared material', () => {
+  const snow = new SnowSurface(new THREE.Scene(), world, () => 1);
+  snow.update(0, 0);
+  const removed = snow.meshes.get('-2,0').mesh;
+  const kept = snow.meshes.get('0,0').mesh;
+  const released = [];
+  for (const resource of [removed, removed.geometry, kept, kept.geometry, snow.material]) {
+    resource.addEventListener('dispose', () => released.push(resource));
+  }
+  snow.update(8, 0);
+  assert.equal(removed.parent, null);
+  assert.equal(kept.parent, snow.scene);
+  assert.deepEqual(released, [removed.geometry, removed]);
+  snow.clear();
+  assert.deepEqual(released, [removed.geometry, removed, kept.geometry, kept]);
+});
+
 test('winter driving prepares one detached tile at a time and preserves the whole snow surface', () => {
   const height = (s, x) => 12 + 0.2 * x - 0.13 * s;
   for (const [heading, speed, dx, ds] of [[0, 14, 0, 2], [Math.PI / 2, -14, -2, 0], [Math.PI / 4, 14, 2, 2]]) {

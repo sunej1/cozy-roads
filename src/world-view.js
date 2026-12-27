@@ -936,7 +936,12 @@ export class WorldView {
     const near = id => id >= first && id <= last;
     for (const [id, mesh] of this.waterStrips) {
       if (near(id) || (mesh?.userData.hasLake && Math.abs(id - current) <= range)) continue;
-      if (mesh) { this.scene.remove(mesh); mesh.geometry.dispose(); mesh.children.forEach(child => child.dispose()); }
+      if (mesh) {
+        this.scene.remove(mesh);
+        mesh.geometry.dispose();
+        mesh.dispose();
+        mesh.children.forEach(child => child.dispose());
+      }
       this.waterStrips.delete(id);
     }
     this.waterFirst = first;
@@ -995,8 +1000,9 @@ export class WorldView {
     for (const [key, { id, band, chunk }] of this.chunks) {
       if (fits(id, band)) continue;
       for (const mesh of chunk.children) {
-        if (mesh.isInstancedMesh) mesh.dispose();
-        else mesh.geometry.dispose();
+        // Instances share geometry. Every mesh owns a renderer entry until disposal.
+        if (!mesh.isInstancedMesh) mesh.geometry.dispose();
+        mesh.dispose();
       }
       this.scene.remove(chunk);
       this.chunks.delete(key);
