@@ -429,6 +429,34 @@ test('driving groups only visible blades at each detail level and restores the n
     assert.deepEqual(roots(a), [[-2, 3], [2, 7], [3, 8]]);
     draws.end();
     assert.ok(scene.children.every(m => !m.visible && !m.count));
+    first.instanceMatrix.clearUpdateRanges();
+    first.instanceColor.clearUpdateRanges();
+    const versions = () => [first.instanceMatrix.version, first.instanceColor.version];
+    const initial = versions();
+    // Shrinking and restoring the visible prefix leaves every slot intact.
+    for (const batches of [[a], [a, b]]) {
+      for (const batch of batches) draws.add(batch, view);
+      draws.submit();
+      assert.equal(first.count, batches.length * 2);
+      assert.deepEqual(versions(), initial);
+      draws.end();
+    }
+    // Another square can have the exact same local indices.
+    const d = square(near, [6, 7]);
+    draws.add(a, view);
+    draws.add(d, view);
+    draws.submit();
+    assert.deepEqual(roots(first), [[2, 7], [3, 8], [6, 11], [7, 12]]);
+    assert.deepEqual(first.instanceMatrix.updateRanges, [{ start: 32, count: 32 }]);
+    assert.deepEqual(first.instanceColor.updateRanges, [{ start: 6, count: 6 }]);
+    draws.end();
+    // The previous upload may still be pending when the prefix changes.
+    draws.add(b, view);
+    draws.submit();
+    assert.deepEqual(first.instanceMatrix.updateRanges, [{ start: 0, count: 64 }]);
+    assert.deepEqual(first.instanceColor.updateRanges, [{ start: 0, count: 12 }]);
+    draws.end();
+    d.dispose();
     b.geometry = far;
     draws.add(b, view);
     const overflow = new InstancedMesh(far, bladeMaterial, second.instanceMatrix.count);

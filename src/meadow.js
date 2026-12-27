@@ -88,7 +88,7 @@ export function visibleMeadow(batch, view, layer) {
   if (n < batch.count) return record;
 }
 
-function copyVisible(batch, view, copy, n, ids) {
+function copyVisible(batch, view, copy, n, ids, group) {
   const blade = batch.material === bladeMaterial;
   const src = batch.instanceMatrix.array;
   const cx = Math.fround(meadowCenter.value.x), cz = Math.fround(meadowCenter.value.y);
@@ -126,8 +126,9 @@ function copyVisible(batch, view, copy, n, ids) {
       bound.radius = 0.47 * scale + Math.max(wind, 0.28 + wind * 0.22) + 0.03;
     }
     if (!view.intersectsSphere(bound)) continue;
-    if (!ids || ids[n] !== i) {
-      if (ids) ids[n] = i;
+    if (ids[n] !== i || (group && group.sources[n] !== batch.id)) {
+      ids[n] = i;
+      if (group) group.sources[n] = batch.id;
       copy.instanceMatrix.copyAt(n, batch.instanceMatrix, i);
       if (blade) copy.instanceColor.copyAt(n, batch.instanceColor, i);
       first = Math.min(first, n);
@@ -135,7 +136,10 @@ function copyVisible(batch, view, copy, n, ids) {
     }
     n++;
   }
-  if (ids && end) {
+  if (group) {
+    group.first = Math.min(group.first, first);
+    group.end = Math.max(group.end, end);
+  } else if (end) {
     uploadInstances(copy.instanceMatrix, first, end);
     if (blade) uploadInstances(copy.instanceColor, first, end);
   }
@@ -150,9 +154,9 @@ export function bladeDraws(scene, layer) {
   return {
     add(batch, view) {
       if (!batch.visible || !batch.count || !view.intersectsObject(batch)) return false;
-      let draw = draws.get(batch.geometry);
-      if (!draw) {
-        draw = new THREE.InstancedMesh(batch.geometry, bladeMaterial, 1536);
+      let group = draws.get(batch.geometry);
+      if (!group) {
+        const draw = new THREE.InstancedMesh(batch.geometry, bladeMaterial, 1536);
         draw.setColorAt(0, tint);
         draw.matrixAutoUpdate = false;
         draw.receiveShadow = true;
@@ -160,25 +164,36 @@ export function bladeDraws(scene, layer) {
         draw.layers.set(layer);
         draw.count = 0;
         draw.visible = false;
-        draws.set(batch.geometry, draw);
+        // Instance indices are local to a square. Keep the planting
+        // mesh ID as well, without retaining unloaded squares.
+        const size = draw.instanceMatrix.count;
+        group = { draw, ids: new Int32Array(size).fill(-1), sources: new Float64Array(size),
+          first: Infinity, end: 0 };
+        draws.set(batch.geometry, group);
         scene.add(draw);
       }
+      const { draw } = group;
       // Fall back to the original square on overflow, even for a
       // wider field of view or a future increase in planting density.
       if (draw.count + batch.count > draw.instanceMatrix.count) return false;
-      draw.count = copyVisible(batch, view, draw, draw.count);
+      draw.count = copyVisible(batch, view, draw, draw.count, group.ids, group);
       return true;
     },
     submit() {
-      for (const draw of draws.values()) {
+      for (const group of draws.values()) {
+        const { draw, first, end } = group;
         if (!draw.count) continue;
-        uploadInstances(draw.instanceMatrix, 0, draw.count);
-        uploadInstances(draw.instanceColor, 0, draw.count);
+        if (end) {
+          uploadInstances(draw.instanceMatrix, first, end);
+          uploadInstances(draw.instanceColor, first, end);
+          group.first = Infinity;
+          group.end = 0;
+        }
         draw.visible = true;
       }
     },
     end() {
-      for (const draw of draws.values()) {
+      for (const { draw } of draws.values()) {
         draw.visible = false;
         draw.count = 0;
       }
