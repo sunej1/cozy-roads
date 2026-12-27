@@ -646,7 +646,7 @@ function advance(seconds) {
       // A rescue is a camera cut. Never interpolate the shoreline into the road.
       // Keep the current FSR input size across the cut. Growing it on
       // the rescue frame can force a second resize moments later.
-      traceLighting?.resetHistory({ keepInputScale: true });
+      traceLighting?.resetHistory({ keepInputScale: true, waterReturn: true });
       if (useCinematic) cinematic.resetHistory();
       Object.assign(previousPose, car, { wheelTurn });
       poseScene(1);

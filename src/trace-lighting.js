@@ -30,7 +30,7 @@ import { packHalf2x16, unpackHalf2x16, Break, countTrailingZeros, floatBitsToUin
 import { bakeTraceScene } from './trace-radiance.js';
 import { makeSoftwareTrace } from './software-trace.js';
 import { makeVoxelTrace, MOVING_TRACE_STEP } from './voxel-trace.js';
-import { acceptTraceCenter, buildTraceScene, collectTraceScene, motionBakeSeconds, nearbyTraceChunks, predictTraceCenter, vehicleTraceTriangles, CAR_TRACE_SCALE } from './trace-scene.js';
+import { acceptTraceCenter, buildTraceScene, collectTraceScene, motionBakeSeconds, nearbyTraceChunks, predictTraceCenter, predictWaterReturn, vehicleTraceTriangles, CAR_TRACE_SCALE } from './trace-scene.js';
 import { makeFrameGenerator } from './frame-generation.js';
 import { cinematicFinish, powderPipeline } from './cinematic.js';
 
@@ -1661,7 +1661,7 @@ export function makeTraceLighting(renderer, scene, camera, landscape, requestFra
 
   const snapped = new Vector3(), inverse = new Matrix4(), translate = new Matrix4();
   let bakedClimate, key = '', pending = null, bakedCar, carLight, entries = [], version = -1;
-  let detailedStones = [];
+  let detailedStones = [], lastReturnJob = -Infinity;
   let worker, completed, vehicleState, buildSeconds = 0, lastTime, cloudTime = -Infinity;
   const aim = new Vector3(), lastEye = new Vector3(), speed = new Vector3(), step = new Vector3();
   // One queued car solve must never hold up the terrain forecast.
@@ -1686,7 +1686,7 @@ export function makeTraceLighting(renderer, scene, camera, landscape, requestFra
         pending.ready = performance.now();
         // Full stationary solves have a different cost. Never use their
         // latency to predict a moving cache hundreds of metres ahead.
-        if (pending.moving) buildSeconds = motionBakeSeconds(buildSeconds, (pending.ready - pending.start) / 1000);
+        if (pending.moving && !pending.recovery) buildSeconds = motionBakeSeconds(buildSeconds, (pending.ready - pending.start) / 1000);
         requestFrame();
       };
       worker.onerror = () => {
@@ -1715,17 +1715,26 @@ export function makeTraceLighting(renderer, scene, camera, landscape, requestFra
       startWorker();
     }
     if (completed) {
-      const usable = bakedClimate !== climate || acceptTraceCenter(camera.position, center.value, pending.origin);
+      // A speculative road bake must never replace the lighting at the
+      // shore, even if a free camera flies over the predicted origin.
+      const usable = pending.recovery
+        ? pending.returned && driving && now - pending.start < 500 &&
+          camera.position.distanceToSquared(pending.origin) < 32 ** 2
+        : bakedClimate !== climate || acceptTraceCenter(camera.position, center.value, pending.origin);
       // A forecast may arrive early. Keep it staged while approaching,
       // but release the worker immediately on a stop, reversal or new climate.
       const approaching = camera.position.distanceToSquared(pending.origin) < lastEye.distanceToSquared(pending.origin);
-      const hold = pending.climate === climate && !usable && approaching && now - pending.ready < 2200;
+      const hold = pending.climate === climate && !usable && (pending.recovery
+        ? driving && !pending.returned && now - pending.start < 380
+        : approaching && now - pending.ready < 2200);
       if (pending.climate === climate && usable) {
         const data = completed;
         mesh.upload(data.mesh, data.materials, data.rangeOffset);
         voxels.upload(data.voxels, data.solids, data.ceiling, data.projection);
         center.value.copy(pending.origin);
         bakedClimate = pending.climate;
+        // Recheck geometry, sky and cloud light from the actual road pose.
+        if (pending.recovery) key = '';
       } else if (!hold) {
         key = '';
       }
@@ -1750,6 +1759,12 @@ export function makeTraceLighting(renderer, scene, camera, landscape, requestFra
         step.subVectors(center.value, camera.position).dot(speed) > 0 &&
         step.subVectors(snapped, center.value).dot(speed) < 0 &&
         center.value.distanceToSquared(camera.position) < 32 ** 2) snapped.copy(center.value);
+    // Use only an idle worker between ordinary forecasts. Limit retries
+    // if a driver stays in water or turns back towards the bank.
+    const recovery = !!(anchor && worker && !pending && snapped.equals(anchor) &&
+      now - lastReturnJob > 1200 && speed.lengthSq() > 1 &&
+      predictWaterReturn(model.root.position, camera.position, landscape.world, anchor, MOVING_TRACE_STEP, snapped));
+    if (recovery) lastReturnJob = now;
     const next = [snapped.x, snapped.y, snapped.z, landscape.low, driving, climate].join('/');
     // The visible stone batches can change at a chunk crossing before the
     // stationary cache origin changes. Compare against the recorded flags,
@@ -1763,7 +1778,7 @@ export function makeTraceLighting(renderer, scene, camera, landscape, requestFra
         cloudTime = landscape.clouds.clock.value;
         const probe = landscape.skyProbe.distribution(renderer);
         if (worker && driving && bakedClimate === climate) {
-          const job = { origin: snapped.clone(), climate, start: now, moving: true };
+          const job = { origin: snapped.clone(), climate, start: now, moving: true, recovery };
           const low = landscape.low;
           pending = job;
           const stale = () => pending !== job || climateKey() !== climate || low !== landscape.low;
@@ -1800,7 +1815,7 @@ export function makeTraceLighting(renderer, scene, camera, landscape, requestFra
     }
     landscape.traceEnabled.value = Number(bakedClimate === climate);
     followTraceBounds(landscape.traceMin.value, landscape.traceMax.value, center.value,
-      pending?.origin ?? center.value, camera.position, dt, driving);
+      pending && !pending.recovery ? pending.origin : center.value, camera.position, dt, driving);
     const power = landscape.sun.intensity * (1 - landscape.weather.rain.value) / Math.PI;
     skyRGB.value.copy(landscape.skyLight.color).multiplyScalar(landscape.skyLight.intensity / Math.PI);
     groundRGB.value.copy(landscape.skyLight.groundColor).multiplyScalar(landscape.skyLight.intensity / Math.PI);
@@ -1885,6 +1900,7 @@ export function makeTraceLighting(renderer, scene, camera, landscape, requestFra
     resetGeneration() { generator?.reset(); },
     get generatedLastSecond() { return generator?.generatedLastSecond ?? 0; },
     resetHistory(options) {
+      if (options?.waterReturn && pending?.recovery) pending.returned = true;
       inputBudget.reset(options);
       previousMode = null;
       lastTime = undefined;

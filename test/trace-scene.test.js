@@ -7,7 +7,7 @@ import { intersect } from '../src/trace-radiance.js';
 import { captureVehicle, vehicleBake } from '../src/trace-vehicle.js';
 import { packTraceBVH, packVehicle } from '../src/software-trace.js';
 import { bakeVoxels, MOVING_TRACE_STEP, solidOpacityBytes } from '../src/voxel-trace.js';
-import { acceptTraceCenter, buildTraceScene, collectTraceScene, motionBakeSeconds, CAR_TRACE_SCALE, predictTraceCenter, vehicleTraceTriangles } from '../src/trace-scene.js';
+import { acceptTraceCenter, buildTraceScene, collectTraceScene, motionBakeSeconds, CAR_TRACE_SCALE, predictTraceCenter, predictWaterReturn, vehicleTraceTriangles } from '../src/trace-scene.js';
 
 test('both tracers receive scene-local terrain and seasonal crowns', async () => {
   const center = new Vector3(5024, 24, -7010);
@@ -254,6 +254,20 @@ test('river rocks cross the waterline once even when several terrain bands share
   }
   strip.visible = false;
   assert.equal(bake().triangles.length, 0);
+});
+
+test('water returns predict a roadside lighting cell only for distant submerged cars', () => {
+  const target = new Vector3(1, 2, 3), anchor = new Vector3(-72, 8, -4312);
+  const world = { centerX: () => 44, roadHeight: () => 49, waterLevel: () => 14.4 };
+  const car = new Vector3(-72, 14.2, -4302), eye = new Vector3(-70, 16, -4296);
+  const predict = (pos, camera = eye) => predictWaterReturn(pos, camera, world, anchor, MOVING_TRACE_STEP, target);
+  assert.equal(predict(car.clone().setY(14.6)), false);
+  assert.equal(predict(car, eye.clone().setX(44)), false);
+  assert.equal(predict(car.clone().setX(-10), eye.clone().setX(-5)), false);
+  assert.deepEqual(target.toArray(), [1, 2, 3]);
+  assert.equal(predict(car), true);
+  assert.deepEqual(target.toArray(), [40, 56, -4312]);
+  assert.deepEqual(anchor.toArray(), [-72, 8, -4312]);
 });
 
 test('lighting forecasts the midpoint of a moving field and rejects a stale turn or stop', () => {

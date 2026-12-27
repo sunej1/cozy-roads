@@ -4,7 +4,7 @@ import { ROAD_LIFT, traceRoadSteps } from './trace-road.js';
 import { Color, DoubleSide, ConeGeometry, CylinderGeometry, IcosahedronGeometry, Matrix3, Matrix4, LinearSRGBColorSpace, SRGBColorSpace, Vector2, Vector3 } from 'three/webgpu';
 import { treeTraceGeometry } from './trace-tree.js';
 import { TERRAIN_STEP } from './terrain.js';
-import { CHUNK_LENGTH, ROAD_EDGE, smooth } from './route.js';
+import { CHUNK_LENGTH, LANE_CENTER, ROAD_EDGE, smooth } from './route.js';
 
 const fir = new ConeGeometry(2.1, 7.7, 6).translate(0, 4.4, 0);
 const crown = new IcosahedronGeometry(1).scale(2.5, 2.9, 2.5).translate(0, 5.0, 0);
@@ -35,6 +35,21 @@ export function predictTraceCenter(eye, forward, velocity, seconds, target, worl
   if (anchor) target.sub(anchor);
   target.divideScalar(spacing).round().multiplyScalar(spacing);
   return anchor ? target.add(anchor) : target;
+}
+
+// If the car is already submerged and the road is beyond the local
+// volume, aim a spare solve slightly ahead of the expected road pose.
+// Snap to the same cells as normal driving. Never change the ordinary
+// prediction when the car or the camera is away from the crossing.
+export function predictWaterReturn(car, eye, world, anchor, spacing, target) {
+  const station = -car.z;
+  if (car.distanceToSquared(eye) > 20 ** 2 ||
+      Math.abs(car.x - world.centerX(station)) <= 64 ||
+      car.y > world.waterLevel(station, car.x)) return false;
+  const s = station + 4;
+  target.set(world.centerX(s) + LANE_CENTER, world.roadHeight(s) + 2, -s)
+    .sub(anchor).divideScalar(spacing).round().multiplyScalar(spacing).add(anchor);
+  return true;
 }
 
 // Prevent a single late frame (such as compiling a new material) from
