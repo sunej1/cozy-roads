@@ -159,6 +159,20 @@ Repeat the 100-second summer night route four times. Change only the deadline in
 
 The last drive had 55 seconds at P4. The lowest window started at 64.83 seconds despite the lower input being active from 36.82 seconds. Neither deadline has demonstrated sustained 30 FPS at that GPU speed. Keep the trial separate from the uncapped build.
 
+### Mountain strips across cameras
+
+Run `node --test test/horizon-prefetch.test.js` and the horizon checks in `test/trace-lighting.html` on WebGPU and WebGL 2. At a strip boundary both adjacent strips must survive. Check a negative station, a strip covered by a local chunk, and all three page resolutions. A camera looking into a covered interval may need no mountain indices. After each draw, the shared geometry must again expose the current finite index count. A stale count can reveal triangles from an earlier level of detail in the next reflection.
+
+For GPU timing, replay the same commands twice with the same uniforms, textures and cleared targets. Keep the page’s original full range on one replay. Use the clipped first index and count on the other. Alternate which goes first, record both GPU timestamps and average the two order-specific mean differences with equal weights. Include only passes with changed indices. Keep these extra draws out of the real-time FPS runs.
+
+On the M2 with `2809303`, the summer night test used the smaller scene input after 40 seconds for the replay only. Over 187 affected cube faces, clipping removed about 38,800 triangles and saved 0.21 ms per face. Over 144 backdrop captures it removed about 34,300 triangles and saved 0.16 ms per capture. The lake result was inconclusive. Some passes overlap and each camera refreshes at a different rate, so these figures cannot be added to estimate frame time.
+
+In separate real-time runs at 2205 × 1434, count the full and submitted index ranges of mountain pages per camera. In spring night the 59° views submitted 13.6% fewer mountain triangles and the reflection cube submitted 9.2% fewer. For summer night these figures were 9.5% and 9.0%. Inspect the ridges on the same routes as well as summer day by the river, winter dawn in snow, and autumn dusk through the trees. Compare to full lighting at `f60c31c` at the same output size.
+
+The separate pacing build averaged 32.27 browser FPS across all 16 dry drives in headless Chrome at fullscreen size. The slowest 30 intervals measured 31.56 FPS. Four more 100-second summer night runs had a minimum of 31.27 FPS. All GPU samples for those drives were at P8. The longest browser gap across both sets was 60.90 ms. These measurements leave physical display timing and sustained speed at lower GPU clocks unresolved.
+
+A separate harness tested 32 sampler cache buckets and one fallback bucket against the original Three.js cache. Each run lasted 155 seconds, with motion until about 127 seconds. The largest measured driving insertion fell from 21.3 ms at 78 seconds to 1.0 ms. The split trial reached 28.56 FPS over 30 browser intervals while the control stayed above 31 FPS. Only the split trial experienced reduced GPU clocks and a change of input size. There is no demonstrated overall speedup. The game keeps the original cache.
+
 ## Meadow streaming and frame gaps
 
 Run `node --test test/meadow-impostor.test.js test/distant-shading.test.js`. When a near grass patch leaves the ring, its mesh can be reused during a one-cell step at the same quality. Compare the first `planted` transforms and colors against a newly planted patch. A hidden patch may retain the trimmed draw count from when it was last visible. Check its full bounds and compare the count when it reappears.
