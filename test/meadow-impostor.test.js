@@ -113,7 +113,7 @@ test('meadow warmup reuses grass behind the camera and adds flowers when the sea
   blades.dispose();
 });
 
-test('shoreline preparation submits only hidden blades and restores their counts and culling', () => {
+test('shoreline preparation leaves individual blade batches untouched for the shared draw', () => {
   let water = 0;
   const world = { seed: 17, centerX: () => 0, turnoutWidth: () => 0, section: () => ({ x: 0 }), waterLevel: () => water };
   const levels = [new PlaneGeometry(), new PlaneGeometry(), new PlaneGeometry()];
@@ -125,22 +125,18 @@ test('shoreline preparation submits only hidden blades and restores their counts
   const groups = [...meadow.cells.values()].flatMap(cell => cell.blades ?? []);
   const state = group => [group.geometry.id, group.count, group.visible, group.frustumCulled, group.instanceMatrix.version];
   const before = groups.map(state);
-  const seen = new Set();
+  const hidden = groups.filter(group => !group.visible);
+  assert.ok(hidden.length > 0);
   for (let pass = 0; pass < 2; pass++) {
     const restore = meadow.warmReturn();
-    const staged = groups.filter(group => !group.frustumCulled);
-    assert.equal(staged.length, 3);
-    for (const group of staged) {
-      assert.equal(before[groups.indexOf(group)][2], false);
-      assert.ok(!seen.has(group) && group.visible && group.count === 0);
-      seen.add(group);
-    }
-    restore();
+    assert.deepEqual(groups.map(state), before);
+    assert.ok(meadow.scene.children.every(mesh => mesh.material !== bladeMaterial || mesh.frustumCulled));
+    restore?.();
     assert.deepEqual(groups.map(state), before);
   }
   meadow.update({ x: 2.2, s: 0 }, false, true);
   assert.equal(meadow.warmReturn(), undefined, 'back on the road');
-  assert.ok([...seen].some(group => group.visible && group.count > 0));
+  assert.ok(hidden.some(group => group.visible && group.count > 0));
   for (const geometry of levels) geometry.dispose();
 });
 
@@ -203,7 +199,8 @@ test('return preparation leaves plants unchanged and spreads work over multiple 
     created += added.length;
     const staged = meadow.scene.children.filter(mesh =>
       (mesh.material === flowerMaterial || mesh.material === grassMaterial) && !mesh.frustumCulled);
-    assert.ok(staged.length <= 2);
+    assert.ok(staged.length <= 5);
+    if (i === 0) assert.equal(staged.length, 5);
     for (const mesh of staged) {
       if (patches.includes(mesh)) assert.equal(original[patches.indexOf(mesh)][0], false);
       else assert.equal(mesh.material, flowerMaterial);

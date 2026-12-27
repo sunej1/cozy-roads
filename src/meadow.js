@@ -484,7 +484,11 @@ export class Meadow {
       return true;
     };
     const reach2 = (bladeRange.value.y + 4) ** 2;
-    let blades = 0, patches = 0, pending;
+    // The traced view draws individual blades in shared buffers, and
+    // the lake mirror never draws them. Spend those three preparation
+    // slots on the grass cards and flowers used after the camera cut.
+    const budget = 5;
+    let patches = 0, pending;
     for (const cell of this.cells.values()) {
       // The return camera looks along the road from just behind the car.
       if (!cell.planted || cell.cs * CELL < -z - CELL) continue;
@@ -492,27 +496,19 @@ export class Meadow {
       const ds = Math.max(cell.cs * CELL + z, -z - (cell.cs + 1) * CELL, 0);
       const d2 = dx * dx + ds * ds;
       if (d2 >= meadowRange.value.y ** 2) continue;
-      if (patches < 2 && prepare(cell.mesh, cell.mesh.geometry)) patches++;
-      if (this.showFlowers && patches < 2) {
+      if (patches < budget && prepare(cell.mesh, cell.mesh.geometry)) patches++;
+      if (this.showFlowers && patches < budget) {
         for (const flower of cell.flowers) {
           if (flower.visible) continue;
           // Partly visible cells use a different instance buffer in the
-          // main view. Warm that draw within the same two-patch budget.
+          // main view. Warm that draw within the same per-frame budget.
           const far = flower.userData.flower.far;
-          if (prepare(meadowView(flower, MEADOW_DETAIL_LAYER).copy, far) && ++patches === 2) break;
-          if (prepare(flower, far) && ++patches === 2) break;
+          if (prepare(meadowView(flower, MEADOW_DETAIL_LAYER).copy, far) && ++patches === budget) break;
+          if (prepare(flower, far) && ++patches === budget) break;
         }
       }
       if (d2 >= reach2 || !this.leafLevels.length) continue;
-      if (!cell.blades) {
-        pending ??= cell;
-      } else if (blades < 3) {
-        for (const group of cell.blades) {
-          const center = group.boundingSphere.center;
-          if (center.z > z + 5 || (center.x - lane) ** 2 + (center.z - z) ** 2 >= reach2) continue;
-          if (prepare(group, this.leafLevels[2]) && ++blades === 3) break;
-        }
-      }
+      if (!cell.blades) pending ??= cell;
     }
     // Split at most one existing patch into blade batches for the next
     // pass. Normal distance culling decides when they become visible.
