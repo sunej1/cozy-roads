@@ -13,6 +13,40 @@ function pageInView(frustum) {
   return frustum.intersectsBox(g.boundingBox);
 }
 
+// A page can cross the side of the driving view or a cube face. Its
+// eight station strips are consecutive in the index buffer, even when
+// covered strips disappear. Clip only the ends of the submitted range.
+function limitPageDraw(mesh, data) {
+  // Past this point a Float32 station can round across a strip edge.
+  if (Math.abs(data.start) + LENGTH >= 2 ** 24) return new Uint32Array(STRIPS + 1);
+  const boxes = Array.from({ length: STRIPS }, () => new THREE.Box3());
+  const ends = new Uint32Array(STRIPS + 1);
+  const point = new THREE.Vector3();
+  // Include added peaks and edge vertices. A vertex on a boundary
+  // belongs to both adjacent strips, at every level of detail.
+  for (let i = 0; i < data.position.length; i += 3) {
+    point.fromArray(data.position, i);
+    const row = (-point.z - data.start) / CHUNK_LENGTH;
+    if (row < STRIPS) boxes[Math.floor(row)].expandByPoint(point);
+    if (row > 0 && Number.isInteger(row)) boxes[row - 1].expandByPoint(point);
+  }
+  for (const box of boxes) box.expandByScalar(0.5);
+  mesh.onBeforeRender = function (renderer, scene, camera) {
+    if (camera.isArrayCamera || !this.count) return;
+    clip.multiplyMatrices(camera.projectionMatrix, camera.matrixWorldInverse);
+    view.setFromProjectionMatrix(clip, camera.coordinateSystem, camera.reversedDepth);
+    let first = 0, end = STRIPS;
+    while (first < end && (ends[first] === ends[first + 1] || !view.intersectsBox(boxes[first]))) first++;
+    while (end > first && (ends[end] === ends[end - 1] || !view.intersectsBox(boxes[end - 1]))) end--;
+    this.geometry.setDrawRange(ends[first], ends[end] - ends[first]);
+  };
+  mesh.onAfterRender = function () {
+    this.geometry.setDrawRange(0, ends[STRIPS]);
+  };
+  return ends;
+}
+const clip = new THREE.Matrix4(), view = new THREE.Frustum();
+
 const CELL = 96;
 const NEAR = 3150, NEAR_EXIT = 3600;
 
@@ -172,7 +206,7 @@ export class Horizon {
             mesh.matrixAutoUpdate = false; // Page vertices are in world space.
             mesh.receiveShadow = true;
             this.scene.add(mesh);
-            entry = { data, mesh, divisions, signature: -1 };
+            entry = { data, mesh, divisions, signature: -1, ends: limitPageDraw(mesh, data) };
             built++;
             this.pages.set(id, entry);
           }
@@ -210,11 +244,13 @@ export class Horizon {
         let count = 0;
         const index = mesh.geometry.index;
         for (let k = 0; k < STRIPS; k++) {
+          entry.ends[k] = count;
           if (levels[k] === 3) continue;
           const triangles = data.lod[k][levels[k]];
           index.array.set(triangles, count);
           count += triangles.length;
         }
+        entry.ends[STRIPS] = count;
         index.clearUpdateRanges();
         index.addUpdateRange(0, count);
         index.needsUpdate = true;

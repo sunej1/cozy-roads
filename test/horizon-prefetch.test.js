@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import test from 'node:test';
-import { Scene } from 'three/webgpu';
+import { Mesh, OrthographicCamera, Scene } from 'three/webgpu';
 import { carveBedrock } from '../src/highlands.js';
 import { Horizon, mountainPage } from '../src/horizon.js';
 import { buildTerrain } from '../src/terrain.js';
@@ -159,6 +159,52 @@ test('skyline prefetch stays outside the scene until in range and survives the t
   assert.deepEqual(requests, []);
   tick(576);
   assert.equal(horizon.upgrades.size, 0);
+});
+
+test('mountain draws keep whole strips at seams and restore the active range for every eye', () => {
+  const chunks = new Map();
+  for (let band = -20; band <= 20; band++)
+    for (let id = -184; id < 184; id++)
+      if (band || id < -8 || id >= 0) chunks.set(chunks.size, { id, band });
+
+  const camera = new OrthographicCamera(-2, 2, 8000, -8000, 1, 20000);
+  const horizon = new Horizon(new Scene(), world, undefined, chunks);
+  let revision = 0;
+  for (const [s, divisions] of [[6000, 16], [4000, 32], [0, 64]]) {
+    for (const covered of [false, true]) {
+      if (covered) chunks.set('middle', { id: -4, band: 0 });
+      else chunks.delete('middle');
+      revision++;
+      const car = { x: world.centerX(s), s };
+      horizon.update(car, false, revision, false);
+      horizon.update(car, false, revision, false);
+      const entry = horizon.pages.get('0:-1');
+      const { mesh } = entry, { geometry } = mesh;
+      assert.equal(entry.divisions, divisions);
+      const count = geometry.drawRange.count;
+      // Look along X through a four-metre-wide slice. Compare against
+      // actual submitted triangles, including fan and skyline vertices.
+      for (const z of [64, 384, 448, 512, 768, 960]) {
+        camera.position.set(-9000, 0, z);
+        camera.lookAt(0, 0, z);
+        camera.updateMatrixWorld();
+        const copy = new Mesh(geometry, mesh.material);
+        mesh.onBeforeRender.call(copy, null, null, camera);
+        const range = geometry.drawRange;
+        assert.ok(range.count < count);
+        assert.equal(range.count === 0, covered && z === 448);
+        for (let i = 0; i < count; i += 3) {
+          if (i >= range.start && i < range.start + range.count) continue;
+          const a = geometry.attributes.position.getZ(geometry.index.getX(i));
+          const b = geometry.attributes.position.getZ(geometry.index.getX(i + 1));
+          const c = geometry.attributes.position.getZ(geometry.index.getX(i + 2));
+          assert.ok(Math.max(a, b, c) < z - 2 || Math.min(a, b, c) > z + 2);
+        }
+        mesh.onAfterRender.call(copy);
+        assert.deepEqual(geometry.drawRange, { start: 0, count });
+      }
+    }
+  }
 });
 
 test('terrain worker transfers exact page fields without detaching shared LODs or changing nearby tiles', async t => {

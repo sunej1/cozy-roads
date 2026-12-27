@@ -57,7 +57,7 @@ export function terrainReflections(landscape, sunRGB, skyRGB, groundRGB, air) {
       if (mesh !== dome) mesh.visible = frustum.intersectsBox(mesh.geometry.boundingBox);
     }
   }
-  function include(source, ground, singleFace) {
+  function include(source, singleFace) {
     if (!source.visible) return;
     const g = source.geometry;
     if (!g.boundingBox) g.computeBoundingBox();
@@ -67,9 +67,9 @@ export function terrainReflections(landscape, sunRGB, skyRGB, groundRGB, air) {
       copy = new Mesh(g, material);
       copy.frustumCulled = false;
       copy.matrixAutoUpdate = false;
-      // Local ground indices are grouped by column. Restrict the shared
-      // draw range to this cube face and restore it before any other view.
-      if (ground) {
+      // Ground columns and mountain strips both restrict their shared
+      // draw range to this face and restore it before any other view.
+      if (source.onBeforeRender && source.onAfterRender) {
         copy.onBeforeRender = source.onBeforeRender;
         copy.onAfterRender = source.onAfterRender;
       }
@@ -181,8 +181,8 @@ export function terrainReflections(landscape, sunRGB, skyRGB, groundRGB, air) {
         camera.updateMatrixWorld();
         setFace(camera.children[face]);
       }
-      for (const { groundMesh } of landscape.chunks.values()) include(groundMesh, true, spread);
-      for (const { mesh } of horizon.pages.values()) include(mesh, false, spread);
+      for (const { groundMesh } of landscape.chunks.values()) include(groundMesh, spread);
+      for (const { mesh } of horizon.pages.values()) include(mesh, spread);
       dome.position.copy(camera.position);
       capture.add(dome);
       RendererUtils.resetRendererState(renderer, state);
