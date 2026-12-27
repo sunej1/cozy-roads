@@ -13,6 +13,7 @@ const patch = grassTuft();
 const species = ['lupine', 'arnica', 'everlasting'].map(kind => ({
   near: wildflower(kind), far: wildflower(kind, true),
 }));
+const identity = new THREE.Matrix4();
 const tuft = new THREE.Object3D();
 const tint = new THREE.Color();
 const plant = new THREE.Object3D();
@@ -241,6 +242,7 @@ export class Meadow {
     this.footslope = footslope;
     this.cells = new Map();
     this.spareCards = [];
+    this.sparePages = [];
     this.farCells = new Map();
     this.impostor = impostor;
     this.showFlowers = true;
@@ -371,17 +373,12 @@ export class Meadow {
 
   *buildCell(cx, cs, low, far) {
     const grid = far ? PATCHES_PER_TILE * TILES_PER_PAGE : low ? 10 : 17;
-    const reuse = !far && low === this.low && this.spareCards.pop();
-    const mesh = reuse || new THREE.InstancedMesh(far ? this.impostor.geometry : patch,
-      far ? this.impostor.material : grassMaterial, grid * grid);
+    let mesh, reuse;
     // Only distant cells yield during construction, and those skip flowers.
     const blooms = far ? [] : this.stems;
     for (const batch of blooms) batch.length = 0;
     let count = 0, hasWoods = false;
     if (far) {
-      // Let the nearby grass cards write depth before the distant
-      // clumps sample and blend three views of the meadow atlas.
-      mesh.renderOrder = 2;
       // Nine detailed cells share this draw. Each impostor summarizes the tufts in one 2.67 m square.
       const bins = new Array(grid * grid);
       const binWidth = FAR_CELL / grid;
@@ -414,6 +411,13 @@ export class Meadow {
         if (this.sampleCell(x, s, low, null, collect)) hasWoods = true;
         if (tile + 1 < TILES_PER_PAGE ** 2) yield;
       }
+      // A turn can cancel this job at any yield. Only take a detached
+      // page when all nine tiles are ready to publish in this frame.
+      reuse = low === this.low && this.sparePages.pop();
+      mesh = reuse || new THREE.InstancedMesh(this.impostor.geometry, this.impostor.material, grid * grid);
+      // Let the nearby grass cards write depth before the distant
+      // clumps sample and blend three views of the meadow atlas.
+      mesh.renderOrder = 2;
       bins.forEach((bin, i) => {
         const n = bin.n, x = bin.x / n, s = bin.s / n;
         const spread = Math.max(0, bin.radius2 / n - x * x - s * s);
@@ -428,6 +432,8 @@ export class Meadow {
           tint.setRGB(bin.flowers >= n * 0.5 ? 2 : 1, 1, 1));
       });
     } else {
+      reuse = low === this.low && this.spareCards.pop();
+      mesh = reuse || new THREE.InstancedMesh(patch, grassMaterial, grid * grid);
       // Draw solid blades and ground before the overlapping grass cards.
       // Their depth can reject hidden cutouts before the texture and shadow
       // reads. Keep the cards opaque so they still write depth for the sky.
@@ -441,6 +447,12 @@ export class Meadow {
     // move vertices in the shader, leaving the batch transform fixed.
     mesh.matrixAutoUpdate = false;
     if (reuse) {
+      // Preserve the full distant page layout, including the unused
+      // slots a fresh InstancedMesh initializes to identity and white.
+      if (far) {
+        for (let i = count; i < mesh.instanceMatrix.count; i++) mesh.setMatrixAt(i, identity);
+        mesh.instanceColor?.array.fill(1, count * 3);
+      }
       mesh.visible = true;
       mesh.userData.prepared = false;
       mesh.boundingBox = null;
@@ -607,8 +619,10 @@ export class Meadow {
       }
       const step = this.low === low && Math.abs(cx - this.cx) <= 1 && Math.abs(cs - this.cs) <= 1;
       if (!step) {
-        for (const mesh of this.spareCards) mesh.dispose();
-        this.spareCards.length = 0;
+        for (const pool of [this.spareCards, this.sparePages]) {
+          for (const mesh of pool) mesh.dispose();
+          pool.length = 0;
+        }
       }
       this.cx = cx;
       this.cs = cs;
@@ -625,12 +639,13 @@ export class Meadow {
         this.height(car.s, car.x) <= this.world.waterLevel(car.s, car.x) + 1.5;
       const queue = (cells, span, reach, far) => {
         const col = Math.floor(car.x / span), row = Math.floor(car.s / span);
+        const pool = far ? this.sparePages : this.spareCards;
         for (const [key, cell] of cells) {
           if (Math.hypot(cell.cx - col, cell.cs - row) <= reach + 0.6) continue;
           if (!far && crossing && Math.abs(cell.cx - road) <= 2 && cell.cs >= row - 1 && cell.cs <= row + 3) continue;
           // Retain enough detached grass cards for one diagonal cell step.
           // Reusing their identity preserves main and mirror bindings.
-          this.remove(cell, step && !far && cell.low === low && this.spareCards.length < 16);
+          this.remove(cell, step && cell.low === low && pool.length < 16 ? pool : null);
           cells.delete(key);
         }
         for (let x = col - reach; x <= col + reach; x++) {
@@ -720,9 +735,9 @@ export class Meadow {
     }
   }
 
-  remove(cell, recycle = false) {
+  remove(cell, pool = null) {
     this.scene.remove(cell.mesh);
-    if (recycle) this.spareCards.push(cell.mesh);
+    if (pool) pool.push(cell.mesh);
     else cell.mesh.dispose();
     for (const group of [...cell.flowers, ...(cell.blades ?? [])]) {
       const record = plantViews.get(group);

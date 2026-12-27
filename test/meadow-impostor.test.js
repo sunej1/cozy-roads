@@ -722,6 +722,49 @@ test('far meadow cells stream independently of the detailed grass and rebuild de
   assert.deepEqual(meadow.farCells.get('2,0').mesh.instanceMatrix.array, matrices);
 });
 
+test('distant pages reuse only completed jobs and refresh every planted instance', () => {
+  const world = { seed: 17, centerX: () => -1000, turnoutWidth: () => 0, section: () => ({ x: -1000 }) };
+  const proxy = meadowImpostor(new Texture(), { plantPressure: () => float(0) }, { coverAt: () => float(0) });
+  const make = () => new Meadow(new Scene(), world, (s, x) => 40 + 0.05 * x + 0.03 * s, [], undefined, undefined, proxy);
+  const meadow = make(), fresh = make();
+  meadow.update({ x: 47, s: 47 }, false, true);
+  const before = new Map();
+  for (const [key, { mesh }] of meadow.farCells) {
+    mesh.computeBoundingBox();
+    before.set(mesh, key);
+  }
+  const next = { x: 48, s: 48 };
+  meadow.update(next, false);
+  const spares = [...meadow.sparePages];
+  assert.ok(spares.length > 0 && spares.length <= 16);
+  const cancelled = meadow.buildCell(-5, -5, false, true);
+  assert.equal(cancelled.next().done, false);
+  cancelled.return();
+  assert.deepEqual(meadow.sparePages, spares);
+  while (meadow.pending.length) meadow.update(next, false);
+  fresh.update(next, false, true);
+  let reused = 0;
+  for (const [key, { mesh, planted }] of meadow.farCells) {
+    if (!before.has(mesh) || before.get(mesh) === key) continue;
+    const ref = fresh.farCells.get(key);
+    assert.equal(mesh.geometry, proxy.geometry);
+    assert.equal(mesh.material, proxy.material);
+    assert.equal(mesh.renderOrder, 2);
+    assert.equal(mesh.boundingBox, null);
+    assert.deepEqual(mesh.boundingSphere, ref.mesh.boundingSphere);
+    assert.equal(mesh.visible, ref.mesh.visible);
+    assert.equal(mesh.count, ref.mesh.count);
+    assert.equal(planted, ref.planted);
+    if (!planted) continue;
+    reused++;
+    for (const name of ['instanceMatrix', 'instanceColor']) {
+      assert.ok(mesh[name].version > 0);
+      assert.deepEqual(mesh[name].array, ref.mesh[name].array);
+    }
+  }
+  assert.ok(reused > 0);
+});
+
 test('collapsed grass and flower instances reappear without rewriting the batches', () => {
   const world = { seed: 17, centerX: () => -1000, turnoutWidth: () => 0, section: () => ({ x: -1000 }) };
   const patch = new PlaneGeometry();
