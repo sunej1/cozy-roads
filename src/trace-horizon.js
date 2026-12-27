@@ -33,7 +33,17 @@ export function terrainReflections(landscape, sunRGB, skyRGB, groundRGB, air) {
   if (clouds.through) capture.fogNode = clouds.through(capture.fogNode, clouds.grade);
   // Borrow only geometry. Reparenting the live chunks would also pull in
   // local objects, mirrors, shadow passes and the car itself.
-  const copies = new WeakMap();
+  // The renderer retains a draw for each borrowed mesh even after
+  // capture.clear(). Release it when its terrain page leaves the world.
+  const copies = new Map();
+  function onGeometryDispose(event) {
+    releaseCopy(event.target);
+  }
+  function releaseCopy(geometry) {
+    geometry.removeEventListener('dispose', onGeometryDispose);
+    copies.get(geometry).dispose();
+    copies.delete(geometry);
+  }
   const frustum = new Frustum(), clip = new Matrix4();
   function setFace(view) {
     clip.multiplyMatrices(view.projectionMatrix, view.matrixWorldInverse);
@@ -52,7 +62,7 @@ export function terrainReflections(landscape, sunRGB, skyRGB, groundRGB, air) {
     const g = source.geometry;
     if (!g.boundingBox) g.computeBoundingBox();
     if (singleFace && !frustum.intersectsBox(g.boundingBox)) return;
-    let copy = copies.get(source.geometry);
+    let copy = copies.get(g);
     if (!copy) {
       copy = new Mesh(g, material);
       copy.frustumCulled = false;
@@ -63,7 +73,8 @@ export function terrainReflections(landscape, sunRGB, skyRGB, groundRGB, air) {
         copy.onBeforeRender = source.onBeforeRender;
         copy.onAfterRender = source.onAfterRender;
       }
-      copies.set(source.geometry, copy);
+      copies.set(g, copy);
+      g.addEventListener('dispose', onGeometryDispose);
     }
     // A previous full capture can leave this copy hidden on its last face.
     copy.visible = true;
@@ -84,7 +95,13 @@ export function terrainReflections(landscape, sunRGB, skyRGB, groundRGB, air) {
     returnTime = -Infinity;
   }
   return {
-    dispose() { target.dispose(); nextTarget?.dispose(); material.dispose(); dome.material.dispose(); },
+    dispose() {
+      for (const geometry of copies.keys()) releaseCopy(geometry);
+      target.dispose();
+      nextTarget?.dispose();
+      material.dispose();
+      dome.material.dispose();
+    },
     sample(direction, lod, position) {
       // Reproject the local surface's ray to the measured range of the
       // distant hit. Solve |offset + t * direction| = 1 in units of that

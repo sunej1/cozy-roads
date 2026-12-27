@@ -1825,11 +1825,18 @@ async function checkHorizon(renderer) {
     };
     await checkRidge(shore, true);
     geometry.translate(0, 0, -118);
+    const borrowed = new Set();
     const capture = (position, vehicle, expected, climate = 'day') => {
       const render = renderer.render;
       let calls = 0;
       try {
-        renderer.render = function(...args) { calls++; return render.apply(this, args); };
+        renderer.render = function(scene, ...args) {
+          calls++;
+          for (const mesh of scene.children) {
+            if (mesh.geometry === ground.geometry || mesh.geometry === geometry) borrowed.add(mesh);
+          }
+          return render.call(this, scene, ...args);
+        };
         probe.update(renderer, position, climate, true, vehicle);
       } finally {
         renderer.render = render;
@@ -1906,6 +1913,19 @@ async function checkHorizon(renderer) {
     interrupt(2);
     capture(road, road, 6, 'night');
     log('Water recovery cube visibility, repairs, partial, distance, stale and climate fallbacks passed');
+
+    if (borrowed.size !== 2) throw new Error('Reflection capture did not reuse its two terrain meshes');
+    const released = [];
+    for (const mesh of borrowed) mesh.addEventListener('dispose', () => released.push(mesh.geometry));
+    view.chunks.clear();
+    ground.geometry.dispose();
+    if (released.length !== 1 || released[0] !== ground.geometry) throw new Error('Ground reflection mesh retained');
+    capture(shore, shore, 6);
+    if (borrowed.size !== 2) throw new Error('Ground retirement replaced the active ridge');
+    view.horizon.pages.clear();
+    geometry.dispose();
+    if (released.length !== 2 || released[1] !== geometry) throw new Error('Ridge reflection mesh retained');
+    log('Reflection meshes follow terrain retirement');
   } finally {
     renderer.setRenderTarget(null);
     target.dispose();
@@ -1914,9 +1934,9 @@ async function checkHorizon(renderer) {
     sky.dome.material.dispose();
     sky.dome.geometry.dispose();
     sky.texture.dispose();
-    ground.geometry.dispose();
+    if (view.chunks.size) ground.geometry.dispose();
     ground.material.dispose();
-    geometry.dispose();
+    if (view.horizon.pages.size) geometry.dispose();
   }
 }
 
