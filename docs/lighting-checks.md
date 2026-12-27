@@ -79,6 +79,14 @@ Sample station, world X, heading and speed every 12 ticks. Compare overlapping s
 
 With recording off, collect browser compositor swap timestamps and real frame completions separately. Exclude the first 300 ms and last 100 ms from the 46-second timing window to avoid partial intervals. Report mean FPS, final off-road FPS, the longest gap and the lowest rate over any 30 consecutive intervals. For timestamps in milliseconds the latter is `30000 / max(t[i+30] - t[i])`. Keep startup and recovery hitches in a separate log. Compositor swaps measure browser output, which can differ from panel presentation.
 
+### Separate 40 FPS pacing experiment
+
+Extend the summer night check to 100 seconds per drive. Run capped, uncapped, uncapped, then capped in the same browser session. Keep all four results, including the first run on a cool GPU. The 46-second check ends before the river return and the slow turn at 65 seconds.
+
+Apply the cap in the test harness only. At the start of a visible driving animation callback, initialize the deadline to the current callback timestamp if unset. If the callback is more than 0.6 ms early, request another callback and return before updating the game. Otherwise set the next deadline to the later of the old deadline plus 25 ms and the current timestamp plus 9 ms. Clear it outside visible driving. Preserve elapsed time on the next rendered frame so skipped callbacks do not slow the car.
+
+Log the scene input size and GPU performance state alongside the two frame rates. A cap can delay resolution recovery because the input controller includes the wait between frames. Compare the same positions and check for repeated frames, long gaps and lower input detail. A clock change can affect both averages and lows, so avoid attributing differences to pacing alone.
+
 ## Dense spring meadow check
 
 Use seed `83472`, start `0`, spring at night, dry weather, Wayfarer, Cinematic, Combined, FSR 1 Stabilized and frame generation off. Begin the drive from rest. Use the same 120 Hz tick convention and continuous throttle as the summer night check. Let rendering run in real time.
