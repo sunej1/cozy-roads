@@ -229,7 +229,8 @@ async function checkSpatialHistory(renderer) {
   source.needsUpdate = true;
   const target = new RenderTarget(9, 9);
   const material = new NodeMaterial();
-  material.fragmentNode = stabilizeInput(texture(source), texture(vectors), texture(history), ready);
+  const coverage = uniform(0);
+  material.fragmentNode = stabilizeInput(texture(source), texture(vectors), texture(history), ready, 0.10, coverage);
   const quad = new QuadMesh(material);
   try {
     renderer.setRenderTarget(target);
@@ -249,6 +250,13 @@ async function checkSpatialHistory(renderer) {
       throw new Error('FSR input history ' + [fresh, stable, ...rejected]);
     }
     log('FSR input AA rejected stale colour, streaks and offscreen history');
+    coverage.value = 1;
+    const corrected = await sample(0, 0, 0, 100);
+    coverage.value = 0;
+    if (Math.abs(corrected - fresh - 6) > 1 || await sample(0, 0, 0, 100) !== fresh) {
+      throw new Error('FSR ground detail limit or reset ' + [fresh, corrected]);
+    }
+    log('FSR limited ground contrast and restored the original output outside the mask');
   } finally {
     renderer.setRenderTarget(null);
     for (const resource of [material, source, vectors, history, target]) resource.dispose();

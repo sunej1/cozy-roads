@@ -258,7 +258,11 @@ export function cinematicFinish(renderer, camera, landscape, beauty, fogged, mot
         if (!spatial.has(key)) {
           const current = vec4(cameraResponse(composite.rgb, exposure, landscape.night), 1);
           const colour = snow ? powderComposite(spatialDensity, current, landscape, exposure) : current;
-          spatial.set(key, spatialFinish(renderer, colour, stabilize ? motion : null));
+          // Reuse the ground mask from the traced scene. Keep the
+          // colour alpha opaque through tone mapping and the powder pass.
+          const coverage = traced && stabilize && !snow ? composite.a.mul(landscape.night.oneMinus(),
+            detailFade(perspectiveDepthToViewZ(depth.r, float(camera.near), float(camera.far)).negate()).oneMinus()) : null;
+          spatial.set(key, spatialFinish(renderer, colour, stabilize ? motion : null, coverage));
         }
         const finish = spatial.get(key);
         finish.render(sceneScale, lastFinish === finish, reduced);

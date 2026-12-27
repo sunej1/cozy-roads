@@ -106,7 +106,7 @@ export function fsrRcas(input, sharpness = 0.5) {
 // Optional temporal AA at input resolution, before the two spatial FSR filters.
 // Clamp reprojected colour to the current neighbourhood and reject large
 // differences at newly visible edges. Streaks have no reliable velocity.
-export function stabilizeInput(display, motion, previous, ready, ringWeight = 0.10) {
+export function stabilizeInput(display, motion, previous, ready, ringWeight = 0.10, coverage = null) {
   return Fn(() => {
     // Here the source and destination have identical dimensions. Sampling
     // at the pixel centre avoids a one-texel shift if a rounded UV lands
@@ -130,12 +130,15 @@ export function stabilizeInput(display, motion, previous, ready, ringWeight = 0.
     // The reduced input uses a negative ring weight to restore local
     // contrast. Keep the current sample in display range before blending
     // so a bright edge cannot write a negative value into history.
-    const current = mix(center, ring, ringWeight).saturate();
+    // Restore nearby ground texture before blending history. Cap the
+    // correction at about six display levels to limit isolated flecks.
+    const adjustment = coverage ? center.sub(ring).mul(0.36).clamp(-0.025, 0.025).mul(coverage) : 0;
+    const current = mix(center, ring, ringWeight).add(adjustment).saturate();
     return vec4(mix(current, clipped, weight), 1);
   })();
 }
 
-export function spatialFinish(renderer, scene, motion = null) {
+export function spatialFinish(renderer, scene, motion = null, coverage = null) {
   // Apply the same film response, tone map and transfer function exactly once.
   // Both filters operate on display values, as does the frame interpolator.
   const display = rtt(scene.renderOutput(renderer.toneMapping, renderer.outputColorSpace).saturate(),
@@ -145,7 +148,7 @@ export function spatialFinish(renderer, scene, motion = null) {
   const ready = uniform(0), ringWeight = uniform(0.10);
   let outputWidth, outputHeight;
   const input = history
-    ? rtt(stabilizeInput(display, motion, previous, ready, ringWeight), null, null, { depthBuffer: false })
+    ? rtt(stabilizeInput(display, motion, previous, ready, ringWeight, coverage), null, null, { depthBuffer: false })
     : display;
   if (history) input.mergeable = false;
   const enlarged = rtt(fsrEasu(input), null, null, { depthBuffer: false });
