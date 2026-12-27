@@ -672,7 +672,7 @@ export class WorldView {
     this.markingMaterial.colorNode = vec3(smoothstep(0.017, 0.085, paintGrain).mul(0.45).add(0.51));
     this.markingMaterial.roughnessNode = this.weather.rain.mul(-0.62).add(0.91);
     this.rockMaterial = makeBoulderMaterial(assets.bedrock);
-    this.rockModels = assets.rocks;
+    this.rockModels = assets.rocks ?? [];
     this.sky = makeSky();
 
     scene.environmentIntensity = 0.48;
@@ -733,7 +733,8 @@ export class WorldView {
     // These world-space batches stay fixed for their lifetime. Keep moving
     // instances (including loose leaves and snow) on full object motion.
     for (const material of [this.terrainMaterial, this.lowTerrainMaterial, this.roadMaterial,
-      this.markingMaterial, postMaterial, railMaterial, coniferMaterial, this.treeImpostors.fir.material]) {
+      this.markingMaterial, postMaterial, railMaterial, coniferMaterial, this.treeImpostors.fir.material,
+      this.rockMaterial, ...this.rockModels.map(scan => scan.material)]) {
       material.userData.cameraOnlyMotion = true;
     }
     aspenMaterial.leafCoverage = bark.select(0, 1);

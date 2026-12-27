@@ -2,7 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import { gunzipSync } from 'node:zlib';
-import { BoxGeometry, Color, Float32BufferAttribute, Mesh, PerspectiveCamera, Scene, Texture, Vector3, WebGPUCoordinateSystem, WebGPURenderer, WGSLNodeBuilder } from 'three/webgpu';
+import { BoxGeometry, Color, Float32BufferAttribute, Mesh, MeshStandardMaterial, PerspectiveCamera, Scene, Texture, Vector3, WebGPUCoordinateSystem, WebGPURenderer, WGSLNodeBuilder } from 'three/webgpu';
 import { context, vec4 } from 'three/tsl';
 import { starTexture } from '../src/night-sky.js';
 import { daylight } from '../src/climate.js';
@@ -59,12 +59,12 @@ test('sky probe captures only the sky from the driver position and refreshes env
   assert.equal(faces.length,30);
 });
 
-function weatherView() {
+function weatherView(rocks) {
   const texture = new Texture();
   const assets = {
     treeAtlases: Object.fromEntries(['aspen', 'oak', 'maple', 'fir'].map(species =>
       [species, { color: texture, surface: texture, bareColor: texture, bareSurface: texture }])),
-    meadowAtlasMap: texture, conifer: new BoxGeometry(),
+    meadowAtlasMap: texture, conifer: new BoxGeometry(), rocks,
     canopy: texture, turf: texture, bedrock: texture, gravel: texture, pavement: texture, normal: texture, rough: texture,
     oak: texture, maple: texture, moon: texture, stars: texture,
     elevations: new Uint16Array(RELIEF_SIZE ** 2),
@@ -72,6 +72,15 @@ function weatherView() {
   };
   return new WorldView(new Scene(), assets, { seed: 1 }, new PerspectiveCamera());
 }
+
+test('both rock detail levels use camera motion while loose leaves retain object motion', () => {
+  const scans = [new MeshStandardMaterial(), new MeshStandardMaterial()];
+  const view = weatherView(scans.map(material => ({ material })));
+  for (const material of [view.rockMaterial, ...scans]) {
+    assert.equal(material.userData.cameraOnlyMotion, true);
+  }
+  assert.ok(!view.seasonalGround.flightMaterial.userData.cameraOnlyMotion);
+});
 
 test('fixed vegetation and stone inputs preserve wet surface roughness controls', () => {
   const view = weatherView();
