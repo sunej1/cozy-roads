@@ -220,9 +220,15 @@ export class SnowSurface {
     return base + Math.max(0, Math.min(depth * 0.65, depth + this.pack.offset(x, -s)));
   }
 
-  // Each crossing adds a row or column of five tiles. Build at most one
-  // during a GPU wait. Leave tracks, displacement and normals until the
-  // tile actually enters the scene. A water return takes priority.
+  // The last row and column sample displacement from three neighbours.
+  untouched(cx, cz) {
+    const { tiles, treads } = this.pack;
+    return !tiles.has(key(cx, cz)) && !treads.has(key(cx, cz)) &&
+      !tiles.has(key(cx + 1, cz)) && !tiles.has(key(cx, cz + 1)) && !tiles.has(key(cx + 1, cz + 1));
+  }
+
+  // Build at most one tile per GPU wait. Finish normals and bounds now
+  // for fresh snow. Defer tread textures until the tile enters the scene.
   prepareTiles(car) {
     const lane = this.world.centerX(car.s) + LANE_CENTER;
     const distance = Math.abs(car.x - lane);
@@ -253,7 +259,10 @@ export class SnowSurface {
       for (let i = cx - RADIUS; i <= cx + RADIUS; i++) {
         const id = key(i, j);
         if (this.meshes.has(id) || this.preparedTiles.has(id)) continue;
-        this.preparedTiles.set(id, this.buildTile(i, j));
+        const tile = this.buildTile(i, j);
+        tile.pristine = this.untouched(i, j);
+        if (tile.pristine) this.refresh(tile);
+        this.preparedTiles.set(id, tile);
         return;
       }
     }
@@ -417,7 +426,9 @@ export class SnowSurface {
         if (!t) {
           t = this.tile(i, j);
           this.meshes.set(id, t);
-          this.refresh(t);
+          // A wheel may have crossed a shared edge since preparation,
+          // even if an intervening frame already cleared the dirty set.
+          if (!t.pristine || !this.untouched(i, j)) this.refresh(t);
         } else if (this.pack.dirty.has(id)) this.refresh(t);
       }
     this.pack.dirty.clear();

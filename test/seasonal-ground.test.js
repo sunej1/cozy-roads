@@ -747,13 +747,22 @@ test('roadside snow stays detached until recovery and uses the latest tire marks
   assert.deepEqual(prepared.scene.children, before);
   const tile = prepared.preparedTiles.get('1,0');
   assert.equal(tile.mesh.parent, null);
+  const fresh = prepared.preparedTiles.get('-2,-3').mesh.geometry;
+  assert.ok(fresh.boundingSphere);
+  const version = fresh.attributes.position.version;
   for (const snow of [direct, prepared]) {
-    snow.pack.stamp(8, 0, 0, 1, 0.4);
+    // Only the diagonal tile owns the far corner of (0,-1).
+    snow.pack.stamp(9.5, 2, 0, 1, 0.4);
+    snow.pack.change(40, 0, -130);
+    snow.pack.tread(8.1, 0.1, 0, 1, 0.2);
+    snow.pack.dirty.clear();
     snow.update(2, -car.s);
     snow.updateShadowHeights();
   }
   assert.equal(prepared.preparedTiles.size, 0);
+  assert.equal(fresh.attributes.position.version, version);
   assert.equal(prepared.meshes.get('1,0'), tile);
+  assert.equal(tile.mesh.material.map.image.data, prepared.pack.treads.get('1,0'));
   assert.equal(tile.mesh.parent, prepared.scene);
   assert.deepEqual(prepared.shadowHeights.image.data, direct.shadowHeights.image.data);
   for (const [id, { mesh }] of direct.meshes) {
