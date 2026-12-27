@@ -56,6 +56,11 @@ test('tree impostors preserve emitters and bounds and use screen size with hyste
     camera.position.z = z;
     batch.geometry = active ? tree.geometry : source;
     selectTreeLOD(batch, camera, focal, tree, source, true);
+    if (batch.geometry === tree.geometry) {
+      assert.ok(batch.renderOrder > 0 && batch.renderOrder < 1);
+    } else {
+      assert.equal(batch.renderOrder, 0);
+    }
     return batch.material === tree.material;
   };
   assert.equal(eligible(0, 520), false, 'one close tree keeps the whole batch geometric');

@@ -141,4 +141,7 @@ export function selectTreeLOD(batch, camera, focal, proxy, fallback, allowProxy,
   }
   batch.geometry = use ? proxy.geometry : fallback;
   batch.material = use ? proxy.material : proxy.meshMaterial;
+  // Let solid terrain and near foliage hide distant cutouts before
+  // their three atlas views are sampled. Grass cards still follow at 1.
+  batch.renderOrder = use ? 0.5 : 0;
 }
