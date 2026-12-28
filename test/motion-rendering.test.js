@@ -24,7 +24,7 @@ test('lighting strata cover both axes with zero mean and no viewport overrun', (
   assert.deepEqual(traceOffset(8, new Vector2()), offsets[0]);
 });
 
-test('changing the driving input preserves the mirror projection and subpixel jitter', () => {
+test('changing the driving input preserves the mirror projection and output-pixel jitter', () => {
   const width = 2205, height = 1434;
   const renderer = { domElement: { width, height }, backend: { isWebGPUBackend: true } };
   const camera = new PerspectiveCamera();
@@ -38,12 +38,12 @@ test('changing the driving input preserves the mirror projection and subpixel ji
   const mirror = { updateBefore() { captures++; this.hasOutput = true; } };
   followPlane(mirror, { value: 0 }).setMotion('dusk');
   try {
-    for (const [scale, x, y] of [[full, 0.125, -0.375], [reduced, 0.375, 0.125], [full, -0.125, 0.375]]) {
+    for (const [scale, x, y] of [[full, 0.125, -0.375], [reduced, 0.375, 0.125], [full, -0.125, 0.375], [reduced, -0.375, -0.125]]) {
       finish.setScale(scale, 'fsr1-aa', scale < full);
       finish.jitter(scale, full);
       const view = camera.view;
-      assert.ok(Math.abs(view.offsetX * Math.floor(width * scale) / view.fullWidth - x) < 1e-8);
-      assert.ok(Math.abs(view.offsetY * Math.floor(height * scale) / view.fullHeight - y) < 1e-8);
+      assert.ok(Math.abs(view.offsetX * width / view.fullWidth - x) < 1e-8);
+      assert.ok(Math.abs(view.offsetY * height / view.fullHeight - y) < 1e-8);
       mirror.updateBefore({ camera, renderer });
       camera.clearViewOffset();
     }

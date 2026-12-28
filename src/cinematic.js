@@ -2,7 +2,7 @@ import { spatialFinish } from './fsr-spatial.js';
 import { distantShading } from './distant-shading.js';
 import { apertureSpread, diffraction } from './aperture.js';
 import { cameraResponse } from './exposure.js';
-import { Matrix4, RenderPipeline } from 'three/webgpu';
+import { Matrix4, RenderPipeline, Vector2 } from 'three/webgpu';
 import { Fn, If, color, context, float, ivec2, mix, mrt, normalView, output, pass, perspectiveDepthToViewZ, rtt, screenUV, texture, uniform, velocity, vec2, vec3, vec4 } from 'three/tsl';
 import { bloom } from 'three/addons/tsl/display/BloomNode.js';
 import { godrays } from 'three/addons/tsl/display/GodraysNode.js';
@@ -122,6 +122,15 @@ export function restoreDetail(center, average, strength) {
   return center.add(center.sub(average).mul(strength).clamp(limit.negate(), limit));
 }
 
+// Only damp peaks or dips that lie outside all four axial neighbours.
+// Use the same blend for every channel to retain the colour of thin leaves.
+export function limitSparkle(center, low, high, strength) {
+  const bound = center.clamp(low, high);
+  const gap = center.sub(bound).abs().div(center.add(bound, 0.015));
+  const isolated = gap.r.max(gap.g, gap.b).smoothstep(0.20, 0.55);
+  return mix(center, bound, isolated.mul(strength, 0.50));
+}
+
 // Crossfade between nearby ground detail and distant fleck suppression.
 export function detailFade(distance) {
   return distance.smoothstep(10, 23);
@@ -192,7 +201,15 @@ export function cinematicFinish(renderer, camera, landscape, beauty, fogged, mot
     highlight = glare.rgb.div(glare.rgb.mul(15).add(1));
   }
   // Reproject the lit scene so the half-resolution lighting samples share the surface's history.
-  const composite = vec4(fogged.add(air, highlight), traced ? traced.source.a : base.a);
+  // Remove unsupported single-texel flashes before the upscaler spreads
+  // them across several pixels and into the next frame's history.
+  const strength = uniform(0);
+  const filtered = traced ? Fn(() => {
+    const tap = (x, y) => traced.source.sample(screenUV).level(0).offset(ivec2(x, y)).rgb.toVar();
+    const a = tap(-1, 0), b = tap(1, 0), c = tap(0, -1), d = tap(0, 1);
+    return limitSparkle(fogged, a.min(b, c, d), a.max(b, c, d), strength);
+  })() : fogged;
+  const composite = vec4(filtered.add(air, highlight), traced ? traced.source.a : base.a);
   const shaded = rtt(composite, null, null, { depthBuffer: false });
   // Scope the load policy to this resolve. The scene pass also feeds SSR and GI.
   const createResolve = traced && renderer.backend.isWebGPUBackend ? temporalResolve : taau;
@@ -201,7 +218,6 @@ export function cinematicFinish(renderer, camera, landscape, beauty, fogged, mot
   // Restore contrast after the Gaussian reconstruction, in scene light.
   // Use a bounded local correction so the sun and lamps cannot produce
   // dark halos or introduce negative radiance along a silhouette.
-  const strength = uniform(0);
   const scene = traced ? Fn(() => {
     const image = resolve.getTextureNode();
     // One input texel, measured in the UVs of the reconstructed frame.
@@ -239,6 +255,7 @@ export function cinematicFinish(renderer, camera, landscape, beauty, fogged, mot
   const pipeline = new RenderPipeline(renderer, result);
   const spatial = new Map();
   const projection = new Matrix4();
+  const sampleOffset = uniform(new Vector2());
   const pattern = [[0.125, -0.375], [0.375, 0.125], [-0.125, 0.375], [-0.375, -0.125]];
   let powder, spatialDensity, lastFinish, reduced = false, phase = 0, useSpatial = false, stabilize = false;
   return {
@@ -262,7 +279,7 @@ export function cinematicFinish(renderer, camera, landscape, beauty, fogged, mot
           // colour alpha opaque through tone mapping and the powder pass.
           const coverage = traced && stabilize && !snow ? composite.a.mul(landscape.night.oneMinus(),
             detailFade(perspectiveDepthToViewZ(depth.r, float(camera.near), float(camera.far)).negate()).oneMinus()) : null;
-          spatial.set(key, spatialFinish(renderer, colour, stabilize ? motion : null, coverage));
+          spatial.set(key, spatialFinish(renderer, colour, stabilize ? motion : null, coverage, sampleOffset));
         }
         const finish = spatial.get(key);
         finish.render(sceneScale, lastFinish === finish, reduced);
@@ -287,7 +304,11 @@ export function cinematicFinish(renderer, camera, landscape, beauty, fogged, mot
       // Keep the subpixel sampling pattern out of the motion vectors.
       camera.updateProjectionMatrix();
       velocity.setProjectionMatrix(projection.copy(camera.projectionMatrix));
-      const [dx, dy] = pattern[phase];
+      // Bound the four-sample pattern to one output pixel.
+      const [x, y] = pattern[phase];
+      const { x: dx, y: dy } = sampleOffset.value.set(
+        x * w / renderer.domElement.width, y * h / renderer.domElement.height,
+      );
       phase = (phase + 1) % pattern.length;
       // setViewOffset also sets the camera aspect. Anchor it to the
       // nominal view and keep jitter measured in current scene texels.

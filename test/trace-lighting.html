@@ -16,7 +16,7 @@ import { primeTreeShadow } from '../src/tree-casters.js';
 import { pressedBladeNormal, treeColor, windTime } from '../src/forest.js';
 import { accumulateSky } from '../src/sky-radiance.js';
 import { plateLight, addPlateLight } from '../src/plate-light.js';
-import { powderPipeline, clampFrameLoads, detailFade, groundDetail, limitDarkFlecks, restoreDetail } from '../src/cinematic.js';
+import { powderPipeline, clampFrameLoads, detailFade, groundDetail, limitDarkFlecks, limitSparkle, restoreDetail } from '../src/cinematic.js';
 import { fsrEasu, fsrRcas, stabilizeInput, spatialFinish } from '../src/fsr-spatial.js';
 import { apertureSpread, diffraction } from '../src/aperture.js';
 import { SOLAR_RADIUS, solarOffset, solarProfile } from '../src/solar-disc.js';
@@ -258,6 +258,28 @@ async function checkSpatialHistory(renderer) {
       throw new Error('FSR ground detail limit or reset ' + [fresh, corrected]);
     }
     log('FSR limited ground contrast and restored the original output outside the mask');
+    // Left and top taps are white. The opposite taps and centre are black.
+    // A positive camera offset must reconstruct toward the left and top.
+    const jitter = uniform(new Vector2());
+    pixels.fill(0);
+    for (const i of [index - 4, index - 9 * 4]) pixels.fill(255, i, i + 3);
+    source.needsUpdate = true;
+    material.fragmentNode = stabilizeInput(texture(source), texture(vectors), texture(history), ready, 0.10, null, jitter);
+    material.needsUpdate = true;
+    for (const [x, y, expected] of [[0.125, -0.375, 32], [0.375, 0.125, 128],
+      [-0.125, 0.375, 96], [-0.375, -0.125, 0]]) {
+      jitter.value.set(x, y);
+      const actual = await sample(0, 0, 0, 255);
+      if (Math.abs(actual - expected) > 1) throw new Error('FSR sample offset ' + [x, y, actual, expected]);
+    }
+    log('FSR aligned all four subpixel positions');
+    // At the last offset the reconstructed centre is black. Keep more
+    // history on a still edge than during a three-texel pan. Reject rain.
+    const still = await sample(1, 0, 0, 204), pan = await sample(1, 180, 0, 204);
+    if (Math.abs(still - 184) > 1 || Math.abs(pan - 159) > 1 || await sample(1, 0, 255, 204)) {
+      throw new Error('FSR edge history ' + [still, pan]);
+    }
+    log('FSR retained stable edges and reduced history on fast motion');
   } finally {
     renderer.setRenderTarget(null);
     for (const resource of [material, source, vectors, history, target]) resource.dispose();
@@ -431,6 +453,19 @@ async function checkFrameEdges(renderer) {
       throw new Error('Temporal detail limits ' + detail.slice(0,4));
     }
     log('Temporal detail preserved isolated lights and bounded dark edges');
+    // Suppress both signs of isolated contrast. A second tap supporting
+    // the same edge, or a native-scale render, must keep its detail.
+    const spike = (value, lo, hi, amount = 1) =>
+      limitSparkle(vec3(value), vec3(lo), vec3(hi), float(amount)).r;
+    material.fragmentNode = vec4(spike(0.9, 0.1, 0.1), spike(0.1, 0.9, 0.9),
+      spike(0.9, 0.1, 0.9), spike(0.1, 0.9, 0.9, 0));
+    material.needsUpdate = true;
+    new QuadMesh(material).render(renderer);
+    const peaks = await renderer.readRenderTargetPixelsAsync(target, 0, 0, 4, 4);
+    if ([128, 128, 230, 26].some((expected, i) => Math.abs(peaks[i] - expected) > 1)) {
+      throw new Error('Temporal peak suppression ' + peaks.slice(0,4));
+    }
+    log('Temporal peak suppression preserved supported edges and native samples');
     const isolated = (nearest, distance) => limitDarkFlecks(
       vec3(0.5), vec3(0.35, 0.49, 0.57), vec3(0.8), vec3(nearest), detailFade(float(distance)),
     );
