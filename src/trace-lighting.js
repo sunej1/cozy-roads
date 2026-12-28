@@ -728,6 +728,9 @@ export function makeTraceLighting(renderer, scene, camera, landscape, requestFra
   const bodySkyShare = (r, cosine) => smoothstep(0.05, 0.16, r)
     .mul(smoothstep(0.58, 0.82, r).oneMinus(),
       mix(smoothstep(0.06, 0.35, cosine.abs()).mul(0.28), float(0.15), smoothstep(0.47, 0.64, r)));
+  // Resolve individual needles only on nearby cards. Distant crowns
+  // have few background samples and already integrate entire branches.
+  const firWeight = smoothstep(38, 68, positionView.z.negate()).oneMinus().mul(landscape.traceMotion);
   const withoutProbe = Fn((_, { material }) => {
     if (!physical(material)) return output;
     let probe = specularSky.mul(glossWeight(roughness));
@@ -797,6 +800,13 @@ export function makeTraceLighting(renderer, scene, camera, landscape, requestFra
         });
       });
       return vec4(light.div(alpha.max(1e-5)), alpha);
+    }
+    if (temporal && material.firFeather) {
+      // The opaque pass has already discarded the cutout alpha. Reuse the
+      // atlas sample, keeping the original cutoff at half coverage.
+      const width = material.firFeather;
+      const coverage = smoothstep(material.alphaTest - width, material.alphaTest + width, material.colorNode.a);
+      return vec4(radiance, firWeight.greaterThan(0).select(coverage.sub(2), output.a));
     }
     return vec4(radiance, output.a);
   }, 'vec4')();
@@ -987,6 +997,7 @@ export function makeTraceLighting(renderer, scene, camera, landscape, requestFra
   beauty.contextNode = context({
     positionView: receiverViewPosition(camera),
     mistColumns: columns, filmMist, traceMotion: landscape.traceMotion,
+    firWeight: temporal ? firWeight : null,
     traceWater: waterLighting(landscape, mesh, sunRGB, skyRGB, sunOcclusion, drivingCombined),
     traceBeam: (beam, origin, offset) => beamQuery(beam, origin, offset),
     traceRain: (p, toEye) => {
@@ -1502,7 +1513,8 @@ export function makeTraceLighting(renderer, scene, camera, landscape, requestFra
     }).Else(() => {
       result.assign(full.output.level(0).rgb);
     });
-    return vec4(result, ground);
+    // Negative values encode fir coverage. Preserve the positive ground mask.
+    return vec4(result, base.a.lessThan(-0.5).and(motion.w.equal(0)).select(base.a, ground));
   })(), null, null, { depthBuffer: false, generateMipmaps: true, minFilter: LinearMipmapLinearFilter });
   const filmExposure = full ? makeExposure(renderer, mix(base.rgb, resolved.rgb, landscape.night.max(landscape.weather.fog)), landscape.night) : null;
   const finalColor = fxaa(vec4(cameraResponse(shaded, exposure.gain, landscape.night), 1));

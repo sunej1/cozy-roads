@@ -589,7 +589,17 @@ export class WorldView {
       .select(barkNormal, normalViewGeometry);
     const needles = texture(assets.canopy);
     const frost = smoothstep(0.12, 0.62, normalWorldGeometry.y.add(needles.g.mul(0.65))).mul(this.winter,0.79);
-    coniferMaterial.colorNode = treeColor(vec4(mixColor(needles.rgb, color('#d6e1e8'), frost), needles.a));
+    // A coarser alpha sample distinguishes clusters from isolated needles.
+    // Taper the bias on distant and edge-on cards before its footprint
+    // grows large enough to pick up neighbouring trees in the atlas.
+    const firAlpha = Fn((_, { context }) => {
+      if (!context.firWeight) return needles.a;
+      const footprint = uv().fwidth().mul(needles.size().xy.toVec2());
+      const bias = smoothstep(3, 12, footprint.x.max(footprint.y)).oneMinus().mul(2.6);
+      const cluster = texture(assets.canopy).bias(bias).a;
+      return needles.a.mul(mixColor(1, smoothstep(0.045, 0.17, cluster), context.firWeight));
+    }, 'float')();
+    coniferMaterial.colorNode = treeColor(vec4(mixColor(needles.rgb, color('#d6e1e8'), frost), firAlpha));
     const reliefMap = makeReliefTexture(assets.elevations);
     const offsets = attribute('groundOffsets', 'vec4');
     const duff = texture(assets.duff, positionWorld.xz.div(2.35));

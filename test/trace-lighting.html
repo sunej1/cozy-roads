@@ -16,7 +16,7 @@ import { primeTreeShadow } from '../src/tree-casters.js';
 import { pressedBladeNormal, treeColor, windTime } from '../src/forest.js';
 import { accumulateSky } from '../src/sky-radiance.js';
 import { plateLight, addPlateLight } from '../src/plate-light.js';
-import { powderPipeline, clampFrameLoads, detailFade, groundDetail, limitDarkFlecks, limitSparkle, restoreDetail } from '../src/cinematic.js';
+import { powderPipeline, clampFrameLoads, detailFade, groundDetail, firEdgeLight, limitDarkFlecks, limitSparkle, restoreDetail } from '../src/cinematic.js';
 import { fsrEasu, fsrRcas, stabilizeInput, spatialFinish } from '../src/fsr-spatial.js';
 import { apertureSpread, diffraction } from '../src/aperture.js';
 import { SOLAR_RADIUS, solarOffset, solarProfile } from '../src/solar-disc.js';
@@ -453,6 +453,21 @@ async function checkFrameEdges(renderer) {
       throw new Error('Temporal detail limits ' + detail.slice(0,4));
     }
     log('Temporal detail preserved isolated lights and bounded dark edges');
+    // A black fir against white sky. Test half coverage, a solid crown,
+    // an isolated needle and an unrelated ground pixel.
+    const sky = vec4(1, 1, 1, 0), fir = vec4(0, 0, 0, -1);
+    const edge = (alpha, neighbours) => firEdgeLight(vec3(0), float(alpha), neighbours, 1).r;
+    material.fragmentNode = Fn(() => vec4(
+      edge(-1.5, [sky, fir, sky, fir]), edge(-1.5, [fir, fir, fir, fir]),
+      edge(-1, [sky, sky, sky, sky]), edge(1, [sky, sky, sky, sky]),
+    ))();
+    material.needsUpdate = true;
+    new QuadMesh(material).render(renderer);
+    const needles = await renderer.readRenderTargetPixelsAsync(target, 0, 0, 4, 4);
+    if ([128, 0, 140, 0].some((expected, i) => Math.abs(needles[i] - expected) > 1)) {
+      throw new Error('Fir edge coverage ' + needles.slice(0,4));
+    }
+    log('Fir edge coverage preserved solid crowns and unrelated ground');
     // Suppress both signs of isolated contrast. A second tap supporting
     // the same edge, or a native-scale render, must keep its detail.
     const spike = (value, lo, hi, amount = 1) =>

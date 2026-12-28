@@ -42,11 +42,14 @@ export const foliageCutoff = Fn((_, { renderer }) => {
   const cutoff = materialReference('alphaTest', 'float');
   return renderer.currentSamples > 1 ? cutoff.sub(diffuseColor.a.fwidth().mul(0.70)).max(0.001) : cutoff;
 }, 'float')();
+// Keep the outer half of the coverage transition in the traced view.
+coniferMaterial.firFeather = 0.12;
 grassMaterial.alphaTestNode = foliageCutoff;
 for (const material of [coniferMaterial, aspenMaterial]) {
   // Thin only the foliage between the chase camera and the vehicle.
   material.alphaTestNode = Fn((_, { context }) => {
     const threshold = float(foliageCutoff).toVar();
+    if (material.firFeather && context.firWeight) threshold.subAssign(context.firWeight.mul(material.firFeather));
     const relative = positionWorld.sub(cameraPosition);
     If(dot(relative, relative).lessThan(121), () => {
       const visible = smoothstep(0.48, 1.6, relative.length()).toVar();

@@ -122,6 +122,26 @@ export function restoreDetail(center, average, strength) {
   return center.add(center.sub(average).mul(strength).clamp(limit.negate(), limit));
 }
 
+// The traced pass stores coverage minus two for firs. Other surfaces
+// carry zero or a positive ground mask, including grass near the road.
+export function firEdgeLight(center, alpha, neighbours, weight) {
+  const light = center.toVar();
+  If(alpha.lessThan(-0.5), () => {
+    // Estimate the hidden background from the adjacent non-fir samples.
+    // Interior needles keep the original light when the crown fills the pixel.
+    const sum = vec4(0).toVar();
+    for (const pixel of neighbours) {
+      sum.addAssign(pixel.a.greaterThanEqual(0).select(vec4(pixel.rgb, 1), vec4(0)));
+    }
+    // One open tap inside a crown is an unreliable background.
+    // Conversely, a lone needle cannot cover an entire pixel.
+    const uncovered = alpha.negate().sub(1).saturate();
+    const amount = uncovered.mul(sum.a.mul(0.5).min(1)).max(sum.a.sub(3).mul(0.55));
+    light.assign(mix(light, sum.rgb.div(sum.a.max(1)), amount.mul(weight)));
+  });
+  return light;
+}
+
 // Only damp peaks or dips that lie outside all four axial neighbours.
 // Use the same blend for every channel to retain the colour of thin leaves.
 export function limitSparkle(center, low, high, strength) {
@@ -205,11 +225,13 @@ export function cinematicFinish(renderer, camera, landscape, beauty, fogged, mot
   // them across several pixels and into the next frame's history.
   const strength = uniform(0);
   const filtered = traced ? Fn(() => {
-    const tap = (x, y) => traced.source.sample(screenUV).level(0).offset(ivec2(x, y)).rgb.toVar();
+    const tap = (x, y) => traced.source.sample(screenUV).level(0).offset(ivec2(x, y)).toVar();
     const a = tap(-1, 0), b = tap(1, 0), c = tap(0, -1), d = tap(0, 1);
-    return limitSparkle(fogged, a.min(b, c, d), a.max(b, c, d), strength);
+    const distance = perspectiveDepthToViewZ(depth.level(0).r, float(camera.near), float(camera.far)).negate();
+    const light = firEdgeLight(fogged, traced.source.a, [a, b, c, d], distance.smoothstep(38, 68).oneMinus());
+    return limitSparkle(light, a.rgb.min(b.rgb, c.rgb, d.rgb), a.rgb.max(b.rgb, c.rgb, d.rgb), strength);
   })() : fogged;
-  const composite = vec4(filtered.add(air, highlight), traced ? traced.source.a : base.a);
+  const composite = vec4(filtered.add(air, highlight), traced ? traced.source.a.max(0) : base.a);
   const shaded = rtt(composite, null, null, { depthBuffer: false });
   // Scope the load policy to this resolve. The scene pass also feeds SSR and GI.
   const createResolve = traced && renderer.backend.isWebGPUBackend ? temporalResolve : taau;
