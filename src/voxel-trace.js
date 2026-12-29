@@ -1,6 +1,6 @@
 import { traceFunction } from './trace-function.js';
 import { Box3, Data3DTexture, LinearFilter, RedFormat, Triangle, Vector3 } from 'three/webgpu';
-import { uniform, Break, ivec3, texture3DLoad, float, If, Loop, mix, step, texture3D, vec3, vec4 } from 'three/tsl';
+import { uniform, Break, ivec3, texture3DLoad, float, If, Loop, mix, smoothstep, step, texture3D, vec3, vec4 } from 'three/tsl';
 
 const SIZE = 64, EXTENT = 64, CELL = EXTENT * 2 / SIZE;
 const LEVELS = Math.log2(SIZE) + 1;
@@ -281,6 +281,22 @@ export function makeVoxelTrace(splitTreeShadows = false, drivingCombined = null,
     });
     return value;
   };
+  // A fixed wide cone for diffuse light on a resolved needle. Each step
+  // covers one cell at the next coarser level, so the stored premultiplied
+  // radiance and optical depth need no stride correction.
+  const crownCone = (origin, direction) => {
+    const hit = vec4(0).toVar();
+    for (let level = 0; level <= 3; level++) {
+      const width = CELL * 2 ** level;
+      const point = origin.add(direction.mul(1.5 * width - CELL * 0.75)).toVar();
+      const uv = point.add(EXTENT).div(2 * EXTENT);
+      const sample = sampleLevel(uv, float(level), false).toVar();
+      const edge = point.abs();
+      const inside = smoothstep(EXTENT - width, EXTENT, edge.x.max(edge.y, edge.z)).oneMinus();
+      hit.addAssign(sample.mul(hit.a.oneMinus(), inside));
+    }
+    return vec4(hit.rgb.mul(HDR_RANGE), hit.a);
+  };
   const ceiling = uniform(EXTENT), boundSun = uniform(new Vector3());
   const layout = { origin: 'vec3', direction: 'vec3', aperture: 'float', maxDistance: 'float', skipTrees: 'bool', return: 'vec4' };
   const makeQuery = (forSun, air, narrow = false) => traceFunction(([origin, direction, aperture, maxDistance, skipTrees]) => {
@@ -384,6 +400,7 @@ export function makeVoxelTrace(splitTreeShadows = false, drivingCombined = null,
       const mask = solids?.image.data;
       upload(bakeVoxels(triangles, volume.image.data, { solids: mask, treeStart, panes }), mask);
     },
+    crownCone,
     trace: makeQuery(false),
     reflection: air => makeQuery(false, air),
     sunTrace,

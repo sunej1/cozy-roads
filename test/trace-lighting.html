@@ -36,12 +36,12 @@ import { makeSky, makeWater, skyEnvironment } from '../src/landscape.js';
 import { terrainReflections } from '../src/trace-horizon.js';
 import { LANE_CENTER } from '../src/route.js';
 import { glossyLobe, paneOptics, vehicleReflection } from '../src/trace-gloss.js';
-import { PAVEMENT_LAYER, SNOW_LAYER, SMALL_PROP_LAYER, CONIFER_LAYER, TERRAIN_LAYER, BARK_LAYER, barkReceiver, barkLighting, terrainLayer, bladeHeightCode, bladeStops, petalLighting, pressedFlowerCorrection, coatCode, packDiffuse, unpackDiffuse, packResponse, unpackResponse, railFoldCode, railOcclusion, remainingSkyLoss } from '../src/trace-material.js';
+import { PAVEMENT_LAYER, SNOW_LAYER, SMALL_PROP_LAYER, CONIFER_LAYER, TERRAIN_LAYER, BARK_LAYER, treeReceiver, barkLighting, terrainLayer, bladeHeightCode, bladeStops, petalLighting, pressedFlowerCorrection, coatCode, packDiffuse, unpackDiffuse, packResponse, unpackResponse, railFoldCode, railOcclusion, remainingSkyLoss } from '../src/trace-material.js';
 import { makeTracePass } from '../src/trace-pass.js';
 import { connectSun, filteredWave, mirrorProjection, waterCoverage, waveNormal } from '../src/trace-water.js';
 import { cameraResponse, makeExposure } from '../src/exposure.js';
 import { makeSoftwareTrace, packTraceBVH, shortRayRanges, SHORT_RAY_FLOATS } from '../src/software-trace.js';
-import { receiverViewPosition, sceneVelocity, applyLightingStops, canopyConeShare, headlightFootprint, filterLightingStops, raySurfaceGuide, lightingSupport, resolveLightingStops, groundSkyShare, lightingStops, pavementNormal, sceneQuery, traceFacing } from '../src/trace-lighting.js';
+import { firIndirect, receiverViewPosition, sceneVelocity, applyLightingStops, canopyConeShare, headlightFootprint, filterLightingStops, raySurfaceGuide, lightingSupport, resolveLightingStops, groundSkyShare, lightingStops, pavementNormal, sceneQuery, traceFacing } from '../src/trace-lighting.js';
 import { CAR_TRACE_SCALE } from '../src/trace-scene.js';
 import { beamDepths } from '../src/beam-depth.js';
 import { mistColumns, Weather } from '../src/weather.js';
@@ -1741,6 +1741,38 @@ async function checkWater(renderer) {
   }
 }
 
+async function checkFirLight(renderer) {
+  const target = new RenderTarget(65, 1, { depthBuffer: false });
+  const material = new NodeMaterial();
+  // The lower hemisphere sees a red reflector. The upper one sees
+  // open sky. Sweep the camera through grazing incidence on one branch.
+  const cone = (point, dir) => dir.y.lessThan(0).select(vec4(0.25, 0, 0, 1), vec4(0));
+  material.fragmentNode = Fn(() => {
+    const eye = vec3(1, screenUV.x.mul(2).sub(1), 0).normalize();
+    const delta = firIndirect(vec3(0), vec3(0, 1, 0), eye, vec3(0.5), vec3(0.4),
+      float(1), vec3(1), vec3(1), cone);
+    return vec4(vec3(0.6).add(delta), 1);
+  })();
+  try {
+    renderer.setRenderTarget(target);
+    new QuadMesh(material).render(renderer);
+    const pixels = await renderer.readRenderTargetPixelsAsync(target, 0, 0, 65, 1);
+    for (const [x, red, green] of [[0, 153, 153], [32, 118, 102], [64, 84, 51]]) {
+      if (Math.abs(pixels[x * 4] - red) > 1 || Math.abs(pixels[x * 4 + 1] - green) > 1)
+        throw new Error('Wrong fir bounce or direct light at ' + x + ': ' + pixels.slice(x * 4, x * 4 + 3));
+    }
+    for (let x = 1; x < 65; x++) {
+      const drop = pixels[x * 4 - 3] - pixels[x * 4 + 1];
+      if (drop < 0 || drop > 8) throw new Error('Fir illumination jumped at grazing angle ' + x);
+    }
+    log('Fir lighting preserved direct light and crossed both sides smoothly');
+  } finally {
+    renderer.setRenderTarget(null);
+    target.dispose();
+    material.dispose();
+  }
+}
+
 async function checkSun(renderer) {
   const volume = makeVoxelTrace(true, null, renderer.backend);
   const slab = y => [-10, y, -10, 0, y, 20, 10, y, -10, 1, 1, 1];
@@ -1766,6 +1798,30 @@ async function checkSun(renderer) {
       }
       log(name + ' passed with opacity ' + [r, g]);
     }
+    // A moving bake shifts by 16 m. The same branch must see exactly
+    // the same reflector in the overlapping region of both volumes.
+    const offset = uniform(0);
+    material.fragmentNode = Fn(() => {
+      const start = vec3(screenUV.x.mul(6).sub(3).sub(offset), 0, screenUV.y.mul(6).sub(3));
+      return volume.crownCone(start, vec3(0, 1, 0));
+    })();
+    material.needsUpdate = true;
+    for (const y of [1, 5, 11, 23]) {
+      let first;
+      for (const shift of [0, MOVING_TRACE_STEP]) {
+        offset.value = shift;
+        const triangle = slab(y);
+        for (const i of [0, 3, 6]) triangle[i] -= shift;
+        volume.update(new Float32Array(triangle), 0);
+        quad.render(renderer);
+        const light = await renderer.readRenderTargetPixelsAsync(target, 0, 0, 4, 4);
+        if (!light[0] || !light[3]) throw new Error('Fir cone missed the reflector at ' + y);
+        if (first && light.some((value, i) => Math.abs(value - first[i]) > 1))
+          throw new Error('Fir cone changed after shifting the volume at ' + y);
+        first = light;
+      }
+    }
+    log('Fir bounce and opacity stayed fixed across all four moving volume levels');
     // Compare the narrow sun path and its wide fallback with the general
     // cone filter. No trees are present, so both opacity maps must agree.
     const spread = uniform(0.0093), rise = uniform(1);
@@ -3726,7 +3782,12 @@ async function checkDiffuse(renderer) {
     unpack.fragmentNode = Fn(() => {
       const code = packResponse(float(1), float(0), vec3(v.y), null, float(BARK_LAYER));
       const face = vec4(0, 0, code.xy), motion = vec4(0, 0, 1, 0);
+      const barkReceiver = (s, a, m) => treeReceiver(s, a, m, BARK_LAYER);
+      const fir = packResponse(float(0.93), float(0), vec3(v.y), null, float(CONIFER_LAYER));
       const invalid = barkReceiver(face, code.z, motion).not()
+        .or(treeReceiver(face, fir.z, motion, CONIFER_LAYER).not())
+        .or(treeReceiver(face, code.z, motion, CONIFER_LAYER))
+        .or(barkReceiver(face, fir.z, motion))
         .or(barkReceiver(face, code.z.negate(), motion))
         .or(barkReceiver(face, code.z, vec4(0, 0, 1, -10)))
         .or(barkReceiver(vec4(0, 0, code.x, 1), code.z, motion))
@@ -4306,6 +4367,7 @@ try {
       await checkMirror(renderer);
       await checkWater(renderer);
       await checkWaterFallback(renderer);
+      await checkFirLight(renderer);
       await checkSun(renderer);
       await checkBranchShadow(renderer);
       await checkCanopyTiles(renderer);

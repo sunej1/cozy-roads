@@ -82,10 +82,10 @@ export const BARK_LAYER = 6;
 
 // Blades, folded metal and windows reuse the same bits. Require an
 // opaque, non-metallic, non-cutout scene surface before reading the tag.
-export function barkReceiver(surface, alpha, motion) {
+export function treeReceiver(surface, alpha, motion, layer) {
   return motion.z.greaterThan(0).and(motion.w.equal(0))
     .and(surface.z.greaterThan(0)).and(surface.w.greaterThan(0)).and(surface.w.lessThan(1))
-    .and(alpha.greaterThan(0)).and(channel(alpha).mod(128).equal(BARK_LAYER));
+    .and(alpha.greaterThan(0)).and(channel(alpha).mod(128).equal(layer));
 }
 
 // A narrow trunk can have only one ray across its width. Estimate
