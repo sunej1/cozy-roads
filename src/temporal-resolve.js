@@ -1,6 +1,20 @@
 import { DataTexture, QuadMesh, RedFormat, RendererUtils, REVISION, Vector2 } from 'three/webgpu';
-import { uniformTexture, uv } from 'three/tsl';
+import { Fn, mix, smoothstep, uniform, uniformTexture, uv, vec2, vec4 } from 'three/tsl';
 import TAAUNode, { taau } from 'three/addons/tsl/display/TAAUNode.js';
+
+// A branch and the sky behind it can move together during a turn. Reject
+// the old branch when it passes the camera and reveals slower scenery.
+// The spare alpha channel carries speed in input pixels per frame.
+export function trackSurface(v, travel, previousSpeed) {
+  const speed = travel.length().toVar();
+  const valid = v.z.greaterThan(0).and(v.w.equal(0));
+  const agreement = smoothstep(0.05, 0.45, travel.fwidth().length()).oneMinus();
+  const match = smoothstep(0.04, 0.36, speed.sub(previousSpeed).abs()).oneMinus();
+  return {
+    confidence: valid.select(agreement.mul(match, smoothstep(0.02, 0.3, speed)), 0),
+    speed: valid.select(speed.min(16), 16),
+  };
+}
 
 // Keep the addon's jitter, depth dilation, clipping and reconstruction.
 // The target layout and camera uniforms below are specific to r187.
@@ -24,6 +38,16 @@ class AlternatingResolve extends TAAUNode {
     this.quad = new QuadMesh();
     this.size = new Vector2();
     this.state = {};
+    this.follow = uniform(0);
+  }
+
+  setViewOffset(width, height) {
+    // Called both for the separate scene draw and by TAAU's pipeline
+    // hook. The reconstruction kernel must use the exact same centre.
+    // Keep Halton accumulation for the start and pause screens.
+    if (!this.centered) return super.setViewOffset(width, height);
+    this._jitterOffset.value.set(0, 0);
+    this.camera.setViewOffset(width, height, 0, 0, width, height);
   }
 
   setup(builder) {
@@ -32,6 +56,23 @@ class AlternatingResolve extends TAAUNode {
     this._historyRenderTarget = { textures: [this.history, this.zero] };
     try {
       const result = super.setup(builder);
+      // Keep the built-in depth rejection. On coherent motion, also check
+      // the actual pixel's velocity instead of relying only on the closest
+      // surface in the 3×3 neighbourhood selected by r187.
+      const members = this._resolveMaterial.outputNode.members;
+      const color = members[0];
+      members[0] = Fn(() => {
+        const v = this.velocityNode.sample(uv()).level(0).toVar();
+        const delta = v.xy.mul(vec2(0.5, -0.5));
+        const travel = delta.mul(this.velocityNode.size().xy.toVec2()).toVar();
+        const at = uv().sub(delta);
+        const last = this.history.sample(at).level(0).toVar();
+        const track = trackSurface(v, travel, last.a);
+        const inside = at.greaterThanEqual(0).all().and(at.lessThanEqual(1).all());
+        const trust = inside.select(track.confidence.mul(smoothstep(1, 10, track.speed).oneMinus(), 0.46), 0);
+        const rgb = mix(color.rgb, last.rgb, trust);
+        return this.follow.greaterThan(0).select(vec4(rgb, track.speed), color);
+      })();
       // Seed just the one colour attachment. Three r187 does not include
       // the attachment count in its WebGPU pipeline cache key.
       this._seedMaterial.fragmentNode = this.beautyNode.sample(uv());
@@ -61,6 +102,7 @@ class AlternatingResolve extends TAAUNode {
         this.quad.render(renderer);
       }
 
+      this.follow.value = Number(this.centered && !reset);
       this.history.value = old.texture;
       renderer.setRenderTarget(next);
       this.quad.material = this._resolveMaterial;

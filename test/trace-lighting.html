@@ -5,12 +5,13 @@
 <pre></pre>
 <script type="module">
 import { taau } from 'three/addons/tsl/display/TAAUNode.js';
+import { backdropPosition } from '../src/distant-shading.js';
 import { temporalResolve } from '../src/temporal-resolve.js';
 import { canopyShade } from '../src/canopy-shade.js';
 import { GrassTracks } from '../src/grass-tracks.js';
 import { Object3D, Float32BufferAttribute, CanvasTexture, UnsignedIntType, RGBAIntegerFormat, DirectionalLight, SpotLight, DoubleSide, OrthographicCamera, PMREMGenerator, REVISION, DepthTexture, RenderPipeline, Mesh, InstancedMesh, MeshStandardNodeMaterial, Color, Vector4, Data3DTexture, RGFormat, RepeatWrapping, PlaneGeometry, DataUtils, LinearFilter, DataTexture, RedFormat, FloatType, Vector2, PerspectiveCamera, Vector3, WebGLCoordinateSystem, Matrix4, Scene, HalfFloatType, NearestFilter, NodeMaterial, QuadMesh, RenderTarget, WebGPURenderer } from 'three/webgpu';
 import { SeasonalGround, powderGradients, powderNoise } from '../src/seasonal-ground.js';
-import { velocity, rtt, context, pass, mx_noise_float, getViewPosition, cameraPosition, positionWorld, bool, float, Fn, int, ivec2, Loop, renderGroup, screenUV, texture, uniform, uniformArray, vec2, vec3, vec4 } from 'three/tsl';
+import { mrt, output, velocity, rtt, context, pass, mx_noise_float, getViewPosition, cameraPosition, positionWorld, bool, float, Fn, int, ivec2, Loop, renderGroup, screenUV, texture, uniform, uniformArray, vec2, vec3, vec4 } from 'three/tsl';
 import { makeTreeImpostor } from '../src/tree-impostor.js';
 import { primeTreeShadow } from '../src/tree-casters.js';
 import { pressedBladeNormal, treeColor, windTime } from '../src/forest.js';
@@ -259,27 +260,36 @@ async function checkSpatialHistory(renderer) {
     }
     log('FSR limited ground contrast and restored the original output outside the mask');
     // Left and top taps are white. The opposite taps and centre are black.
-    // A positive camera offset must reconstruct toward the left and top.
-    const jitter = uniform(new Vector2());
     pixels.fill(0);
     for (const i of [index - 4, index - 9 * 4]) pixels.fill(255, i, i + 3);
     source.needsUpdate = true;
-    material.fragmentNode = stabilizeInput(texture(source), texture(vectors), texture(history), ready, 0.10, null, jitter);
-    material.needsUpdate = true;
-    for (const [x, y, expected] of [[0.125, -0.375, 32], [0.375, 0.125, 128],
-      [-0.125, 0.375, 96], [-0.375, -0.125, 0]]) {
-      jitter.value.set(x, y);
-      const actual = await sample(0, 0, 0, 255);
-      if (Math.abs(actual - expected) > 1) throw new Error('FSR sample offset ' + [x, y, actual, expected]);
+    // The sample stays on the black centre across all four frames.
+    for (let i = 0; i < 4; i++) {
+      if (await sample(0, 0, 0, 255)) throw new Error('FSR shifted the visibility sample');
     }
-    log('FSR aligned all four subpixel positions');
-    // At the last offset the reconstructed centre is black. Keep more
-    // history on a still edge than during a three-texel pan. Reject rain.
+    log('FSR preserved the pixel centre');
+    // Keep more history on a still edge than during a three-texel pan.
     const still = await sample(1, 0, 0, 204), pan = await sample(1, 180, 0, 204);
     if (Math.abs(still - 184) > 1 || Math.abs(pan - 159) > 1 || await sample(1, 0, 255, 204)) {
       throw new Error('FSR edge history ' + [still, pan]);
     }
     log('FSR retained stable edges and reduced history on fast motion');
+    // The same dark history could be a missed needle or a departed tree.
+    // Only reuse it when it moved at the speed of the current surface.
+    pixels.fill(100);
+    source.needsUpdate = true;
+    vectors.image.data.set([32, 0, 255, 0]);
+    vectors.needsUpdate = true;
+    history.image.data.fill(0);
+    for (const [speed, expected] of [[144, 27], [0, 100]]) {
+      // 32 / 255 of NDC at 9 texels wide is 144 / 255 input pixels.
+      history.image.data[3] = speed;
+      history.needsUpdate = true;
+      quad.render(renderer);
+      const value = (await renderer.readRenderTargetPixelsAsync(target, 0, 0, 9, 9))[index];
+      if (Math.abs(value - expected) > 1) throw new Error('FSR surface speed ' + [speed, value]);
+    }
+    log('FSR rejected a passing silhouette over newly visible sky');
   } finally {
     renderer.setRenderTarget(null);
     for (const resource of [material, source, vectors, history, target]) resource.dispose();
@@ -325,7 +335,46 @@ async function checkLightPosition(renderer) {
   }
 }
 
+async function checkBackdropVelocity(renderer) {
+  const scene = new Scene(), camera = new PerspectiveCamera(90, 1, 0.1, 10);
+  const edge = uniform(-0.5);
+  const material = new NodeMaterial();
+  material.side = DoubleSide;
+  material.colorNode = vec4(1);
+  material.positionNode = backdropPosition(edge);
+  const face = new Mesh(new PlaneGeometry(1, 1).rotateY(Math.PI), material);
+  face.position.z = -0.5;
+  scene.add(face);
+  const target = new RenderTarget(9, 9, { count: 2, type: HalfFloatType });
+  target.textures[0].name = 'output';
+  target.textures[1].name = 'velocity';
+  const saved = renderer.getMRT();
+  try {
+    renderer.setRenderTarget(target);
+    renderer.setMRT(mrt({ output, velocity: vec4(sceneVelocity, 0, 1) }));
+    for (const [clip, yaw, expected] of [[-0.5, 0, 0], [-0.15, 0, 0], [-0.25, Math.atan(0.05), 0.05]]) {
+      await new Promise(requestAnimationFrame);
+      edge.value = clip;
+      camera.rotation.y = yaw;
+      renderer.render(scene, camera);
+      const pixel = await renderer.readRenderTargetPixelsAsync(target, 4, 4, 1, 1, 1);
+      const [dx, dy, , alpha] = Array.from(pixel.slice(0, 4), DataUtils.fromHalfFloat);
+      if (alpha !== 1 || Math.abs(dx - expected) > 0.001 || Math.abs(dy) > 0.001) {
+        throw new Error('Clipped sky motion ' + [dx, dy, alpha] + ' expected ' + expected + ',0,1');
+      }
+    }
+    log('Cropped sky followed camera rotation without vertical drift');
+  } finally {
+    renderer.setMRT(saved);
+    renderer.setRenderTarget(null);
+    target.dispose();
+    face.geometry.dispose();
+    material.dispose();
+  }
+}
+
 async function checkSceneVelocity(renderer) {
+  await checkBackdropVelocity(renderer);
   const scene = new Scene();
   const camera = new OrthographicCamera(-1, 1, 1, -1, 0.1, 10);
   camera.position.z = 2;

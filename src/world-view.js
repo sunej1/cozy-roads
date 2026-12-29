@@ -596,8 +596,23 @@ export class WorldView {
       if (!context.firWeight) return needles.a;
       const footprint = uv().fwidth().mul(needles.size().xy.toVec2());
       const bias = smoothstep(3, 12, footprint.x.max(footprint.y)).oneMinus().mul(2.6);
-      const cluster = texture(assets.canopy).bias(bias).a;
-      return needles.a.mul(mixColor(1, smoothstep(0.045, 0.17, cluster), context.firWeight));
+      const cluster = texture(assets.canopy).bias(bias).a.toVar();
+      const alpha = needles.a.toVar();
+      const dx = uv().dFdx().toVar(), dy = uv().dFdy().toVar();
+      If(context.firWeight.greaterThan(0), () => {
+        // A rotated four-point footprint integrates the cutout in this
+        // frame. Keep gradients in atlas space even on slanted cards.
+        const support = smoothstep(0.045, 0.17, cluster);
+        const cutoff = coniferMaterial.alphaTest;
+        const tap = (x, y) => {
+          const at = uv().add(dx.mul(x), dy.mul(y));
+          // Limit each vote so a lone opaque texel cannot fill a pixel.
+          return texture(assets.canopy, at).grad(dx, dy).a.mul(support).sub(cutoff).clamp(-0.16, 0.16);
+        };
+        const sum = tap(-0.375, -0.125).add(tap(0.125, -0.375), tap(0.375, 0.125), tap(-0.125, 0.375));
+        alpha.assign(mixColor(needles.a, sum.mul(0.25).add(cutoff), context.firWeight));
+      });
+      return alpha;
     }, 'float')();
     coniferMaterial.colorNode = treeColor(vec4(mixColor(needles.rgb, color('#d6e1e8'), frost), firAlpha));
     const reliefMap = makeReliefTexture(assets.elevations);

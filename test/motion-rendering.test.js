@@ -24,7 +24,7 @@ test('lighting strata cover both axes with zero mean and no viewport overrun', (
   assert.deepEqual(traceOffset(8, new Vector2()), offsets[0]);
 });
 
-test('changing the driving input preserves the mirror projection and output-pixel jitter', () => {
+test('driving keeps the visibility samples and mirror projection fixed at both input sizes', () => {
   const width = 2205, height = 1434;
   const renderer = { domElement: { width, height }, backend: { isWebGPUBackend: true } };
   const camera = new PerspectiveCamera();
@@ -38,16 +38,28 @@ test('changing the driving input preserves the mirror projection and output-pixe
   const mirror = { updateBefore() { captures++; this.hasOutput = true; } };
   followPlane(mirror, { value: 0 }).setMotion('dusk');
   try {
-    for (const [scale, x, y] of [[full, 0.125, -0.375], [reduced, 0.375, 0.125], [full, -0.125, 0.375], [reduced, -0.375, -0.125]]) {
+    for (const scale of [full, reduced, full, reduced]) {
       finish.setScale(scale, 'fsr1-aa', scale < full);
-      finish.jitter(scale, full);
-      const view = camera.view;
-      assert.ok(Math.abs(view.offsetX * width / view.fullWidth - x) < 1e-8);
-      assert.ok(Math.abs(view.offsetY * height / view.fullHeight - y) < 1e-8);
+      finish.setProjection(full, true);
+      assert.equal(camera.view.offsetX, 0);
+      assert.equal(camera.view.offsetY, 0);
+      assert.equal(camera.view.fullWidth, Math.floor(width * full));
+      assert.equal(camera.view.fullHeight, Math.floor(height * full));
       mirror.updateBefore({ camera, renderer });
       camera.clearViewOffset();
     }
     assert.equal(captures, 1);
+    finish.setScale(1, 'native');
+    finish.setProjection(1, true);
+    assert.deepEqual([camera.view.fullWidth, camera.view.fullHeight, camera.view.offsetX, camera.view.offsetY],
+      [width, height, 0, 0]);
+    camera.clearViewOffset();
+    for (const driving of [false, true, true, false]) {
+      finish.setScale(driving ? full : 1, 'taau');
+      finish.setProjection(driving ? full : 1, driving);
+      assert.equal(camera.view.offsetX === 0 && camera.view.offsetY === 0, driving);
+      camera.clearViewOffset();
+    }
   } finally {
     velocity.setProjectionMatrix(null);
     buffer.dispose();

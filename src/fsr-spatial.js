@@ -1,3 +1,4 @@
+import { trackSurface } from './temporal-resolve.js';
 import { HalfFloatType, RenderPipeline, RenderTarget } from 'three/webgpu';
 import { Fn, float, ivec2, mix, rtt, screenUV, smoothstep, uniformTexture, uniform, vec2, vec3, vec4 } from 'three/tsl';
 
@@ -106,7 +107,7 @@ export function fsrRcas(input, sharpness = 0.5) {
 // Optional temporal AA at input resolution, before the two spatial FSR filters.
 // Clamp reprojected colour to the current neighbourhood and reject large
 // differences at newly visible edges. Streaks have no reliable velocity.
-export function stabilizeInput(display, motion, previous, ready, ringWeight = 0.10, coverage = null, sampleOffset = null) {
+export function stabilizeInput(display, motion, previous, ready, ringWeight = 0.10, coverage = null) {
   return Fn(() => {
     // Here the source and destination have identical dimensions. Sampling
     // at the pixel centre avoids a one-texel shift if a rounded UV lands
@@ -120,41 +121,35 @@ export function stabilizeInput(display, motion, previous, ready, ringWeight = 0.
       .mul(0.2).sub(mean.pow2()).max(0).sqrt().toVar();
     const v = motion.sample(screenUV).toVar();
     const uv = screenUV.sub(v.xy.mul(vec2(0.5, -0.5))).toVar();
-    const old = previous.sample(uv).rgb.toVar();
-    // A jittered leaf or wire can alternate between sky and foreground.
-    // Allow more of the local colour range to survive when the edge barely
-    // moves. Narrow it again before a pan can drag the old silhouette along.
-    const edge = sampleOffset ? smoothstep(0.035, 0.14, sigma.x.max(sigma.y, sigma.z)).toVar() : float(0);
-    const travel = v.xy.mul(display.size().xy.toVec2(), 0.5);
-    const still = smoothstep(0.25, 9, travel.dot(travel)).oneMinus().mul(edge).toVar();
-    const range = sigma.mul(still.mul(0.85).add(0.95)).add(0.002);
-    const clipped = old.clamp(mean.sub(range), mean.add(range)).toVar();
-    const delta = old.sub(clipped).abs();
-    const trust = smoothstep(0.02, 0.28, delta.x.max(delta.y, delta.z)).oneMinus()
-      .mul(ready, edge.mul(0.05).add(still.mul(0.12), 0.73));
+    const old = previous.sample(uv).toVar();
+    const edge = smoothstep(0.10, 0.16, sigma.x.max(sigma.y, sigma.z)).toVar();
+    const travel = v.xy.mul(display.size().xy.toVec2(), 0.5).toVar();
+    const speed2 = travel.dot(travel);
+    const still = smoothstep(0.25, 9, speed2).oneMinus().mul(edge);
     const inside = uv.greaterThanEqual(0).all().and(uv.lessThanEqual(1).all());
-    const weight = inside.and(v.w.equal(0)).select(trust, 0);
+    const valid = inside.and(v.w.equal(0)).select(ready, 0);
+    const track = trackSurface(v, travel, old.a);
+    const coherent = track.confidence.mul(smoothstep(1, 100, speed2).oneMinus()).toVar();
+    const keep = still.max(coherent.mul(edge));
+    const range = sigma.mul(keep.mul(0.85).add(0.95)).add(0.002);
+    const bounded = old.rgb.clamp(mean.sub(range), mean.add(range));
+    const clipped = mix(bounded, old.rgb, coherent).toVar();
+    const delta = old.rgb.sub(clipped).abs();
+    const weight = smoothstep(0.02, 0.28, delta.x.max(delta.y, delta.z)).oneMinus()
+      .mul(valid, edge.mul(0.05).add(keep.mul(0.12), 0.73));
     // The reduced input uses a negative ring weight to restore local
     // contrast. Keep the current sample in display range before blending
     // so a bright edge cannot write a negative value into history.
     // Restore nearby ground texture before blending history. Cap the
     // correction at about six display levels to limit isolated flecks.
     const adjustment = coverage ? center.sub(ring).mul(0.36).clamp(-0.025, 0.025).mul(coverage) : 0;
-    let current = mix(center, ring, ringWeight).add(adjustment).saturate();
-    if (sampleOffset) {
-      // setViewOffset moves the ray right/down for positive X/Y. Reconstruct
-      // the unjittered centre from the opposite taps, in input texels.
-      const { x, y } = sampleOffset;
-      const horizontal = x.greaterThan(0).select(a, d);
-      const vertical = y.greaterThan(0).select(c, b);
-      const aligned = center.add(horizontal.sub(center).mul(x.abs()), vertical.sub(center).mul(y.abs()));
-      current = mix(current, aligned, edge);
-    }
-    return vec4(mix(current, clipped, weight), 1);
+    const detail = mix(center, ring, ringWeight).add(adjustment).saturate();
+    const current = mix(detail, center, edge);
+    return vec4(mix(current, clipped, weight), track.speed);
   })();
 }
 
-export function spatialFinish(renderer, scene, motion = null, coverage = null, sampleOffset = null) {
+export function spatialFinish(renderer, scene, motion = null, coverage = null, native = false) {
   // Apply the same film response, tone map and transfer function exactly once.
   // Both filters operate on display values, as does the frame interpolator.
   const display = rtt(scene.renderOutput(renderer.toneMapping, renderer.outputColorSpace).saturate(),
@@ -164,10 +159,11 @@ export function spatialFinish(renderer, scene, motion = null, coverage = null, s
   const ready = uniform(0), ringWeight = uniform(0.10);
   let outputWidth, outputHeight;
   const input = history
-    ? rtt(stabilizeInput(display, motion, previous, ready, ringWeight, coverage, sampleOffset), null, null, { depthBuffer: false })
+    ? rtt(stabilizeInput(display, motion, previous, ready, ringWeight, coverage), null, null, { depthBuffer: false })
     : display;
   if (history) input.mergeable = false;
-  const enlarged = rtt(fsrEasu(input), null, null, { depthBuffer: false });
+  // Native samples already land on display pixels. Skip the resize pass.
+  const enlarged = native ? input : rtt(fsrEasu(input), null, null, { depthBuffer: false });
   const output = new RenderPipeline(renderer, fsrRcas(enlarged, history ? 0.05 : 0.5));
   output.outputColorTransform = false;
   return {

@@ -400,7 +400,7 @@ function showLightingMode() {
 
 function switchUpscaling() {
   const url = new URL(location.href);
-  if (ui.upscaling.value !== 'taau') url.searchParams.set('upscale', ui.upscaling.value);
+  if (ui.upscaling.value !== 'native') url.searchParams.set('upscale', ui.upscaling.value);
   else url.searchParams.delete('upscale');
   history.replaceState(history.state, '', url);
   resetGeneration();

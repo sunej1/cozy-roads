@@ -1572,7 +1572,7 @@ export function makeTraceLighting(renderer, scene, camera, landscape, requestFra
       reconstruct.value = Number(lightingScale < 1);
       if (reconstruct.value && !driving) traceOffset(sampleIndex - 1, shift.value);
       else shift.value.set(0, 0);
-      cinematic.jitter(sceneScale, viewScale);
+      cinematic.setProjection(viewScale, driving);
     }
     // Combined rays diverge more with headlamps. Sort a wider tile there,
     // retaining the smaller ungrouped path for the other lighting modes.
@@ -1922,7 +1922,7 @@ export function makeTraceLighting(renderer, scene, camera, landscape, requestFra
       lastTime = undefined;
       generator?.reset();
     },
-    async render(mode, model, useCinematic = false, moving = false, generate = false, upscaling = 'taau') {
+    async render(mode, model, useCinematic = false, moving = false, generate = false, upscaling = 'native') {
       if (!generate) generator?.reset();
       if (oldest) await takeFrameSlot();
       driving = moving && useCinematic && temporal;
@@ -1942,7 +1942,7 @@ export function makeTraceLighting(renderer, scene, camera, landscape, requestFra
       const pathBudget = precipitation ? 11200 : 12800;
       // The backdrop and projection stay at nominal detail. Resizing
       // either would invalidate the cached horizon and lake mirror.
-      viewScale = driving ? Math.min(1, Math.sqrt(sceneBudget / pixels)) : 1;
+      viewScale = driving && upscaling !== 'native' ? Math.min(1, Math.sqrt(sceneBudget / pixels)) : 1;
       sceneScale = inputBudget.reduced ? Math.sqrt(1110000 / pixels) : viewScale;
       lightingScale = Math.min(1, Math.sqrt((driving ? pathBudget : 951000) / pixels));
       if (!useCinematic) beauty.setResolutionScale(1);

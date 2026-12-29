@@ -1,3 +1,4 @@
+import { rootedPosition } from './forest.js';
 import { MEADOW_DETAIL_LAYER, meadowDraws, visibleMeadow } from './meadow.js';
 import { makeCrownDepth, visibleCrowns } from './tree-casters.js';
 import { Box3, BufferAttribute, BufferGeometry, Color, Sphere, Frustum, InstancedMesh, BackSide, DepthTexture, HalfFloatType, Matrix4, Mesh, MeshBasicNodeMaterial, Quaternion, RenderTarget,
@@ -288,6 +289,15 @@ export function makeHiddenFirTest(view, screen, proxy) {
   };
 }
 
+// The lower edge only crops the replay box. It does not move the sky.
+// Reproject the drawn vertices through both cameras. The original cube
+// would send sky history down into the road through gaps in foliage.
+export function backdropPosition(lowerEdge) {
+  const p = positionGeometry;
+  const y = normalGeometry.z.lessThan(-0.9).select(p.y.max(lowerEdge), p.y);
+  return rootedPosition(vec3(p.x, y, p.z));
+}
+
 // Only terrain outside the local light volume and the sky enter this
 // buffer. Keep depth so the live water, treeline and ground can intersect
 // the same slopes as in the original view.
@@ -320,9 +330,7 @@ export function distantShading(renderer, scene, camera, landscape, traced = fals
   // forward face before sampling the cached depth and colour. The
   // other five faces have their own vertices and stay unchanged.
   const lowerEdge = uniform(-0.5);
-  const p = positionGeometry;
-  const y = normalGeometry.z.lessThan(-0.9).select(p.y.max(lowerEdge), p.y);
-  material.positionNode = vec3(p.x, y, p.z);
+  material.positionNode = backdropPosition(lowerEdge);
   material.userData.distant = true;
   const backdrop = new Mesh(landscape.sky.geometry, material);
   backdrop.frustumCulled = false;

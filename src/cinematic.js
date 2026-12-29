@@ -2,7 +2,7 @@ import { spatialFinish } from './fsr-spatial.js';
 import { distantShading } from './distant-shading.js';
 import { apertureSpread, diffraction } from './aperture.js';
 import { cameraResponse } from './exposure.js';
-import { Matrix4, RenderPipeline, Vector2 } from 'three/webgpu';
+import { RenderPipeline } from 'three/webgpu';
 import { Fn, If, color, context, float, ivec2, mix, mrt, normalView, output, pass, perspectiveDepthToViewZ, rtt, screenUV, texture, uniform, velocity, vec2, vec3, vec4 } from 'three/tsl';
 import { bloom } from 'three/addons/tsl/display/BloomNode.js';
 import { godrays } from 'three/addons/tsl/display/GodraysNode.js';
@@ -276,14 +276,11 @@ export function cinematicFinish(renderer, camera, landscape, beauty, fogged, mot
   const result = vec4(traced ? cameraResponse(scene, exposure, landscape.night) : scene, 1);
   const pipeline = new RenderPipeline(renderer, result);
   const spatial = new Map();
-  const projection = new Matrix4();
-  const sampleOffset = uniform(new Vector2());
-  const pattern = [[0.125, -0.375], [0.375, 0.125], [-0.125, 0.375], [-0.375, -0.125]];
-  let powder, spatialDensity, lastFinish, reduced = false, phase = 0, useSpatial = false, stabilize = false;
+  let powder, spatialDensity, lastFinish, reduced = false, useSpatial = false, stabilize = false, native = false;
   return {
     render() {
       if (useSpatial) {
-        const plain = stabilize ? 'stable' : 'fast';
+        const plain = native ? 'native' : stabilize ? 'stable' : 'fast';
         const powderKey = plain + '-powder';
         const snow = landscape.seasonalGround.puffs.count > 0 || (landscape.winter.value && !spatial.has(powderKey));
         const key = snow ? powderKey : plain;
@@ -301,7 +298,7 @@ export function cinematicFinish(renderer, camera, landscape, beauty, fogged, mot
           // colour alpha opaque through tone mapping and the powder pass.
           const coverage = traced && stabilize && !snow ? composite.a.mul(landscape.night.oneMinus(),
             detailFade(perspectiveDepthToViewZ(depth.r, float(camera.near), float(camera.far)).negate()).oneMinus()) : null;
-          spatial.set(key, spatialFinish(renderer, colour, stabilize ? motion : null, coverage, sampleOffset));
+          spatial.set(key, spatialFinish(renderer, colour, stabilize ? motion : null, coverage, native));
         }
         const finish = spatial.get(key);
         finish.render(sceneScale, lastFinish === finish, reduced);
@@ -316,37 +313,30 @@ export function cinematicFinish(renderer, camera, landscape, beauty, fogged, mot
         powder.render();
       } else pipeline.render();
     },
-    // A separate trace pass needs the same Halton offset before the final
-    // resolve. Only the resolve advances the jitter sequence.
-    jitter(scale = 1, viewScale = scale) {
-      const w = Math.floor(renderer.domElement.width * scale);
-      const h = Math.floor(renderer.domElement.height * scale);
-      if (!useSpatial) return resolve.setViewOffset(w, h);
-      if (!stabilize) return;
-      // Keep the subpixel sampling pattern out of the motion vectors.
-      camera.updateProjectionMatrix();
-      velocity.setProjectionMatrix(projection.copy(camera.projectionMatrix));
-      // Bound the four-sample pattern to one output pixel.
-      const [x, y] = pattern[phase];
-      const { x: dx, y: dy } = sampleOffset.value.set(
-        x * w / renderer.domElement.width, y * h / renderer.domElement.height,
-      );
-      phase = (phase + 1) % pattern.length;
-      // setViewOffset also sets the camera aspect. Anchor it to the
-      // nominal view and keep jitter measured in current scene texels.
+    // Keep the visibility buffer and the sparse lighting grid on a fixed
+    // pixel lattice while driving. A rotating offset makes static cutouts
+    // and the rays which sample them swap between sky and branches.
+    setProjection(viewScale, driving) {
+      if (useSpatial && !stabilize) return;
       const width = Math.floor(renderer.domElement.width * viewScale);
       const height = Math.floor(renderer.domElement.height * viewScale);
-      camera.setViewOffset(width, height, dx * width / w, dy * height / h, width, height);
+      if (useSpatial) {
+        // The mirror must retain the nominal aspect across input resizes.
+        camera.setViewOffset(width, height, 0, 0, width, height);
+      } else {
+        resolve.centered = driving;
+        resolve.setViewOffset(width, height);
+      }
     },
     resetHistory() {
       resolve.setSize(1, 1);
       lastFinish = undefined;
-      phase = 0;
     },
     setScale(scale, upscaling = 'taau', reducedInput = false) {
       reduced = reducedInput;
-      useSpatial = upscaling !== 'taau' && scale < 1;
-      stabilize = upscaling === 'fsr1-aa';
+      native = upscaling === 'native';
+      useSpatial = native || (upscaling !== 'taau' && scale < 1);
+      stabilize = native || upscaling === 'fsr1-aa';
       sceneScale = scale;
       strength.value = Math.min(0.88, (1 - scale) * 2.7);
       if (star) star.setResolutionScale(scale < 1 ? scale * 0.4 : 1);
