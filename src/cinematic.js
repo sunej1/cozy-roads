@@ -298,7 +298,8 @@ export function cinematicFinish(renderer, camera, landscape, beauty, fogged, mot
           // colour alpha opaque through tone mapping and the powder pass.
           const coverage = traced && stabilize && !snow ? composite.a.mul(landscape.night.oneMinus(),
             detailFade(perspectiveDepthToViewZ(depth.r, float(camera.near), float(camera.far)).negate()).oneMinus()) : null;
-          spatial.set(key, spatialFinish(renderer, colour, stabilize ? motion : null, coverage, native));
+          const firMask = traced && stabilize && !snow ? traced.source.a : null;
+          spatial.set(key, spatialFinish(renderer, colour, stabilize ? motion : null, coverage, native, firMask));
         }
         const finish = spatial.get(key);
         finish.render(sceneScale, lastFinish === finish, reduced);

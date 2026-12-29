@@ -112,9 +112,21 @@ export function stabilizeInput(display, motion, previous, ready, ringWeight = 0.
     // Here the source and destination have identical dimensions. Sampling
     // at the pixel centre avoids a one-texel shift if a rounded UV lands
     // just below an integer after conversion back to texel coordinates.
-    const tap = (x, y) => display.sample(screenUV).level(0).offset(ivec2(x, y)).rgb.toVar();
-    const center = tap(0, 0);
-    const a = tap(-1, 0), b = tap(0, 1), c = tap(0, -1), d = tap(1, 0);
+    const tap = (x, y) => display.sample(screenUV).level(0).offset(ivec2(x, y)).toVar();
+    const middle = tap(0, 0), center = middle.rgb;
+    const taps = [tap(-1, 0), tap(0, 1), tap(0, -1), tap(1, 0)];
+    const [a, b, c, d] = taps.map(pixel => pixel.rgb);
+    // A gap in the needles can expose a whole sky pixel in one frame.
+    // Exchange equal and opposite amounts across each fir boundary.
+    // This also covers the sky side where firEdgeLight has no alpha.
+    const fir = middle.a.lessThan(-0.5);
+    const exchange = vec3(0).toVar();
+    for (const pixel of taps) {
+      const border = pixel.a.lessThan(-0.5).notEqual(fir);
+      const jump = pixel.rgb.sub(center);
+      const amount = smoothstep(0.10, 0.42, jump.g.abs()).mul(0.15);
+      exchange.addAssign(border.select(jump.mul(amount), vec3(0)));
+    }
     const ring = a.add(b, c, d).mul(0.25).toVar();
     const mean = center.add(ring.mul(4)).mul(0.2).toVar();
     const sigma = center.pow2().add(a.pow2(), b.pow2(), c.pow2(), d.pow2())
@@ -144,16 +156,18 @@ export function stabilizeInput(display, motion, previous, ready, ringWeight = 0.
     // correction at about six display levels to limit isolated flecks.
     const adjustment = coverage ? center.sub(ring).mul(0.36).clamp(-0.025, 0.025).mul(coverage) : 0;
     const detail = mix(center, ring, ringWeight).add(adjustment).saturate();
-    const current = mix(detail, center, edge);
+    const current = mix(detail, center, edge).add(exchange).saturate();
     return vec4(mix(current, clipped, weight), track.speed);
   })();
 }
 
-export function spatialFinish(renderer, scene, motion = null, coverage = null, native = false) {
+export function spatialFinish(renderer, scene, motion = null, coverage = null, native = false, firMask = null) {
   // Apply the same film response, tone map and transfer function exactly once.
   // Both filters operate on display values, as does the frame interpolator.
-  const display = rtt(scene.renderOutput(renderer.toneMapping, renderer.outputColorSpace).saturate(),
-    null, null, { depthBuffer: false });
+  // renderOutput premultiplies RGB. Attach the signed fir mask only
+  // after the conversion, so it can never scale the scene's brightness.
+  const outputColor = scene.renderOutput(renderer.toneMapping, renderer.outputColorSpace).saturate();
+  const display = rtt(firMask ? vec4(outputColor.rgb, firMask) : outputColor, null, null, { depthBuffer: false });
   let history = motion && new RenderTarget(1, 1, { type: HalfFloatType, depthBuffer: false });
   const previous = history && uniformTexture(history.texture);
   const ready = uniform(0), ringWeight = uniform(0.10);
