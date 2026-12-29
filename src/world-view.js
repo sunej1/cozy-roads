@@ -763,6 +763,8 @@ export class WorldView {
       material.userData.cameraOnlyMotion = true;
     }
     aspenMaterial.leafCoverage = bark.select(0, 1);
+    aspenMaterial.userData.broadleaf = true;
+    for (const species of broadleafSpecies) this.treeImpostors[species].material.userData.broadleaf = true;
     const backlight = dot(positionWorld.sub(cameraPosition).normalize(), this.sunDirection).max(0).pow(3);
     for (const material of [grassMaterial, grassImpostor.material, bladeMaterial, flowerMaterial, aspenMaterial, ...broadleafSpecies.map(species => this.treeImpostors[species].material)]) {
       // These batches stay planted. rootedPosition reuses the drawn shape

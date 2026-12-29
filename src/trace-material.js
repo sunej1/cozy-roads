@@ -79,12 +79,14 @@ export const SMALL_PROP_LAYER = 3; // Loose stones and reflective roadside marke
 export const CONIFER_LAYER = 4;
 export const TERRAIN_LAYER = 5;
 export const BARK_LAYER = 6;
+export const BROADLEAF_LAYER = 7;
 
-// Blades, folded metal and windows reuse the same bits. Require an
-// opaque, non-metallic, non-cutout scene surface before reading the tag.
+// The roughness sign marks thin leaves. Check the other material flags
+// too, since blades, folded metal and windows reuse these layer codes.
 export function treeReceiver(surface, alpha, motion, layer) {
+  const kind = layer === BROADLEAF_LAYER ? surface.z.lessThan(0) : surface.z.greaterThan(0);
   return motion.z.greaterThan(0).and(motion.w.equal(0))
-    .and(surface.z.greaterThan(0)).and(surface.w.greaterThan(0)).and(surface.w.lessThan(1))
+    .and(kind).and(surface.w.greaterThan(0)).and(surface.w.lessThan(1))
     .and(alpha.greaterThan(0)).and(channel(alpha).mod(128).equal(layer));
 }
 

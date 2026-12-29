@@ -18,7 +18,7 @@ import { waterLighting } from './trace-water.js';
 import { makeRearLighting } from './trace-rear.js';
 import { frontEmission, headlightBounce } from './trace-lamps.js';
 import { SCATTER_RANGE, fogTransmission, reflectionAir, solarDepth, traceAir } from './trace-air.js';
-import { PAVEMENT_LAYER, SNOW_LAYER, SMALL_PROP_LAYER, BARK_LAYER, barkLighting, treeReceiver, CONIFER_LAYER, TERRAIN_LAYER, terrainLayer, bladeHeightCode, bladeLayer, bladeStops, petalLighting, pressedFlowerCorrection, coatCode, packDiffuse, unpackDiffuse, packResponse, unpackResponse, railFoldCode, railOcclusion, remainingSkyLoss } from './trace-material.js';
+import { PAVEMENT_LAYER, SNOW_LAYER, SMALL_PROP_LAYER, BARK_LAYER, BROADLEAF_LAYER, barkLighting, treeReceiver, CONIFER_LAYER, TERRAIN_LAYER, terrainLayer, bladeHeightCode, bladeLayer, bladeStops, petalLighting, pressedFlowerCorrection, coatCode, packDiffuse, unpackDiffuse, packResponse, unpackResponse, railFoldCode, railOcclusion, remainingSkyLoss } from './trace-material.js';
 import { cameraResponse, makeExposure } from './exposure.js';
 import { smooth } from './route.js';
 import { daylight } from './climate.js';
@@ -47,9 +47,9 @@ function decodeNormal(v) {
   return vec3(z.lessThan(0).select(fold(v), v), z).normalize();
 }
 
-// Evaluate the visible fir surface in world space. At grazing angles a
+// Evaluate the visible tree surface in world space. At grazing angles a
 // hard normal flip would swap both hemispheres in a single frame.
-export function firIndirect(point, normal, eye, paint, indirect, transmission, ground, sky, cone) {
+export function treeIndirect(point, normal, eye, paint, indirect, transmission, ground, sky, cone, leaf) {
   // Use one tangent frame for both sides. Orient it toward the upper
   // pole to avoid the singularity on downward-facing branches.
   const up = normal.y.lessThan(0).select(normal.negate(), normal).toVar();
@@ -58,11 +58,13 @@ export function firIndirect(point, normal, eye, paint, indirect, transmission, g
   const v = up.cross(u).toVar();
   const back = smoothstep(-0.35, 0.35, up.dot(eye)).toVar();
   const change = vec3(0).toVar();
+  const reflectance = paint.mul(0.96).add(leaf.select(0, 0.04 * 0.88)).toVar();
+  const transmittance = paint.pow(1.16).mul(0.42).toVar();
   for (const [side, weight] of [[up, back.oneMinus()], [up.negate(), back]]) {
-    If(weight.greaterThan(0), () => {
-      // Needles partially occupy their own two-metre cell. Offset the
-      // origin less than a metre to retain occlusion within the crown.
-      const origin = point.add(side.mul(0.45)).toVar();
+    If(leaf.or(weight.greaterThan(0)), () => {
+      // Broad leaves use the same offset as their sparse cone query.
+      // Stay inside the partially occupied cell of the fir needles.
+      const origin = point.add(side.mul(leaf.select(1.25, 0.45))).toVar();
       const ambient = vec3(0).toVar(), blocked = vec3(0).toVar(), bounce = vec3(0).toVar();
       for (const axis of [u, u.negate(), v, v.negate()]) {
         const dir = side.add(axis).mul(Math.SQRT1_2).toVar();
@@ -73,9 +75,14 @@ export function firIndirect(point, normal, eye, paint, indirect, transmission, g
         bounce.addAssign(hit.rgb);
       }
       const loss = indirect.mul(blocked.div(ambient.max(0.00001)).min(1));
-      // Match the diffuse and broad dielectric lobes of the sparse pass.
-      const returned = bounce.mul(0.25, paint.mul(0.96).add(0.04 * 0.88), transmission);
+      const returned = bounce.mul(0.25, reflectance, transmission);
       change.addAssign(returned.sub(loss).mul(weight));
+      // The other side of a thin leaf transmits both reflected light
+      // and unobstructed sky. Direct sunlight is already in the base.
+      If(leaf, () => {
+        const through = bounce.add(ambient.sub(blocked)).mul(0.25, transmittance, transmission);
+        change.addAssign(through.mul(weight.oneMinus()));
+      });
     });
   }
   return change;
@@ -853,8 +860,9 @@ export function makeTraceLighting(renderer, scene, camera, landscape, requestFra
       if (material === landscape.terrainMaterial || material === landscape.lowTerrainMaterial) {
         code = drivingCombined.select(TERRAIN_LAYER, code);
       }
-      if (material === landscape.treeImpostors.aspen.meshMaterial) {
-        code = drivingCombined.and(material.leafCoverage.lessThan(0.5)).select(BARK_LAYER, code);
+      if (material.userData.broadleaf) {
+        const part = material.leafCoverage.greaterThan(0.5).select(BROADLEAF_LAYER, BARK_LAYER);
+        code = drivingCombined.select(part, code);
       }
       const fir = landscape.treeImpostors.fir;
       if (material === fir.material || material === fir.meshMaterial) code = drivingCombined.select(CONIFER_LAYER, code);
@@ -1525,20 +1533,23 @@ export function makeTraceLighting(renderer, scene, camera, landscape, requestFra
         });
       });
       result.assign(applyLightingStops(base.rgb, estimate, landscape.traceMotion));
-      If(drivingCombined.and(treeReceiver(surface, pigment.a, motion, CONIFER_LAYER)), () => {
+      const leaf = treeReceiver(surface, pigment.a, motion, BROADLEAF_LAYER).toVar();
+      const fir = treeReceiver(surface, pigment.a, motion, CONIFER_LAYER);
+      const bark = treeReceiver(surface, pigment.a, motion, BARK_LAYER).toVar();
+      If(drivingCombined.and(fir.or(leaf).or(bark)), () => {
         const point = viewToWorld.mul(vec4(view, 1)).xyz.sub(center).toVar();
         const normal = decodeNormal(surface.xy).toVar();
         const { paint, indirect } = unpackDiffuse(pigment.rgb, base.rgb, bool(false));
         const eye = viewToWorld.mul(vec4(view, 0)).xyz.normalize();
-        const light = firIndirect(point, normal, eye, paint, indirect, motion.z, groundRGB, skyRGB, voxels.crownCone)
+        const light = treeIndirect(point, normal, eye, paint, indirect, motion.z, groundRGB, skyRGB, voxels.crownCone, leaf)
           .mul(traceCoverage(point, landscape), landscape.traceEnabled);
         const occlusion = (local, n, direction) => voxels.crownCone(local, direction).a;
         const air = traceAir(landscape, view, viewToWorld, sunRGB, occlusion, phase, beamQuery, skyRGB,
-          voxels.crownCone, sunDepth, rear, fromCar, int(4)).context({ firAir: true }).toVar();
+          voxels.crownCone, sunDepth, rear, fromCar, int(4)).context({ treeAir: true }).toVar();
         result.assign(base.rgb.add(light).mul(air.a).add(air.rgb).clamp(0, 65504));
       });
       // The bark prior starts at four metres. Closer pixels keep the traced value.
-      If(drivingCombined.and(treeReceiver(surface, pigment.a, motion, BARK_LAYER)).and(view.z.lessThan(-4)), () => {
+      If(drivingCombined.and(bark).and(view.z.lessThan(-4)), () => {
         const position = viewToWorld.mul(vec4(view, 1)).xyz;
         const sky = landscape.canopy.ambientAt(position.xz);
         const { paint, indirect } = unpackDiffuse(pigment.rgb, base.rgb, bool(false));

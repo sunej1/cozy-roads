@@ -337,9 +337,9 @@ export function traceAir(landscape, view, viewToWorld, sunRGB, sunOcclusion, rot
           const incoming = vec3(0).toVar();
           for (const dir of [axis, axis.negate()]) {
             const hit = probe(local, dir, 0.48, 42, false).mul(coverage).toVar();
-            // The full-resolution fir pass already binds the surface guides.
+            // The full-resolution tree pass already binds the surface guides.
             // Reuse the diffuse sky for fog to stay within 16 sampled textures.
-            const sky = context.firAir ? skyRGB : landscape.skyProbe.sample(dir, 3);
+            const sky = context.treeAir ? skyRGB : landscape.skyProbe.sample(dir, 3);
             incoming.addAssign(hit.rgb.add(sky.mul(hit.a.oneMinus(), 0.48)));
           }
           extra.addAssign(incoming.mul(weight, mist.div(density.max(0.0001)), 0.365));
