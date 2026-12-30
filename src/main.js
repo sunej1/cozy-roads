@@ -3,6 +3,7 @@ import { back, bindMenu, failed, loading, openPage, menuMode, reducedMotion, tra
 import { loadLandscapeAssets } from './assets.js';
 import { loadVehicles } from './car.js';
 import { daylight, seasons } from './climate.js';
+import { ChaseMotion } from './chase-camera.js';
 import { moveFreecam } from './freecam.js';
 import { driverEye } from './forest.js';
 import { woodsDensity } from './aspen-woods.js';
@@ -43,6 +44,7 @@ let lookYaw = 0, lookPitch = 0, lastLookTime = 0;
 const recent = new RecentFrames();
 const resolutionBudget = new ResolutionBudget();
 const cameraTarget = new THREE.Vector3();
+const chaseMotion = new ChaseMotion();
 const chasePosition = new THREE.Vector3();
 const orbitPivot = new THREE.Vector3();
 const orbit = new THREE.Spherical();
@@ -162,6 +164,7 @@ function startDrive(useAuto, restart = false) {
     landscape.seasonalGround.clear();
     wheelTurn = 0;
   }
+  if (restart || useAuto !== automatic) chaseMotion.reset();
   if (useAuto) { car.parkedBrake = false; joinRoad(car, world); }
   landscape.update(car, low, true);
   automatic = useAuto;
@@ -171,6 +174,7 @@ function startDrive(useAuto, restart = false) {
 }
 
 function toggleFreecam() {
+  chaseMotion.reset();
   if (freecam) {
     freecam = null;
     landscape.update(car, low, true);
@@ -206,6 +210,7 @@ function readInput() {
 
 function chooseVehicle(value, persist = true) {
   const id = vehicleId(value);
+  chaseMotion.reset();
   selectedVehicle = id;
   ui.vehicle.value = id;
   ui['vehicle-description'].textContent = VEHICLES[id].description;
@@ -254,11 +259,17 @@ function startCameraMove() {
   needsRender = true;
 }
 
+function chaseZoom() {
+  return camera.aspect < 1 ? 1.06 : 1.10;
+}
+
 function composeCamera() {
   const page = ui.intro.dataset.page;
   const garage = inLiveGarage();
   const wide = page === 'world';
-  let zoom = 1;
+  // Narrow only the chase lens. Garage shots and free flight keep their own framing.
+  const chase = !freecam && (mode === 'driving' || mode === 'paused');
+  let zoom = chase ? chaseZoom() : 1;
   if (mode === 'ready' || garage) {
     const portrait = camera.aspect <= .95;
     const shot = page === 'home' && filmShots[ui.intro.dataset.shot || 'road'];
@@ -346,19 +357,27 @@ function poseScene(blend) {
   }
 
   const y = model.root.position.y;
-  const chaseBack = 6.15;
-  const chaseHeight = 2.10;
   if (mode === 'ready') {
     composeCamera();
     return;
   }
+  const benchmarkView = mode === 'benchmark';
+  const surge = benchmarkView ? 0 : chaseMotion.surge;
+  const turn = benchmarkView ? 0 : chaseMotion.turn;
+  // Give long rear overhangs and narrow screens enough room even under braking.
+  const rear = model.bounds.max.z;
+  const tall = Math.max(0, model.bounds.max.y - 1.55);
+  const portraitFit = model.bounds.max.x / (.64 * camera.aspect);
+  const distance = Math.max(5.75 + .34 * tall, rear + portraitFit);
+  const chaseBack = benchmarkView ? 6.15 : distance + .29 * surge;
+  const chaseHeight = benchmarkView ? 2.10 : 1.99 + tall * 1.12 - .065 * surge;
+  const shoulder = benchmarkView ? .40 : (.40 - .42 * turn) * Math.min(1, camera.aspect);
   if (automatic) {
     const lookAhead = 17;
-    desiredCamera.set(world.centerX(s - chaseBack) + LANE_CENTER + .40, y + chaseHeight, -s + chaseBack);
+    desiredCamera.set(world.centerX(s - chaseBack) + LANE_CENTER + shoulder, y + chaseHeight, -s + chaseBack);
     desiredTarget.set(world.centerX(s + lookAhead) + LANE_CENTER,
-      world.roadHeight(s + lookAhead) + 1.55, -s - lookAhead);
+      world.roadHeight(s + lookAhead) + (benchmarkView ? 1.55 : -.28), -s - lookAhead);
   } else {
-    const shoulder = 0.40;
     const cameraX = x - forwardX * chaseBack + forwardS * shoulder;
     const cameraS = s - forwardS * chaseBack - forwardX * shoulder;
     let cameraY = Math.max(y + chaseHeight, height(cameraS, cameraX) + 1.7);
@@ -372,10 +391,20 @@ function poseScene(blend) {
     const targetS = s + forwardS * ahead;
     const groundAhead = height(targetS, targetX);
     desiredCamera.set(cameraX, cameraY, -cameraS);
-    const aim = y + 1.8 + clamp(groundAhead - y, -3, 5) * .38;
+    const aim = y - .22 + clamp(groundAhead - y, -3, 5) * .38;
     const roofAngle = Math.atan2(roof - cameraY, chaseBack);
     const framed = cameraY + (chaseBack + ahead) * Math.tan(roofAngle + .17);
     desiredTarget.set(targetX, Math.min(aim, framed), -targetS);
+  }
+  if (!benchmarkView) {
+    // Keep the rear bumper inside the lower edge over crests and under braking.
+    // Limit the desired aim before smoothing, so bumps cannot snap the view.
+    const bumperY = y + .16 - Math.sin(pitch) * rear;
+    const down = Math.atan2(desiredCamera.y - bumperY, chaseBack - rear);
+    const halfFov = Math.atan(Math.tan(camera.fov * Math.PI / 360) / chaseZoom());
+    const reach = Math.hypot(desiredCamera.x - desiredTarget.x, desiredCamera.z - desiredTarget.z);
+    const limit = desiredCamera.y + reach * Math.tan(halfFov - .045 - down);
+    desiredTarget.y = Math.min(desiredTarget.y, limit);
   }
   // Carry the chase rig with the car so uneven frame intervals cannot pump its following distance.
   if (blend < 1) {
@@ -411,6 +440,10 @@ function poseScene(blend) {
     }
     camera.lookAt(orbitPivot);
     camera.rotateX(framingPitch);
+    // Look through the bend with less than a degree of bank. Yield to manual orbit.
+    const follow = clamp(1 - Math.hypot(lookYaw, lookPitch), 0, 1);
+    camera.rotateY(-.037 * turn * follow);
+    camera.rotateZ(-.014 * turn * follow);
   }
   composeCamera();
 }
@@ -742,10 +775,13 @@ function advance(seconds) {
       // the rescue frame can force a second resize moments later.
       traceLighting?.resetHistory({ keepInputScale: true, waterReturn: true });
       if (useCinematic) cinematic.resetHistory();
+      chaseMotion.reset();
       Object.assign(previousPose, car, { wheelTurn });
       poseScene(1);
       recoveryMessageUntil = performance.now() + 3000;
       nextUi = 0;
+    } else if (mode === 'driving' && !reducedMotion.matches) {
+      chaseMotion.step(previousPose, car, STEP);
     }
     wheelTurn += car.speed * STEP / VEHICLES[selectedVehicle].radius;
     accumulator -= STEP;
@@ -970,6 +1006,7 @@ function bindControls() {
     } else startCameraMove();
   });
   reducedMotion.addEventListener('change', () => {
+    chaseMotion.reset();
     cameraMove = null;
     needsRender = true;
   });
