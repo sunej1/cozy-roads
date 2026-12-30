@@ -368,15 +368,15 @@ function poseScene(blend) {
   const rear = model.bounds.max.z;
   const tall = Math.max(0, model.bounds.max.y - 1.55);
   const portraitFit = model.bounds.max.x / (.64 * camera.aspect);
-  const distance = Math.max(5.75 + .34 * tall, rear + portraitFit);
+  const distance = Math.max(5.98 + .34 * tall, rear + portraitFit + .23);
   const chaseBack = benchmarkView ? 6.15 : distance + .29 * surge;
-  const chaseHeight = benchmarkView ? 2.10 : 1.99 + tall * 1.12 - .065 * surge;
+  const chaseHeight = benchmarkView ? 2.10 : 1.81 + tall * 1.24 - .065 * surge;
   const shoulder = benchmarkView ? .40 : (.40 - .42 * turn) * Math.min(1, camera.aspect);
   if (automatic) {
     const lookAhead = 17;
     desiredCamera.set(world.centerX(s - chaseBack) + LANE_CENTER + shoulder, y + chaseHeight, -s + chaseBack);
     desiredTarget.set(world.centerX(s + lookAhead) + LANE_CENTER,
-      world.roadHeight(s + lookAhead) + (benchmarkView ? 1.55 : -.28), -s - lookAhead);
+      world.roadHeight(s + lookAhead) + (benchmarkView ? 1.55 : .09), -s - lookAhead);
   } else {
     const cameraX = x - forwardX * chaseBack + forwardS * shoulder;
     const cameraS = s - forwardS * chaseBack - forwardX * shoulder;
@@ -391,7 +391,7 @@ function poseScene(blend) {
     const targetS = s + forwardS * ahead;
     const groundAhead = height(targetS, targetX);
     desiredCamera.set(cameraX, cameraY, -cameraS);
-    const aim = y - .22 + clamp(groundAhead - y, -3, 5) * .38;
+    const aim = y + .15 + clamp(groundAhead - y, -3, 5) * .38;
     const roofAngle = Math.atan2(roof - cameraY, chaseBack);
     const framed = cameraY + (chaseBack + ahead) * Math.tan(roofAngle + .17);
     desiredTarget.set(targetX, Math.min(aim, framed), -targetS);
