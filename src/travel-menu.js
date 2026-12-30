@@ -1,4 +1,4 @@
-import { VEHICLES } from './vehicles.js';
+import { GARAGE_ORDER as vehicles, VEHICLES } from './vehicles.js';
 
 const byId = id => document.getElementById(id);
 const intro = byId('intro');
@@ -6,7 +6,6 @@ const sheet = intro.querySelector('.sheet');
 const nav = byId('stops');
 const stops = [...nav.querySelectorAll('button')];
 const pages = ['world','garage','settings','controls','performance'];
-const vehicles = ['wagon','retro','hyper','930','gt3rs','trail'];
 const title = name => name[0].toUpperCase() + name.slice(1);
 const flags = ['haze','rain','fog','lighting','hud','show-fps'];
 const instructions = {
@@ -140,6 +139,7 @@ export function openPage(page) {
     byId('page-name').textContent = page === 'performance' ? 'Advanced' : title(page);
     sheet.scrollTop = 0;
     byId('back').focus({ preventScroll:true });
+    if (page === 'garage') byId('models').querySelector('[aria-pressed=true]').scrollIntoView({ block:'nearest' });
   }
 }
 export function back() {
@@ -164,9 +164,7 @@ export function menuMode(mode, place) {
   openPage('home');
 }
 function identifyCar(id) {
-  const index = String(vehicles.indexOf(id)+1).padStart(2,'0');
   byId('model-name').textContent = byId('vehicle').textContent = VEHICLES[id].name;
-  byId('number').textContent = index + ' / 06';
 }
 function manual() {
   const page = byId('manual').value;
@@ -181,14 +179,25 @@ export function bindMenu(ui, station) {
   choices('time', ['dawn','day','dusk','night'], ui.time.value);
   choices('manual', Object.keys(instructions), 'driving', v => v === 'freecam' ? 'Freecam' : title(v)).onchange = manual;
   manual();
-  const models = choices('models', vehicles, ui.vehicle.value, id => String(vehicles.indexOf(id)+1).padStart(2,'0'));
+  const models = choices('models', vehicles, ui.vehicle.value, id => VEHICLES[id].name);
   for (const button of models.children) {
-    button.setAttribute('aria-label', VEHICLES[button.value].name);
-    button.title = VEHICLES[button.value].name;
+    const id = button.value;
+    const car = VEHICLES[id];
+    const image = new Image();
+    image.alt = '';
+    image.src = new URL(`../assets/vehicles/previews/${id}.webp`, import.meta.url).href;
+    const label = document.createElement('span');
+    label.textContent = car.shortName ?? car.name;
+    const type = document.createElement('small');
+    type.textContent = car.description.split(' · ')[0];
+    label.append(type);
+    button.replaceChildren(image, label);
+    button.setAttribute('aria-label', car.name);
   }
   models.onchange = () => {
     change(ui.vehicle, models.value);
     identifyCar(models.value);
+    models.querySelector('[aria-pressed=true]').scrollIntoView({ block:'nearest' });
   };
   function browse(step) {
     change(models, vehicles[(vehicles.indexOf(models.value)+step+vehicles.length)%vehicles.length]);
@@ -255,7 +264,11 @@ export function bindMenu(ui, station) {
     stops[(stops.indexOf(document.activeElement) + step + stops.length) % stops.length].focus();
   };
   intro.addEventListener('keydown', event => {
-    if (intro.dataset.page !== 'garage') return;
-    if (event.key === 'ArrowRight' || event.key === 'ArrowLeft') browse(event.key === 'ArrowRight'?1:-1);
+    if (intro.dataset.page !== 'garage' || event.altKey || event.metaKey || event.ctrlKey) return;
+    const step = { ArrowLeft:-1, ArrowRight:1, ArrowUp:-2, ArrowDown:2 }[event.key];
+    if (!step) return;
+    event.preventDefault();
+    browse(step);
+    models.querySelector('[aria-pressed=true]').focus({ preventScroll:true });
   });
 }

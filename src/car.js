@@ -8,13 +8,21 @@ import turbo from '../assets/vehicles/930.glb?url';
 import gt3rs from '../assets/vehicles/gt3rs.glb?url';
 import wagon from '../assets/vehicles/wagon.glb?url';
 import retro from '../assets/vehicles/coupe.glb?url';
+import camper from '../assets/vehicles/camper.glb?url';
+import hatch from '../assets/vehicles/hatch.glb?url';
+import roadster from '../assets/vehicles/roadster.glb?url';
+import pickup from '../assets/vehicles/pickup.glb?url';
 import hyper from '../assets/vehicles/hyper.glb?url';
 import trail from '../assets/vehicles/offroad.glb?url';
 
 // The imported emissive maps differ by over an order of magnitude. Reference
 // values are the 90th percentile of nonzero red at lamp triangle centroids
 // with emissiveIntensity = 4. Keep the lens texture and normalize its gain.
-const brakeReference = { wagon: 0.2123, retro: 0.1822, hyper: 2.08, trail: 0.6652, 930: 1.341, gt3rs: 2.8 };
+const brakeReference = {
+  wagon: 0.2123, retro: 0.1822, trail: 0.6652, 930: 1.341, gt3rs: 2.8,
+  // The five original models share a solid red emitter of 0.55 at unit intensity.
+  camper: 2.2, hatch: 2.2, roadster: 2.2, pickup: 2.2, hyper: 2.2,
+};
 
 // Right-hand centres in chassis metres, from projected front triangles
 // weighted by the neutral part of the lens map. The opposite side mirrors X.
@@ -24,13 +32,17 @@ const optics = {
   retro: ['Optics', 0.442, 0.648, -2.079],
   trail: ['Optics', 0.531, 0.893, -1.618],
   930: ['930_lights', 0.640, 0.631, -1.753],
-  hyper: ['Light_White', 0.366, 0.403, -2.047],
+  camper: ['Optics', 0.552, 0.738, -2.247],
+  hatch: ['Optics', 0.467, 0.548, -1.771],
+  roadster: ['Optics', 0.569, 0.571, -2.087],
+  pickup: ['Optics', 0.625, 0.765, -2.422],
+  hyper: ['Optics', 0.731, 0.600, -2.049],
   gt3rs: ['Material_Headlight_Emissive', 0.700, 0.725, -1.671],
 };
 
 export async function loadVehicles(track = promise => promise) {
   const loader = new GLTFLoader().setMeshoptDecoder(MeshoptDecoder);
-  const urls = { wagon, retro, hyper, trail, 930: turbo, gt3rs };
+  const urls = { wagon, retro, hyper, trail, 930: turbo, gt3rs, camper, hatch, roadster, pickup };
   const cars = await Promise.all(Object.values(urls).map(url => track(loader.loadAsync(url))));
   return new Map(Object.keys(urls).map((id, i) => {
     const root = cars[i].scene;
@@ -85,7 +97,7 @@ function makeVehicle(root, reference, [lensName, ...center]) {
     }
   });
   const bounds = new THREE.Box3().setFromObject(root, true);
-  const { x: width, y: height, z: length } = bounds.getSize(new THREE.Vector3());
+  const { x: width, z: length } = bounds.getSize(new THREE.Vector3());
   const shadowMaterial = new THREE.MeshBasicNodeMaterial({ transparent: true, depthWrite: false, fog: false });
   const distance = uv().sub(0.5).abs().mul(2);
   shadowMaterial.colorNode = vec3(0.019, 0.025, 0.021);
@@ -97,7 +109,8 @@ function makeVehicle(root, reference, [lensName, ...center]) {
   root.rotation.order = 'YXZ';
   return {
     root, bounds, lensCenter, plate: rearPlate(root),
-    lampMount: new THREE.Vector3(width * 0.36, bounds.min.y + height * 0.48, bounds.min.z + 0.17),
+    // Roof luggage changes the silhouette but the lamps stay at lens height.
+    lampMount: new THREE.Vector3(width * 0.36, lensCenter.y, bounds.min.z + 0.17),
     rearMount: new THREE.Vector3(rearBounds.max.x * 0.83, (rearBounds.max.y + rearBounds.min.y) * 0.5, rearBounds.max.z),
     get rearPower() { return rearPower; },
     tires,

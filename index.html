@@ -65,12 +65,13 @@
           </section>
           <section id="garage" hidden>
             <div class="panel">
-              <div class="browse"><button id="prev" aria-label="Previous vehicle">←</button>
-                <div aria-live="polite"><small id="number"></small><strong id="vehicle"></strong></div>
+              <div id="models" role="group" aria-label="Choose a car"></div>
+              <div class="browse">
+                <strong id="vehicle" aria-live="polite"></strong>
+                <button id="prev" aria-label="Previous vehicle">←</button>
                 <button id="next" aria-label="Next vehicle">→</button>
               </div>
               <p id="vehicle-description"></p>
-              <div class="choices" id="models"></div>
             </div>
           </section>
           <section id="settings" hidden>

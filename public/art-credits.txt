@@ -5,13 +5,14 @@ Wayfarer, Redline 92 and Ridgeline 4×4
 https://sketchfab.com/3d-models/generic-passenger-car-pack-20f9af9b8a404d5cb022ac6fe87f21f5
 Distributed by TUM-VT: https://github.com/TUM-VT/Sumonity-PassengerCars
 Adapted to glTF with revised paint, glass, registration plates, wheel pivots and brake lights.
-
-Vela
-“Hypercar” from Collect Cars by drcollect, CC BY 4.0.
-https://github.com/drcollect/collect-cars
-Simplified geometry, revised finish, registration plate, wheel pivots and brake lights.
+Cozy Roads added the wagon's wooden trim and luggage, the coupe's stripes and louvers,
+and the 4×4's roof basket, camping gear and illustrated spare cover.
+Further changes include wheel hardware, body trim, reflectors and lamp guards.
 
 The attribution license for these cars is https://creativecommons.org/licenses/by/4.0/
+
+Driftwood, Mochi, Timber, Bayside and Solstice
+Original models created for Cozy Roads.
 
 Outdoor reflections, asphalt and mossy boulders
 Poly Haven, CC0. The panorama was resized for vehicle reflections.
@@ -54,6 +55,9 @@ https://github.com/gioeledallapozza/porsche-gt3rs-configurator
 
 Cozy Roads adaptations of both models include geometry simplification, compressed textures,
 revised paint and lighting materials, wheel alignment, steering pivots and working brake lamps.
+Cozy Roads gave the Turbo an ivory finish and smoothed its door shading. The GT3 RS
+has gold stripes and matching wheel and trim finishes. Both cars have additional wheel
+and body details, including a rear wiper on the Turbo and revised door graphics on the GT3 RS.
 License: https://creativecommons.org/licenses/by/4.0/
 
 Moon

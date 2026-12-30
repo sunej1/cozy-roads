@@ -38,7 +38,7 @@ h1 { pointer-events:none }
 
 #loading { right:var(--pad); bottom:10%; display:grid; gap:14px }
 #stage { font:500 clamp(21px,2.4vw,38px)/1.1 var(--display) }
-#progress,small,.caption span,#seed,#number { font-size:13px; letter-spacing:.045em }
+#progress,small,.caption span,#seed { font-size:13px; letter-spacing:.045em }
 .track { width:100%; display:flex; gap:5px }
 .track i { flex:1; height:3px; background:var(--rule) }
 .track .done { background:var(--paper) }
@@ -96,10 +96,25 @@ h3 { color:var(--muted); font:600 15px/1.1 var(--display); letter-spacing:.15em;
 #time button:nth-child(3)::before { transform:translateY(-38px); background:#f87454 }
 #time button:last-child::before { background:#14151b; box-shadow:inset -7px 0 var(--paper) }
 #time [aria-pressed=true]::before { outline:1px solid var(--paper); outline-offset:3px }
-.browse { text-align:center; border-block:1px solid var(--rule); padding:24px 0 }
-#vehicle { display:block; font:600 clamp(23px,2.5vw,42px)/1.1 var(--display); margin-top:5px }
-#vehicle-description { color:var(--muted); margin:22px 0; min-height:3em }
-#models button { min-height:48px }
+#intro[data-page="garage"] header { margin-bottom:clamp(10px,2.2vh,30px) }
+#models {
+  display:grid; grid-template-columns:repeat(2,minmax(0,1fr)); gap:6px;
+  max-height:48vh; overflow-y:auto; scrollbar-width:thin; overscroll-behavior:contain;
+}
+#models button {
+  display:flex; align-items:center; text-align:left; gap:5%; padding:4px 5% 4px 3%;
+  height:clamp(56px,8.8vh,92px); background:#fff9ed10; border:1px solid #fff9ed1c;
+  font-size:clamp(14px,1.22vw,19px);
+}
+#models img { width:42%; height:100%; object-fit:contain; filter:drop-shadow(0 3px 3px #0008) }
+#models small { display:block; color:var(--muted); font-size:.76em; margin-top:.28em; letter-spacing:0 }
+#models button:hover { background:#fff9ed26 }
+#models button[aria-pressed=true] { color:var(--paper); background:#edb87330; border-color:var(--red); box-shadow:inset 3px 0 var(--red) }
+#models button[aria-pressed=true] small { color:#ffdaa0 }
+#models button:focus-visible { outline-offset:-4px }
+.browse { margin-top:clamp(10px,2vh,28px); border-top:1px solid var(--rule); padding-top:clamp(8px,1.6vh,24px) }
+#vehicle { flex:1; font:500 clamp(19px,1.85vw,32px)/1.1 var(--display); letter-spacing:-.025em }
+#vehicle-description { color:var(--muted); font-size:clamp(14px,1.1vw,18px); margin-top:7px; min-height:2.7em }
 #manual { margin-bottom:18px }
 #instructions b { flex:0 0 31%; font:500 16px var(--display) }
 #instructions span { text-align:right; font-size:14px; color:var(--muted) }
@@ -159,7 +174,7 @@ select { max-width:55%; color:var(--paper); border:1px solid var(--rule); backgr
   .actions { margin-top:15px; padding-top:12px }
   .row { min-height:46px }
   #time button { padding-top:42px }
-  #vehicle-description { margin:14px 0 }
+
   #intro:is([data-page="controls"],[data-page="settings"],[data-page="performance"]) .sheet { max-height:90%; background:#101012e6; padding-inline:12px }
   .sheet button,.sheet a { font-size:14px }
   .sheet button[role=switch] { min-width:3.6em }
@@ -220,4 +235,29 @@ h2 { font-family:var(--serif); text-transform:lowercase }
   #intro .extras { bottom:0; left:50%; transform:translateX(-50%); white-space:nowrap }
   #intro .signature { display:none }
   #intro .caption { top:auto; bottom:7%; width:100%; right:0; justify-content:center }
+}
+
+@media (min-aspect-ratio:19/20) and (max-width:1120px) {
+  #intro[data-page="garage"] .sheet { left:3vw; width:44vw }
+  #models button { font-size:13px; gap:3% }
+}
+@media (max-aspect-ratio:19/20), (max-height:620px), (max-width:830px) {
+  #models small { display:none }
+  #models button { height:clamp(45px,6.5vh,60px); font-size:clamp(12px,3.35vw,15px); padding-inline:4px; gap:3% }
+  #models { gap:4px }
+  #vehicle { font-size:18px }
+  #vehicle-description { font-size:13px; margin-top:4px }
+  #garage :is(#next,#prev) { height:36px; min-height:36px; width:39px; padding:0 }
+  #intro[data-page="garage"] .sheet { padding-block:8px }
+  #intro[data-page="garage"] header { margin-bottom:8px }
+  .browse { padding-top:7px; margin-top:8px }
+}
+@media (max-aspect-ratio:19/20) {
+  #intro[data-page="garage"] .sheet { left:1%; width:98%; padding-inline:3vw }
+  #intro[data-page="garage"] { background:linear-gradient(transparent 25%,#100f12ed 45%,#100f12fa 78%) }
+  #models { max-height:calc(58vh - 178px); min-height:96px }
+}
+@media (min-aspect-ratio:19/20) and (max-height:620px) {
+  #models { max-height:calc(87vh - 159px); min-height:92px }
+  #intro[data-page="garage"] h2 { font-size:34px }
 }

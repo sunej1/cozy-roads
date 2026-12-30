@@ -4317,15 +4317,17 @@ async function checkCloudCover(renderer) {
 }
 
 async function checkMirrors() {
-  const mounts = { wagon: 140, retro: 144, trail: 277, 930: 124, gt3rs: 172 };
+  const mounts = {
+    wagon: 140, retro: 144, trail: 277, 930: 124, gt3rs: 172,
+    camper: 278, hatch: 133, roadster: 125, pickup: 251, hyper: 157,
+  };
   const vehicles = await loadVehicles();
   for (const [id, { root, plate }] of vehicles) {
-    if (Math.abs(plate.x - (id==='trail' ? -0.48 : 0))>0.005 || plate.z < 0.39 || plate.z > 0.51 ||
+    if (Math.abs(plate.x - (id==='trail' ? -0.517 : 0))>0.005 || plate.z < 0.39 || plate.z > 0.51 ||
         plate.w < 0.10 || plate.w > 0.18) throw new Error('Rear plate fit ' + id + ' ' + plate.toArray());
     const pair = root.children.find(m => m.material?.name === 'Wing mirrors');
-    if (id === 'hyper' && !pair) continue;
     if (!pair || !mounts[id]) throw new Error('Unexpected mirror layout ' + id);
-    const { position, normal } = pair.geometry.attributes;
+    const { position, normal } = (pair.geometry.index ? pair.geometry.toNonIndexed() : pair.geometry).attributes;
     const areas = [0,0];
     const v = i => new Vector3().fromBufferAttribute(position, i);
     for (let i = 0; i < position.count; i += 3) {

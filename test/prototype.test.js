@@ -9,7 +9,7 @@ import { updateOutcrops } from '../src/outcrops.js';
 import { WorldView, puddleGeometry, roadGeometry } from '../src/world-view.js';
 import { Box3, DynamicDrawUsage, Frustum, OrthographicCamera, Scene } from 'three/webgpu';
 import { coveredStrips, Horizon, mountainPage } from '../src/horizon.js';
-import { VEHICLES, vehicleId } from '../src/vehicles.js';
+import { GARAGE_ORDER, VEHICLES, vehicleId } from '../src/vehicles.js';
 import { DrivingInputBudget, RecentFrames, ResolutionBudget, summarize, PacingTrial } from '../src/timing.js';
 
 const raster = readFileSync(new URL('../assets/shuksan.u16', import.meta.url));
@@ -830,8 +830,12 @@ test('distant shadow rebuilds stay bounded during a drive and restart after a re
   assert.equal(count(next), 0);
 });
 
-test('every garage model ships with four wheel pivots on the correct axles and brake lights', () => {
-  for (const name of ['wagon', 'coupe', 'hyper', 'offroad', '930', 'gt3rs']) {
+test('the garage lists every vehicle once with a preview, matching axles and brake lights', () => {
+  assert.deepEqual([...GARAGE_ORDER].sort(), Object.keys(VEHICLES).sort());
+  for (const id of GARAGE_ORDER) {
+    const preview = readFileSync(new URL('../assets/vehicles/previews/' + id + '.webp', import.meta.url));
+    assert.equal(preview.toString('ascii', 8, 12), 'WEBP', id);
+    const name = ({ retro: 'coupe', trail: 'offroad' })[id] ?? id;
     const bytes = readFileSync(new URL('../assets/vehicles/' + name + '.glb', import.meta.url));
     const json = JSON.parse(bytes.toString('utf8', 20, 20 + bytes.readUInt32LE(12)));
     const roots = json.scenes[json.scene].nodes.map(index => json.nodes[index]);
@@ -840,7 +844,11 @@ test('every garage model ships with four wheel pivots on the correct axles and b
         const wheel = roots.find(node => node.name === 'wheel_' + axle + side);
         assert.ok(wheel?.children?.length, name);
         const z = wheel.translation?.[2] ?? wheel.matrix[14];
-        assert.ok(z * (axle === 'f' ? -1 : 1) > 0, name);
+        const expected = VEHICLES[id].wheelbase * (axle === 'f' ? -0.5 : 0.5);
+        assert.ok(Math.abs(z - expected) < 0.001, name);
+        if (id === 'hyper' || id === 'roadster') {
+          assert.ok(wheel.children.some(i => json.nodes[i].name === 'caliper'), name);
+        }
       }
     }
     assert.ok(json.materials.some(m => ['RearLamps', 'Light_Red'].includes(m.name) && m.emissiveFactor[0] > 0), name);

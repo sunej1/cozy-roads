@@ -262,7 +262,7 @@ function composeCamera() {
   if (mode === 'ready' || garage) {
     const portrait = camera.aspect <= .95;
     const shot = page === 'home' && filmShots[ui.intro.dataset.shot || 'road'];
-    const angle = car.heading + (shot ? shot[0] : garage ? 1.28 : wide ? .40 : .70);
+    const angle = car.heading + (shot ? shot[0] : garage ? 1.04 : wide ? .40 : .70);
     // Keep the camera on the road side of the guardrail. Widen the lens
     // instead of backing through the rail on narrow screens and longer cars.
     const length = model.bounds.max.z - model.bounds.min.z;
@@ -270,14 +270,14 @@ function composeCamera() {
     const frameAspect = portrait ? .7 : 1.55;
     const fit = wide ? 1 : clamp(4.3 / length, .83, 1);
     // Hold the lens still while stepping between short and long bodies.
-    zoom = (garage ? .86 : fit) * Math.min(1, camera.aspect / frameAspect);
+    zoom = (garage ? .83 : fit) * Math.min(1, camera.aspect / frameAspect);
     const x = car.x - Math.sin(angle)*radius;
     const s = car.s - Math.cos(angle)*radius;
-    const lift = shot ? shot[2] : wide ? 2.7 : garage ? .94 : 1.18;
+    const lift = shot ? shot[2] : wide ? 2.7 : garage ? 1.62 : 1.18;
     const y = Math.max(model.root.position.y + lift, height(s,x) + lift, world.waterLevel(s,x) + .55);
     camera.position.set(x, y, -s);
     shotTarget.copy(model.root.position);
-    shotTarget.y += shot ? shot[3] : garage ? .72 : .82;
+    shotTarget.y += shot ? shot[3] : garage ? model.bounds.max.y * .48 : .82;
     if (shot === filmShots.wheel) {
       shotTarget.x -= Math.sin(car.heading) * length * .29;
       shotTarget.z += Math.cos(car.heading) * length * .29;

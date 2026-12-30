@@ -2,7 +2,7 @@ import { BufferGeometry, Float32BufferAttribute, Matrix4, Mesh, MeshStandardMate
 
 // In these assets the reflective inserts share a material with unrelated
 // trim. Measured centre (metres) and inward tilt of each mirrored pair.
-// The Vela has no exterior mirror inserts.
+// Models with dedicated mirror materials need no conversion.
 const mounts = {
   wagon: ['Body', 0.865, 0.941, -0.504, 0.376, -0.012],
   retro: ['Body', 0.935, 0.947, -0.412, 0.377, 0],
