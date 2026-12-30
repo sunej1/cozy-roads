@@ -1,5 +1,5 @@
 import * as THREE from 'three/webgpu';
-import './style.css';
+import { back, bindMenu, failed, loading, openPage, menuMode, reducedMotion, trackAsset } from './travel-menu.js';
 import { loadLandscapeAssets } from './assets.js';
 import { loadVehicles } from './car.js';
 import { daylight, seasons } from './climate.js';
@@ -18,9 +18,9 @@ const element = id => document.getElementById(id);
 const canvas = element('view');
 let world;
 const ui = Object.fromEntries([
-  'intro', 'intro-title', 'intro-description', 'start', 'auto', 'restart', 'new-world', 'pause', 'vehicle', 'vehicle-description',
-  'performance-toggle', 'performance', 'quality', 'lighting', 'upscaling', 'framegen', 'generation-status', 'look', 'season', 'time', 'haze', 'fog', 'rain', 'resolution', 'fps', 'median', 'p95',
-  'freecam', 'flight-touch', 'flight-hint', 'graph', 'benchmark-status', 'benchmark', 'export', 'distance', 'biome', 'surface', 'seed', 'reverse', 'parking', 'speed', 'touch',
+  'intro', 'start', 'auto', 'restart', 'new-world', 'pause', 'vehicle', 'vehicle-description',
+  'performance', 'quality', 'lighting', 'upscaling', 'framegen', 'generation-status', 'look', 'season', 'time', 'haze', 'fog', 'rain', 'resolution', 'fps', 'median', 'p95',
+  'freecam', 'flight-touch', 'graph', 'benchmark-status', 'benchmark', 'export', 'distance', 'biome', 'surface', 'seed', 'reverse', 'parking', 'speed', 'touch',
 ].map(id => [id, element(id)]));
 const graph = ui.graph.getContext('2d');
 const keyMap = new Map(Object.entries({
@@ -54,7 +54,7 @@ const drawingBuffer = new THREE.Vector2();
 const inputKeys = Object.keys(input);
 const STEP = 1 / 120;
 let car;
-let selectedVehicle = vehicleId(new URLSearchParams(location.search).get('car'));
+let selectedVehicle = vehicleId(new URLSearchParams(location.search).get('car') ?? '930');
 let models;
 let mode = 'loading';
 let automatic = false;
@@ -88,6 +88,14 @@ function isMoving() {
   return mode === 'driving' || mode === 'benchmark';
 }
 
+function inLiveGarage() {
+  return !isMoving() && ui.intro.dataset.page === 'garage';
+}
+
+function menuFocus() {
+  return inLiveGarage() ? car : freecam ?? car;
+}
+
 function resetTime() {
   previousTime = null;
   accumulator = 0;
@@ -114,44 +122,40 @@ function setMode(next) {
   resetTime();
   clearInput();
   if (mode === 'driving') canvas.focus({ preventScroll: true });
-  lookYaw = lookPitch = 0;
-  ui.intro.hidden = isMoving();
+  if (mode === 'ready' || mode === 'benchmark') lookYaw = lookPitch = 0;
+  if (mode === 'driving') lastLookTime = performance.now();
+  cameraMove = null;
   ui.pause.hidden = !isMoving();
   ui.pause.textContent = mode === 'benchmark' ? 'Cancel run' : 'Pause';
   ui.freecam.hidden = mode === 'benchmark';
   ui.freecam.textContent = freecam ? 'Return to car' : 'Freecam';
   ui.touch.hidden = mode !== 'driving' || !!freecam;
   ui['flight-touch'].hidden = mode !== 'driving' || !freecam;
-  ui['flight-hint'].hidden = mode !== 'driving' || !freecam;
   document.body.classList.toggle('flying', !!freecam);
   ui['benchmark'].disabled = mode === 'benchmark';
-  ui.quality.disabled = mode === 'benchmark';
-  ui.lighting.disabled = mode === 'benchmark' || ui.lighting.options[1].disabled;
   showLightingMode();
   ui.start.disabled = false;
   ui.auto.disabled = false;
   ui.auto.hidden = !!freecam;
   ui.restart.hidden = mode !== 'paused';
   ui['new-world'].disabled = false;
-  ui.vehicle.disabled = false;
 
   if (mode === 'ready') {
-    ui['intro-title'].textContent = 'The Open Road';
-    ui['intro-description'].textContent = 'An endless drive through forests, river valleys, alpine lakes, and fjords.';
-    ui.start.textContent = 'Start drive';
+    ui.start.textContent = 'Drive';
     ui.auto.textContent = 'Auto-drive';
   } else if (mode === 'paused') {
-    ui['intro-title'].textContent = freecam ? 'Freecam paused' : 'Drive paused';
-    ui['intro-description'].textContent = freecam ? 'Your car is parked where you left it.' : automatic ? 'Auto-drive will pick up where you left off.' : 'WASD or arrow keys to drive.';
-    ui.start.textContent = freecam ? 'Resume freecam' : 'Resume drive';
+    ui.start.textContent = freecam ? 'Resume flight' : 'Resume';
     ui.auto.textContent = automatic ? 'Drive manually' : 'Auto-drive';
   }
+  menuMode(mode, locationName());
   updateHud();
 }
 
 function startDrive(useAuto, restart = false) {
+  const departing = mode === 'ready' && !restart;
   freecam = null;
   if (restart) {
+    lookYaw = lookPitch = 0;
     car = newCarState(world, spawnStation(location.search));
     landscape.tracks.reset();
     landscape.snow.clear();
@@ -162,6 +166,7 @@ function startDrive(useAuto, restart = false) {
   landscape.update(car, low, true);
   automatic = useAuto;
   setMode('driving');
+  if (departing) startCameraMove();
   poseScene(1);
 }
 
@@ -225,6 +230,81 @@ function chooseVehicle(value, persist = true) {
   }
 }
 
+// Capture the actual view so reversing a menu change never jumps to a preset.
+// Store position relative to the car so it can pull away during the handoff.
+let cameraMove = null;
+const shotTarget = new THREE.Vector3();
+const shotOrigin = new THREE.Vector3();
+// Azimuth, camera distance, height and aim height in metres.
+const filmShots = {
+  valley: [.27, 13, 3.4, 1.5],
+  window: [.92, 3.35, 1.52, 1.03],
+  wheel: [1.24, 2.12, .41, .49],
+  road: [.52, 8.4, 1.38, .95],
+};
+
+function startCameraMove() {
+  cameraMove = reducedMotion.matches ? null : {
+    duration: ui.intro.dataset.shot ? 3300 : 950,
+    offset: camera.position.clone().sub(model.root.position),
+    rotation: camera.quaternion.clone(),
+    zoom: camera.zoom,
+    started: performance.now(),
+  };
+  needsRender = true;
+}
+
+function composeCamera() {
+  const page = ui.intro.dataset.page;
+  const garage = inLiveGarage();
+  const wide = page === 'world';
+  let zoom = 1;
+  if (mode === 'ready' || garage) {
+    const portrait = camera.aspect <= .95;
+    const shot = page === 'home' && filmShots[ui.intro.dataset.shot || 'road'];
+    const angle = car.heading + (shot ? shot[0] : garage ? 1.28 : wide ? .40 : .70);
+    // Keep the camera on the road side of the guardrail. Widen the lens
+    // instead of backing through the rail on narrow screens and longer cars.
+    const length = model.bounds.max.z - model.bounds.min.z;
+    const radius = shot ? shot[1] : garage ? 6.05 : wide ? 8.6 : 5.85;
+    const frameAspect = portrait ? .7 : 1.55;
+    const fit = wide ? 1 : clamp(4.3 / length, .83, 1);
+    // Hold the lens still while stepping between short and long bodies.
+    zoom = (garage ? .86 : fit) * Math.min(1, camera.aspect / frameAspect);
+    const x = car.x - Math.sin(angle)*radius;
+    const s = car.s - Math.cos(angle)*radius;
+    const lift = shot ? shot[2] : wide ? 2.7 : garage ? .94 : 1.18;
+    const y = Math.max(model.root.position.y + lift, height(s,x) + lift, world.waterLevel(s,x) + .55);
+    camera.position.set(x, y, -s);
+    shotTarget.copy(model.root.position);
+    shotTarget.y += shot ? shot[3] : garage ? .72 : .82;
+    if (shot === filmShots.wheel) {
+      shotTarget.x -= Math.sin(car.heading) * length * .29;
+      shotTarget.z += Math.cos(car.heading) * length * .29;
+    }
+    camera.lookAt(shotTarget);
+    // Compose against the empty side of the frame, keeping the road on the left.
+    if (portrait) camera.rotateX(Math.atan((page === 'home' ? -.08 : -.31) / zoom));
+    else {
+      if (!shot) camera.rotateY(Math.atan(Math.min(camera.aspect / zoom, 2) * .175));
+      camera.rotateX(garage ? .015 : shot ? .035 : .10);
+    }
+  }
+  if (cameraMove) {
+    const t = clamp((performance.now() - cameraMove.started) / cameraMove.duration, 0, 1);
+    const remaining = 1 - t*t*(3-2*t);
+    shotOrigin.copy(model.root.position).add(cameraMove.offset);
+    camera.position.lerp(shotOrigin, remaining);
+    camera.quaternion.slerp(cameraMove.rotation, remaining);
+    zoom = mix(zoom, cameraMove.zoom, remaining);
+    if (t >= 1) cameraMove = null;
+  }
+  if (zoom !== camera.zoom) {
+    camera.zoom = zoom;
+    camera.updateProjectionMatrix();
+  }
+}
+
 function poseScene(blend) {
   const alpha = blend === 1 || !isMoving() ? 1 : clamp(accumulator / STEP, 0, 1);
   const x = mix(previousPose.x ?? car.x, car.x, alpha);
@@ -261,20 +341,22 @@ function poseScene(blend) {
     camera.position.set(freecam.x, freecam.y, -freecam.s);
     camera.rotation.set(freecam.pitch, -freecam.heading, 0, 'YXZ');
     driverEye.value.copy(camera.position);
+    composeCamera();
     return;
   }
 
   const y = model.root.position.y;
   const chaseBack = 6.15;
   const chaseHeight = 2.10;
-  if (mode === 'ready' || automatic) {
-    const intro = mode === 'ready';
-    const lookAhead = intro ? 34 : 17;
-    const back = intro ? 9.7 : chaseBack;
-    desiredCamera.set(world.centerX(s - back) + LANE_CENTER + (intro ? 3.15 : 0.40), y + (intro ? 3.52 : chaseHeight), -s + back);
-    const lake = intro && world.biomeAt(s).lake;
-    desiredTarget.set(world.centerX(s + lookAhead) + LANE_CENTER + (lake ? lake.side * 21 : 0),
-      world.roadHeight(s + lookAhead) + (intro ? 4.7 : 1.55), -s - lookAhead);
+  if (mode === 'ready') {
+    composeCamera();
+    return;
+  }
+  if (automatic) {
+    const lookAhead = 17;
+    desiredCamera.set(world.centerX(s - chaseBack) + LANE_CENTER + .40, y + chaseHeight, -s + chaseBack);
+    desiredTarget.set(world.centerX(s + lookAhead) + LANE_CENTER,
+      world.roadHeight(s + lookAhead) + 1.55, -s - lookAhead);
   } else {
     const shoulder = 0.40;
     const cameraX = x - forwardX * chaseBack + forwardS * shoulder;
@@ -304,14 +386,14 @@ function poseScene(blend) {
   }
   lastAnchor.set(x, s);
   chasePosition.lerp(desiredCamera, blend);
-  if (mode !== 'ready' && !automatic) {
+  if (!automatic) {
     chasePosition.y = Math.max(chasePosition.y, height(-chasePosition.z, chasePosition.x) + 1.2,
       world.waterLevel(-chasePosition.z, chasePosition.x) + 0.7);
   }
   cameraTarget.lerp(desiredTarget, blend);
   camera.position.copy(chasePosition);
   camera.lookAt(cameraTarget);
-  if (mode === 'driving') {
+  if (mode === 'driving' || mode === 'paused') {
     orbitPivot.set(x, y + 0.95, -s);
     orbit.setFromVector3(camera.position.sub(orbitPivot));
     // Keep the car at its usual height in the frame as the camera circles it.
@@ -330,6 +412,7 @@ function poseScene(blend) {
     camera.lookAt(orbitPivot);
     camera.rotateX(framingPitch);
   }
+  composeCamera();
 }
 
 function applyLook() {
@@ -356,7 +439,7 @@ function applyClimate(persist) {
     url.searchParams.set('season', ui.season.value);
     url.searchParams.set('time', ui.time.value);
     history.replaceState(history.state, '', url);
-    landscape.update(freecam ?? car, low, true);
+    landscape.update(menuFocus(), low, true);
     poseScene(1);
     const traced = ui.lighting.value !== 'current';
     landscape.animate(traced ? landscape.clouds.clock.value : performance.now() / 1000, camera, freecam ?? car, model, traced);
@@ -375,7 +458,7 @@ function applyQuality() {
   showLightingMode();
   landscape.setQuality(low);
   resize();
-  landscape.update(freecam ?? car, low, !isMoving());
+  landscape.update(menuFocus(), low, !isMoving());
   resetTime();
 }
 
@@ -390,8 +473,6 @@ function resetGeneration() {
 function showLightingMode() {
   ui.upscaling.disabled = ui.framegen.disabled = mode === 'benchmark' || rendererName !== 'WebGPU' ||
     ui.quality.value !== 'cinematic' || ui.lighting.value === 'current';
-  const label = ui.lighting.value === 'current' ? 'Performance' : ui.lighting.selectedOptions[0].textContent;
-  ui['performance-toggle'].querySelector('span').textContent = label + (generationEnabled() ? ' · FG' : '');
   ui['generation-status'].textContent = mode === 'benchmark' ? 'Benchmark uses real frames only.'
     : ui.framegen.disabled ? 'Requires WebGPU, Cinematic quality and traced lighting.'
     : generationEnabled() ? 'Active while driving. May add input delay or distort edges.'
@@ -400,8 +481,7 @@ function showLightingMode() {
 
 function switchUpscaling() {
   const url = new URL(location.href);
-  if (ui.upscaling.value !== 'native') url.searchParams.set('upscale', ui.upscaling.value);
-  else url.searchParams.delete('upscale');
+  url.searchParams.set('upscale', ui.upscaling.value);
   history.replaceState(history.state, '', url);
   resetGeneration();
   recent.clear();
@@ -421,8 +501,7 @@ function switchGeneration() {
 
 function switchLighting() {
   const url = new URL(location.href);
-  if (ui.lighting.value === 'current') url.searchParams.delete('lighting');
-  else url.searchParams.set('lighting', ui.lighting.value);
+  url.searchParams.set('lighting', ui.lighting.value === 'current' ? 'off' : ui.lighting.value);
   history.replaceState(history.state, '', url);
   if (ui.lighting.value === 'current') {
     landscape.traceEnabled.value = 0;
@@ -482,6 +561,7 @@ function applyRenderScale() {
 }
 
 function drawGraph(values) {
+  ui.graph.toggleAttribute('data-samples', values.length > 0);
   const width = ui.graph.width;
   const height = ui.graph.height;
   graph.clearRect(0, 0, width, height);
@@ -509,25 +589,38 @@ function drawGraph(values) {
   graph.stroke();
 }
 
-function updateHud() {
-  showResolution();
-  ui.distance.textContent = (car.distance / 1000).toFixed(2) + ' km';
+function locationName() {
   const row = world.section(car.s);
-  ui.biome.textContent = woodsDensity(car.s, world.aspenWoodsCenter(car.s)) > 0.5 ? 'Mixed deciduous woods'
+  return woodsDensity(car.s, world.aspenWoodsCenter(car.s)) > 0.5 ? 'Mixed deciduous woods'
     : row.pass?.weight > 0.82 ? 'Mountain pass'
     : row.fjord && Math.abs(row.fjord.t) < 1 ? 'Fjords' : world.biomeAt(car.s).name;
+}
+
+function updateHud() {
+  showResolution();
+  const miles = element('unit').textContent === 'mph';
+  const distance = car.distance / (miles ? 1609.344 : 1000);
+  ui.distance.textContent = distance.toFixed(2) + (miles ? ' mi' : ' km');
+  const place = locationName();
+  if (place !== ui.biome.textContent && mode === 'driving' && !reducedMotion.matches) {
+    ui.biome.animate([{ transform:'translateY(-1em) scale(1.45)', opacity:0 },
+      { opacity:1, offset:0.2 }, { transform:'none' }], 1700);
+  }
+  ui.biome.textContent = place;
   const surface = surfaceAt(car, world, height);
   const depth = landscape.winter.value ? height(car.s,car.x) - landscape.surfaceHeight(car.s,car.x) : 0;
   ui.surface.textContent = performance.now() < recoveryMessageUntil ? 'Deep water · Back on road'
     : depth > 0.025 ? (depth < 0.16 ? 'Packed snow' : 'Fresh snow') : surface;
   ui.reverse.hidden = car.speed >= -0.15;
   ui.parking.hidden = !car.parkedBrake || !!freecam;
-  ui.speed.textContent = String(Math.round(Math.abs(car.speed) * 3.6)).padStart(2, '0');
-  if (ui.performance.hidden) return;
+  ui.speed.textContent = String(Math.round(Math.abs(car.speed) * (miles ? 2.236936 : 3.6))).padStart(2, '0');
+  if (ui.performance.hidden && element('counter').hidden) return;
 
   const history = recent.values();
   const statistics = history.length ? summarize(history) : result?.summary;
   ui.fps.textContent = statistics ? statistics.fps.toFixed(0) : '—';
+  element('counter').textContent = ui.fps.textContent + ' FPS';
+  if (ui.performance.hidden) return;
   if (generationEnabled() && mode === 'driving') {
     const count = traceLighting?.generatedLastSecond ?? 0;
     ui['generation-status'].textContent = 'Generated frames submitted in the last second · ' +
@@ -544,7 +637,7 @@ function updateHud() {
 function startBenchmark() {
   if (benchmark || !renderer) return;
   benchmark = {
-    saved: { car, freecam, mode, automatic, wheelTurn, snowpack: landscape.snow.pack,
+    saved: { car, freecam, mode, automatic, wheelTurn, lookYaw, lookPitch, snowpack: landscape.snow.pack,
       grassTracks: landscape.tracks.tiles, level: resolutionBudget.level },
     quality: ui.quality.value,
     upscaling: ui.upscaling.disabled ? null : ui.upscaling.value,
@@ -601,7 +694,7 @@ function finishBenchmark(cancelMessage) {
       frameTimesMs: run.frames.map(ms => Number(ms.toFixed(3))),
     };
     const stats = result.summary;
-    const preset = ui.quality.selectedOptions[0].textContent + ' · ' + ui.lighting.selectedOptions[0].textContent;
+    const preset = ui.quality.value + ' · ' + ui.lighting.value;
     ui['benchmark-status'].textContent = preset + ' · p95 '
       + stats.p95Ms.toFixed(1) + ' ms · p99 ' + stats.p99Ms.toFixed(1) + ' ms · '
       + stats.framesOver33Ms + ' frames over 33.3 ms';
@@ -609,7 +702,7 @@ function finishBenchmark(cancelMessage) {
   } else {
     ui['benchmark-status'].textContent = cancelMessage;
   }
-  ({ car, freecam, automatic, wheelTurn } = run.saved);
+  ({ car, freecam, automatic, wheelTurn, lookYaw, lookPitch } = run.saved);
   landscape.tracks.reset(run.saved.grassTracks);
   landscape.snow.clear();
   landscape.seasonalGround.clear();
@@ -619,9 +712,10 @@ function finishBenchmark(cancelMessage) {
     applyRenderScale();
   }
   setMode(run.saved.mode);
-  landscape.update(freecam ?? car, low, true);
+  landscape.update(menuFocus(), low, true);
   poseScene(1);
-  if (mode !== 'driving') ui.benchmark.focus();
+  openPage('performance');
+  ui.benchmark.focus();
 }
 
 function exportResult() {
@@ -683,11 +777,11 @@ function renderStandard() {
   } else renderDirect();
 }
 
-async function renderTraced() {
+async function renderTraced(animated = isMoving()) {
   const cinematicTrace = ui.quality.value === 'cinematic';
-  const presented = await traceLighting.render(ui.lighting.value, model, cinematicTrace, isMoving(),
+  const presented = await traceLighting.render(ui.lighting.value, model, cinematicTrace, animated,
     mode === 'driving' && generationEnabled(), ui.upscaling.value);
-  if (isMoving() || needsRender) return;
+  if (animated || needsRender) return;
 
   // A rejected frame clears the history. Restart the still sequence from
   // the same pose, even when the last sample failed. Bound restarts across
@@ -717,10 +811,16 @@ async function frame(now) {
     requestAnimationFrame(frame);
     return;
   }
+  const browsing = inLiveGarage();
+  const liveMenu = mode === 'ready' && !browsing && !reducedMotion.matches;
+  if (!isMoving() && (document.hidden || (liveMenu && !needsRender && !cameraMove && now - previousTime < 1000/24))) {
+    requestAnimationFrame(frame);
+    return;
+  }
   if (needsRender || document.hidden) resetGeneration();
   // Sample steering after backpressure from the GPU, before advancing
   // physics. Keep the animation clock shared by the camera and effects.
-  const slot = mode === 'driving' && ui.lighting.value !== 'current' && ui.quality.value === 'cinematic'
+  const slot = !browsing && (mode === 'driving' || liveMenu || cameraMove) && ui.lighting.value !== 'current' && ui.quality.value === 'cinematic'
     ? traceLighting?.takeFrameSlot() : null;
   if (slot) {
     // A shoreline crossing may still be in progress. Prepare one more
@@ -775,15 +875,15 @@ async function frame(now) {
     }
   }
 
-  if (isMoving() || needsRender) {
+  if (isMoving() || needsRender || liveMenu || cameraMove) {
     needsRender = false;
     refinementFrames = 0;
     traceRestarts = 0;
     poseScene(1 - Math.exp(-11 * Math.min(delta / 1000, 0.13)));
     const groundEffects = landscape.seasonalGround;
     const grounded = !freecam && isMoving() && car.clearance < 0.025;
-    const dt = isMoving() ? Math.min(delta / 1000, 0.13) : 0;
-    const focus = freecam ?? car;
+    const dt = isMoving() || liveMenu ? Math.min(delta / 1000, 0.13) : 0;
+    const focus = menuFocus();
     if (landscape.season === 'autumn') {
       groundEffects.woodsGust(focus, dt);
       groundEffects.leaves(model.root, model.tires, grounded, Math.abs(car.speed), dt);
@@ -800,18 +900,25 @@ async function frame(now) {
     // refinement can take seconds. Jumping to wall time on resume moves
     // every shadow and invalidates the stationary bake just as driving starts.
     const time = ui.lighting.value === 'current' ? now / 1000 : landscape.clouds.clock.value + dt;
-    const movingCinematic = isMoving() && ui.quality.value === 'cinematic';
+    const animated = isMoving() || liveMenu || !!cameraMove;
+    // Preview the loaded meshes directly while browsing. Rebuilding the vehicle
+    // trace volume on every keystroke stalls the main thread. The next page
+    // renders the final choice with the player's original lighting settings.
+    const preview = inLiveGarage() && ui.lighting.value !== 'current';
+    const movingCinematic = !preview && animated && ui.quality.value === 'cinematic';
     landscape.clouds.setMotion(movingCinematic);
-    landscape.animate(time, camera, focus, model, ui.lighting.value !== 'current', movingCinematic);
-    if (useCinematic || ui.lighting.value !== 'current') releaseStandardTarget();
-    if (useCinematic) {
+    if (preview) landscape.traceEnabled.value = 0;
+    landscape.animate(time, camera, focus, model, !preview && ui.lighting.value !== 'current', movingCinematic);
+    if (!preview && (useCinematic || ui.lighting.value !== 'current')) releaseStandardTarget();
+    if (preview) renderStandard();
+    else if (useCinematic) {
       if (isMoving() && resolutionBudget.observe(delta)) applyRenderScale();
       cinematic.setScale(renderScale());
-      cinematic.render(isMoving());
+      cinematic.render(animated);
     } else if (ui.lighting.value !== 'current') {
       traceLighting ??= makeTraceLighting(renderer, scene, camera, landscape,
         () => { if (!isMoving()) needsRender = true; }, () => needsRender, mode === 'ready');
-      await renderTraced();
+      await renderTraced(animated);
     } else renderStandard();
   } else if ((refinementFrames || traceRestarts) && !document.hidden) {
     // Finish one sequence on the start and pause screens. Keep the simulation,
@@ -854,10 +961,17 @@ function bindControls() {
   });
   ui.benchmark.addEventListener('click', startBenchmark);
   ui.export.addEventListener('click', exportResult);
-  ui['performance-toggle'].addEventListener('click', () => {
-    ui.performance.hidden = !ui.performance.hidden;
-    ui['performance-toggle'].setAttribute('aria-expanded', String(!ui.performance.hidden));
-    updateHud();
+  bindMenu(ui, () => car.s);
+  ui.intro.addEventListener('pagechange', () => {
+    if (freecam) {
+      // A distant parked vehicle can be outside the free camera's terrain window.
+      landscape.update(menuFocus(), low, true);
+      needsRender = true;
+    } else startCameraMove();
+  });
+  reducedMotion.addEventListener('change', () => {
+    cameraMove = null;
+    needsRender = true;
   });
   window.addEventListener('resize', () => {
     resize();
@@ -874,13 +988,13 @@ function bindControls() {
     }
     if (event.code === 'KeyL' && !event.repeat && !ui.lighting.disabled && !event.metaKey && !event.ctrlKey &&
         !event.altKey && !(event.target instanceof HTMLSelectElement)) {
-      ui.lighting.selectedIndex = ui.lighting.selectedIndex % 3 + 1;
-      switchLighting();
+      if (mode !== 'benchmark') ui.lighting.click();
       return;
     }
     if (event.code === 'Escape' && !event.repeat) {
       if (isMoving()) pauseDrive();
-      else if (mode === 'paused') resume();
+      else if (!back() && mode === 'paused') resume();
+      return;
     }
     if (mode !== 'driving' || event.altKey || event.metaKey || (event.ctrlKey && !freecam)) return;
     if (event.code === 'Space' && event.target.closest?.('button, a')) return;
@@ -980,16 +1094,35 @@ function bindControls() {
   }
 }
 
+// Leave a paint between synchronous setup steps so the label matches the work.
+async function stage(label, detail, step) {
+  loading(label, detail, step);
+  await new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve)));
+}
+
 async function initialize() {
+  loading('Gathering the scenery', 'Preparing graphics and vehicles…', 1);
   const forceWebGL = new URLSearchParams(location.search).get('renderer') === 'webgl';
   renderer = new THREE.WebGPURenderer({ canvas, antialias: true, alpha: false, forceWebGL });
-  const [, assets, vehicles] = await Promise.all([renderer.init(), loadLandscapeAssets(), loadVehicles()]);
+  let graphicsReady = false;
+  const [, [assets, vehicles]] = await Promise.all([
+    renderer.init().then(() => { graphicsReady = true; }, error => {
+      failed('Graphics unavailable. Check browser hardware acceleration.');
+      throw error;
+    }),
+    Promise.all([loadLandscapeAssets(trackAsset), loadVehicles(trackAsset)]).then(files => {
+      if (!graphicsReady) loading('Preparing graphics', 'Starting the renderer…', 1);
+      return files;
+    }, error => {
+      failed('A scenery or vehicle file failed to load.');
+      throw error;
+    }),
+  ]);
+  await stage('Mapping the landscape', 'Finding a starting point…', 2);
   models = vehicles;
   world = createWorld(parseSeed(location.search), assets.elevations);
   car = newCarState(world, spawnStation(location.search));
   rendererName = renderer.backend.isWebGPUBackend ? 'WebGPU' : 'WebGL 2';
-  const cinematicOption = ui.quality.querySelector('[value=cinematic]');
-  cinematicOption.hidden = cinematicOption.disabled = rendererName !== 'WebGPU';
   ui.quality.value = rendererName === 'WebGPU' ? 'cinematic' : 'standard';
   renderer.toneMapping = THREE.NeutralToneMapping;
   renderer.toneMappingExposure = 0.96;
@@ -1001,21 +1134,24 @@ async function initialize() {
   camera = new THREE.PerspectiveCamera(59, 1, 0.25, 16800);
   camera.rotation.order = 'YXZ';
   renderer.shadowMap.enabled = true;
+  await stage('Building the road', locationName(), 3);
   landscape = new WorldView(scene, assets, world, camera, renderer);
-  ui.seed.textContent = 'World seed ' + world.seed;
+  ui.seed.textContent = 'World ' + world.seed;
+  ui.look.value = 'cozy';
   try { if (localStorage.getItem('cozy-roads-look') === 'classic') ui.look.value = 'classic'; } catch {}
   const query = new URLSearchParams(location.search);
   const canTrace = rendererName === 'WebGPU' || !!renderer.getContext().getExtension('EXT_color_buffer_float');
-  for (const option of [...ui.lighting.options].slice(1)) option.disabled = !canTrace;
-  if (!canTrace) ui.lighting.title = 'Traced lighting requires floating-point render targets.';
+  ui.lighting.disabled = !canTrace;
+  ui.lighting.value = rendererName === 'WebGPU' && !['off','current'].includes(query.get('lighting')) ? 'hybrid' : 'current';
+  if (!canTrace) element('trace-note').textContent = 'Unavailable on this device';
   if (canTrace && ['software', 'voxel', 'hybrid'].includes(query.get('lighting'))) ui.lighting.value = query.get('lighting');
-  const upscale = query.get('upscale');
+  const upscale = query.get('upscale') ?? (rendererName === 'WebGPU' ? 'fsr1-aa' : 'native');
   if (Array.from(ui.upscaling.options).some(option => option.value === upscale)) ui.upscaling.value = upscale;
   if (query.get('framegen') === '1') ui.framegen.value = 'on';
   showLightingMode();
   ui.haze.value = query.get('haze') === 'off' ? 'off' : 'on';
-  if (Object.hasOwn(seasons, query.get('season'))) ui.season.value = query.get('season');
-  if (Object.hasOwn(daylight, query.get('time'))) ui.time.value = query.get('time');
+  ui.season.value = Object.hasOwn(seasons, query.get('season')) ? query.get('season') : 'autumn';
+  ui.time.value = Object.hasOwn(daylight, query.get('time')) ? query.get('time') : 'dusk';
   for (const key of ['fog', 'rain']) ui[key].value = query.get(key) === 'on' ? 'on' : 'off';
   applyLook();
   applyClimate(false);
@@ -1023,13 +1159,30 @@ async function initialize() {
   applyQuality();
   mode = 'ready';
   poseScene(1);
+  await stage('Preparing the lighting', 'Compiling shaders…', 4);
+  // Include every Garage material in the same warm-up pass. Keep the
+  // alternatives inside the frustum only for compilation, never for drawing.
+  const previews = [...models.values()].filter(other => other !== model);
+  for (const other of previews) {
+    other.root.position.copy(model.root.position);
+    other.contactShadow.position.copy(model.contactShadow.position);
+    scene.add(other.root, other.contactShadow);
+  }
   await renderer.compileAsync(scene, camera);
+  for (const other of previews) scene.remove(other.root, other.contactShadow);
+  await stage('First view', ui.lighting.value === 'current' ? 'Drawing the scene…' : 'Preparing ray tracing…', 5);
   landscape.animate(performance.now() / 1000, camera, car, model, ui.lighting.value !== 'current');
   // Initialize the shadow map and PBR lookups before the depth-dependent effects.
   renderDirect();
   if (useCinematic) {
     releaseStandardTarget();
     cinematic.render();
+  } else if (ui.lighting.value !== 'current') {
+    releaseStandardTarget();
+    needsRender = false;
+    traceLighting = makeTraceLighting(renderer, scene, camera, landscape,
+      () => { if (!isMoving()) needsRender = true; }, () => needsRender, true);
+    await renderTraced(!reducedMotion.matches);
   }
   bindControls();
   setMode('ready');
@@ -1038,11 +1191,5 @@ async function initialize() {
 
 initialize().catch(error => {
   console.error(error);
-  ui['intro-title'].textContent = 'The road couldn’t load';
-  ui['intro-description'].textContent = 'This prototype needs a browser with WebGL 2 and hardware acceleration.';
-  ui.start.hidden = true;
-  ui.auto.hidden = true;
-  ui['new-world'].hidden = true;
-  ui.vehicle.closest('.garage').hidden = true;
-  ui['performance-toggle'].hidden = true;
+  if (!ui.intro.classList.contains('failed')) failed();
 });

@@ -28,10 +28,10 @@ const optics = {
   gt3rs: ['Material_Headlight_Emissive', 0.700, 0.725, -1.671],
 };
 
-export async function loadVehicles() {
+export async function loadVehicles(track = promise => promise) {
   const loader = new GLTFLoader().setMeshoptDecoder(MeshoptDecoder);
   const urls = { wagon, retro, hyper, trail, 930: turbo, gt3rs };
-  const cars = await Promise.all(Object.values(urls).map(url => loader.loadAsync(url)));
+  const cars = await Promise.all(Object.values(urls).map(url => track(loader.loadAsync(url))));
   return new Map(Object.keys(urls).map((id, i) => {
     const root = cars[i].scene;
     fitMirrors(root, id);

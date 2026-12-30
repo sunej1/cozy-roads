@@ -28,10 +28,10 @@ async function loadField(url, ArrayType, gzip = false) {
   return new ArrayType(await body.arrayBuffer());
 }
 
-export async function loadLandscapeAssets() {
+export async function loadLandscapeAssets(track = promise => promise) {
   const loader = new THREE.TextureLoader();
   async function load(source, srgb = false) {
-    const map = await loader.loadAsync(source);
+    const map = await track(loader.loadAsync(source));
     if (srgb) map.colorSpace = THREE.SRGBColorSpace;
     map.wrapS = map.wrapT = THREE.RepeatWrapping;
     map.anisotropy = 8;
@@ -74,17 +74,17 @@ export async function loadLandscapeAssets() {
     load(asphaltColor, true),
     load(asphaltNormal),
     load(asphaltRough),
-    new GLTFLoader().loadAsync(boulders),
-    loadField(new URL('../assets/shuksan.u16', import.meta.url), Uint16Array),
-    loadField(new URL('../assets/cloud-field.bin', import.meta.url), Uint8Array, true),
+    track(new GLTFLoader().loadAsync(boulders)),
+    track(loadField(new URL('../assets/shuksan.u16', import.meta.url), Uint16Array)),
+    track(loadField(new URL('../assets/cloud-field.bin', import.meta.url), Uint8Array, true)),
     load(moonAlbedo, true),
-    loadField(new URL('../assets/hyg-stars.bin', import.meta.url), Float32Array, true),
+    track(loadField(new URL('../assets/hyg-stars.bin', import.meta.url), Float32Array, true)),
     load(meadowClumps, true),
     load(meadowFloor, true),
     load(meadowAtlas, true),
     load(firMap, true),
-    new GLTFLoader().loadAsync(firModel),
-    new GLTFLoader().loadAsync(meadowLeaves),
+    track(new GLTFLoader().loadAsync(firModel)),
+    track(new GLTFLoader().loadAsync(meadowLeaves)),
     load(rockAndGravel),
     load(roadsideGravel, true),
     load(aspenSpray, true),

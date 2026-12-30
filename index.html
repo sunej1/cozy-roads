@@ -4,145 +4,143 @@
     <meta charset="utf-8">
     <meta name="viewport" content="width=device-width, initial-scale=1">
     <meta name="description" content="An endless procedural drive through forests, river valleys, alpine lakes, and fjords.">
-    <meta name="theme-color" content="#172928">
+    <meta name="theme-color" content="#191816">
     <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Crect width='32' height='32' rx='7' fill='%23172421'/%3E%3Cpath d='M4 24 13 9l5 8 4-6 6 13H4Z' fill='none' stroke='%23e6efaf' stroke-width='1.4' stroke-linejoin='round'/%3E%3C/svg%3E">
+    <link rel="stylesheet" href="/src/style.css">
     <title>Cozy Roads · The Open Road</title>
   </head>
   <body data-look="cozy">
     <main id="game">
       <canvas id="view" tabindex="-1" aria-label="The Open Road driving scene"></canvas>
-      <div class="vignette" aria-hidden="true"></div>
-      <header class="top">
-        <div class="brand">
-          <svg width="31" height="30" viewBox="0 0 32 30" fill="none" aria-hidden="true">
-            <path d="M2 23 12 7l5 8 4-6 9 14H2Z" stroke="currentColor" stroke-width="1.3" stroke-linejoin="round"/>
-            <path d="M12 23c1-3 3-3 4-5l1-3" stroke="currentColor" stroke-width="1.3" stroke-linecap="round"/>
-          </svg>
-          <span>Cozy Roads</span>
+      <section id="intro" data-page="home" data-mode="loading" aria-label="Cozy Roads">
+        <h1 aria-label="Cozy Roads"><span>Cozy</span> <em>Roads</em></h1>
+        <div id="loading" role="status">
+          <strong id="stage">Starting up</strong>
+          <span id="progress"></span>
+          <div class="track" aria-hidden="true"><i></i><i></i><i></i><i></i><i></i></div>
+          <button id="retry" hidden>Try again</button>
         </div>
-        <div class="toolbar">
-          <button id="freecam" hidden type="button" class="hud-button">Freecam</button>
-          <button id="pause" hidden type="button" class="hud-button">Pause</button>
-          <button id="performance-toggle" type="button" class="hud-button" aria-label="Performance" aria-expanded="false" aria-controls="performance">
-            <svg width="16" height="16" viewBox="0 0 16 16" fill="none" aria-hidden="true">
-              <path d="M1 9h3l2-5 3 8 2-4h4" stroke="currentColor" stroke-width="1.25" stroke-linecap="round" stroke-linejoin="round"/>
-            </svg>
-            <span>Performance</span>
-          </button>
+        <nav id="stops" aria-label="Main menu" hidden>
+          <button id="start" class="active" disabled>Drive</button>
+          <button data-open="world">World</button>
+          <button data-open="garage">Garage</button>
+          <button data-open="settings">Settings</button>
+          <button data-open="controls">Controls</button>
+        </nav>
+        <div class="extras" hidden>
+          <button id="auto">Auto-drive</button>
+          <button id="freecam">Freecam</button>
+          <button id="restart" hidden>Restart</button>
         </div>
-      </header>
-
-      <section id="performance" class="performance" aria-label="Frame-time measurements" hidden>
-        <div class="performance-heading">
-          <h2>Frame times</h2>
-          <label>Quality
-            <select id="quality">
-              <option value="standard">Standard</option>
-              <option value="cinematic">Cinematic</option>
-              <option value="low">Low</option>
-            </select>
-          </label>
+        <div class="caption" hidden>
+          <b id="place"></b><span id="conditions"></span>
         </div>
-        <label class="lighting-choice">Lighting (L)
-          <select id="lighting" aria-keyshortcuts="L">
-            <option value="current">Current</option>
-            <option value="software">Software rays</option>
-            <option value="voxel">Voxel cones</option>
-            <option value="hybrid">Combined</option>
-          </select>
-        </label>
-        <label class="lighting-choice">Upscaling
-          <select id="upscaling" title="FSR 1 can shimmer on grass and fine branches while driving.">
-            <option value="native" selected>Native · Stabilized</option>
-            <option value="taau">Temporal</option>
-            <option value="fsr1">FSR 1 · Fast</option>
-            <option value="fsr1-aa">FSR 1 · Stabilized</option>
-          </select>
-        </label>
-        <label class="lighting-choice">Frame generation (G)
-          <select id="framegen" aria-keyshortcuts="G" aria-describedby="generation-status">
-            <option value="off">Off</option>
-            <option value="on">Adaptive (experimental)</option>
-          </select>
-        </label>
-        <p id="generation-status" class="secondary"></p>
-        <p id="resolution" class="secondary"></p>
-        <p id="seed" class="secondary"></p>
-        <dl class="metrics">
-          <div><dt>Rendered FPS</dt><dd id="fps">—</dd></div>
-          <div><dt>Median</dt><dd id="median">—</dd></div>
-          <div><dt>p95</dt><dd id="p95">—</dd></div>
-        </dl>
-        <canvas id="graph" width="500" height="78" aria-hidden="true"></canvas>
-        <p id="benchmark-status" class="secondary" role="status">Compare settings over the same 30-second drive.</p>
-        <div class="benchmark-actions">
-          <button id="benchmark" type="button" class="hud-button" disabled>Run benchmark</button>
-          <button id="export" type="button" class="hud-button" hidden>Save JSON</button>
+        <div class="signature" hidden>
+          <span id="model-name"></span>
         </div>
+        <section class="sheet" hidden aria-labelledby="page-name">
+          <header><button id="back" aria-label="Back">←</button><h2 id="page-name"></h2></header>
+          <section id="world" hidden>
+            <div class="panel">
+              <h3>Season</h3>
+              <div class="choices seasons" id="season"></div>
+              <h3>Time of day</h3>
+              <div class="sky">
+                <svg viewBox="0 0 400 75" preserveAspectRatio="none" aria-hidden="true">
+                  <path d="M50 58Q200 -28 350 58" fill="none" stroke="currentColor" stroke-dasharray="4 4" stroke-width="2"/>
+                </svg>
+                <div class="choices" id="time"></div>
+              </div>
+              <h3>Weather</h3>
+              <div class="weather">
+                <button id="rain">Rain</button>
+                <button id="fog">Fog</button>
+                <button id="haze">Haze</button>
+              </div>
+              <div class="actions">
+                <span id="seed"></span><button id="copy">Copy link</button>
+                <button id="new-world">New world ↗</button>
+              </div>
+            </div>
+          </section>
+          <section id="garage" hidden>
+            <div class="panel">
+              <div class="browse"><button id="prev" aria-label="Previous vehicle">←</button>
+                <div aria-live="polite"><small id="number"></small><strong id="vehicle"></strong></div>
+                <button id="next" aria-label="Next vehicle">→</button>
+              </div>
+              <p id="vehicle-description"></p>
+              <div class="choices" id="models"></div>
+            </div>
+          </section>
+          <section id="settings" hidden>
+            <div class="panel">
+              <h3>Graphics</h3>
+              <div class="row">Quality<div id="quality" class="choices"></div></div>
+              <div class="row">Visual style<div id="look" class="choices"></div></div>
+              <div class="row"><span>Ray tracing<small id="trace-note">May reduce frame rate</small></span><button id="lighting" aria-label="Ray tracing"></button></div>
+            </div>
+            <div class="panel">
+              <h3>Interface</h3>
+              <div class="row">Speed units<div id="units" class="choices"></div></div>
+              <div class="row">Driving HUD<button id="hud" aria-label="Driving HUD"></button></div>
+              <div class="row">Show FPS<button id="show-fps" aria-label="Show FPS"></button></div>
+              <div class="actions"><button id="performance-toggle" data-open="performance">Advanced</button>
+                <a href="./art-credits.txt" target="_blank" rel="noopener">Art credits ↗</a></div>
+            </div>
+          </section>
+          <section id="performance" hidden>
+            <div class="panel">
+              <label class="lighting-choice">Upscaling
+                <select id="upscaling" title="FSR 1 can shimmer on grass and fine branches while driving.">
+                  <option value="native">Native · Stabilized</option>
+                  <option value="taau">Temporal</option>
+                  <option value="fsr1">FSR 1 · Fast</option>
+                  <option value="fsr1-aa" selected>FSR 1 · Stabilized</option>
+                </select>
+              </label>
+              <label class="lighting-choice">Frame generation (G)
+                <select id="framegen" aria-keyshortcuts="G" aria-describedby="generation-status">
+                  <option value="off">Off</option>
+                  <option value="on">Adaptive (experimental)</option>
+                </select>
+              </label>
+              <p id="generation-status" class="secondary"></p>
+              <p id="resolution" class="secondary"></p>
+            </div>
+            <div class="panel">
+              <dl class="metrics">
+                <div><dt>Rendered FPS</dt><dd id="fps">—</dd></div>
+                <div><dt>Median</dt><dd id="median">—</dd></div>
+                <div><dt>p95</dt><dd id="p95">—</dd></div>
+              </dl>
+              <canvas id="graph" width="500" height="78" aria-hidden="true"></canvas>
+              <p id="benchmark-status" class="secondary" role="status">Compare settings over the same 30-second drive.</p>
+              <div class="benchmark-actions">
+                <button id="benchmark" type="button" class="hud-button" disabled>Run benchmark</button>
+                <button id="export" type="button" class="hud-button" hidden>Save JSON</button>
+              </div>
+            </div>
+          </section>
+          <section id="controls" hidden>
+            <div class="panel">
+              <div id="manual" class="choices"></div>
+              <div id="instructions"></div>
+              <p class="mouse-hint">Click scenery to capture mouse</p>
+            </div>
+          </section>
+        </section>
       </section>
 
-      <section id="intro" class="intro" aria-labelledby="intro-title">
-        <h1 id="intro-title">The Open Road</h1>
-        <p id="intro-description">An endless drive through forests, river valleys, alpine lakes, and fjords.</p>
-        <div class="garage">
-          <label for="vehicle">Vehicle</label>
-          <select id="vehicle" aria-describedby="vehicle-description" disabled>
-            <option value="wagon">Wayfarer</option>
-            <option value="retro">Redline 92</option>
-            <option value="hyper">Vela</option>
-            <option value="930">Porsche 911 Turbo (930)</option>
-            <option value="gt3rs">Porsche 911 GT3 RS</option>
-            <option value="trail">Ridgeline 4×4</option>
-          </select>
-          <label for="look">Look</label>
-          <select id="look">
-            <option value="cozy">Cozy</option>
-            <option value="classic">Classic</option>
-          </select>
-          <label for="season">Season</label>
-          <select id="season">
-            <option value="spring">Spring</option><option value="summer">Summer</option>
-            <option value="autumn" selected>Autumn</option><option value="winter">Winter</option>
-          </select>
-          <label for="time">Time</label>
-          <select id="time">
-            <option value="dawn">Dawn</option><option value="day" selected>Day</option>
-            <option value="dusk">Dusk</option><option value="night">Night</option>
-          </select>
-          <label for="haze">Distance haze</label>
-          <select id="haze"><option value="on">On</option><option value="off">Off</option></select>
-          <label for="fog">Fog <small>Experimental</small></label>
-          <select id="fog"><option value="off">Off</option><option value="on">On</option></select>
-          <label for="rain">Rain <small>Experimental</small></label>
-          <select id="rain"><option value="off">Off</option><option value="on">On</option></select>
-          <p id="vehicle-description"></p>
-        </div>
-        <div class="intro-actions">
-          <button id="start" class="primary" type="button" disabled>Generating the road…</button>
-          <button id="auto" class="text-button" type="button" disabled>Auto-drive</button>
-          <button id="new-world" class="text-button" type="button" disabled>New world</button>
-          <button id="restart" class="text-button" type="button" hidden>Restart</button>
-          <a class="credits" href="./art-credits.txt" target="_blank" rel="noopener">Art credits</a>
-        </div>
-      </section>
-
-      <footer class="bottom">
-        <div id="flight-hint" hidden>
-          <span class="flight-keyboard">WASD to fly · Space up · Ctrl down · Shift faster · Mouse or arrows to look · <span class="mouse-hint">Click scenery to capture mouse</span></span>
-          <span class="flight-swipe">Drag the scenery to look around</span>
-        </div>
+      <button id="pause" hidden>Pause</button>
+      <output id="counter" hidden></output>
+      <footer class="bottom" hidden>
         <div class="route">
-          <div class="route-label"><span id="biome">Lakeshore</span><output id="distance">0.00 km</output></div>
-          <span id="surface">Pavement</span>
-        </div>
-        <div class="keys" aria-label="Driving controls">
-          <span><kbd>W</kbd><kbd>S</kbd> Drive / brake / reverse</span>
-          <span><kbd>A</kbd><kbd>D</kbd> Steer</span>
-          <span title="Tap at a stop to park. Tap again or drive away to release."><kbd>Space</kbd> Handbrake</span>
-          <span>Mouse to orbit · <span class="mouse-hint">Click scenery to capture mouse</span></span>
+          <strong id="biome"></strong><output id="distance"></output> · <span id="surface"></span>
         </div>
         <div class="speed" aria-label="Vehicle speed">
-          <span id="parking" aria-label="Parking brake engaged" hidden>P</span><span id="reverse" aria-label="Reverse gear" hidden>R</span><output id="speed">00</output><span>km/h</span>
+          <span id="parking" aria-label="Parking brake engaged" hidden>P</span>
+          <span id="reverse" aria-label="Reverse gear" hidden>R</span><output id="speed">00</output><span id="unit">km/h</span>
         </div>
       </footer>
 
